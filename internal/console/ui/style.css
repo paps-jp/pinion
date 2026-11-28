@@ -51,6 +51,8 @@ table.drives td.path { word-break: break-all; font-size: 12px; }
 .login label { display: block; margin: 12px 0 4px; color: var(--muted); }
 .login input { width: 100%; }
 .login button { width: 100%; margin-top: 18px; padding: 8px; }
+.login .sso { display: block; text-align: center; margin-top: 12px; padding: 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--accent-text); text-decoration: none; }
+.login .or { text-align: center; color: var(--muted); margin: 12px 0 0; }
 .error { color: var(--danger); margin-top: 10px; min-height: 1.5em; }
 .crumbs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 12px 0; }

@@ -21,6 +21,7 @@ Pinion は MinIO のディスク上のデータ形式（`xl.meta`）を直接は
 | Object Lock（バケットの既定の保持期間） | ○ | `pinion mb --lock governance:30d` か `pinion apply` の `lock:` で同じ設定を作ってから移します。オブジェクトごとの保持期限とリーガルホールドは移しません |
 | SSE（バケットの既定の暗号化） | ○ | `MINIO_KMS_SECRET_KEY` はそのまま使えます。`pinion encrypt set` で既定を設定してから移すと、移したオブジェクトも暗号化されます（MinIO で暗号化したデータは S3 API 経由で平文として読み出して移します） |
 | バケットのレプリケーション | ○ | 一方向・非同期のレプリケーションに対応しています。`pinion replicate add` で設定し直します（MinIO のサイトレプリケーションと双方向レプリケーションは P3 の予定です） |
+| OpenID Connect（SSO）と STS | ○ | `MINIO_IDENTITY_OPENID_CONFIG_URL`・`CLIENT_ID`・`CLIENT_SECRET`・`CLAIM_NAME`・`ROLE_POLICY`・`REDIRECT_URI` をそのまま使えます。`AssumeRole` と `AssumeRoleWithWebIdentity` に対応しています（LDAP と `AssumeRoleWithClientGrants` は未対応）。発行済みの一時的な鍵は移りません |
 | Web Console | ○ | 同じ `:9001`（`--console-address`）で Pinion の Console が開きます。画面は MinIO と異なります |
 | 暗号化されたオブジェクト | △ | SSE-S3 / SSE-KMS は復号した状態でコピーされます。SSE-C は鍵がないと読めないため失敗します |
 

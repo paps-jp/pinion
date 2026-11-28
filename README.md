@@ -233,6 +233,21 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - IAM の情報は、root の鍵から作った鍵で暗号化して保存します。root のパスワードを変えたときは、一度だけ `PINION_ROOT_PASSWORD_OLD` に古いパスワードを渡して起動してください。
 - 管理 API：`/pinion/admin/v1`（SigV4 で認証）。仕様は [docs/api/admin-v1.json](docs/api/admin-v1.json)（OpenAPI 3.1）にあります。
 
+### 一時的な認証情報（STS）とシングルサインオン（OpenID Connect）
+
+S3 と同じポートで STS の `AssumeRole` と `AssumeRoleWithWebIdentity` に答えます（`POST /`、AWS と同じ形式）。返す鍵は期限付き（15 分〜12 時間、既定 1 時間）で、`X-Amz-Security-Token` と一緒に使います。AWS SDK・minio-go・`aws sts assume-role` がそのまま使えます。
+
+```sh
+# OpenID プロバイダー（Keycloak、Entra ID、Google、Okta など）をつなぐ
+PINION_IDENTITY_OPENID_CONFIG_URL=https://idp.example.com/.well-known/openid-configuration PINION_IDENTITY_OPENID_CLIENT_ID=pinion PINION_IDENTITY_OPENID_CLIENT_SECRET=... pinion server /data
+```
+
+- `AssumeRole`：IAM ユーザー（またはサービスアカウント）の鍵で署名して呼ぶと、その人の権限の一時的な鍵が返ります。`Policy` でさらに絞れます。元のユーザーを無効にすると、一時的な鍵も使えなくなります。
+- `AssumeRoleWithWebIdentity`：OpenID の ID トークン（署名 RS256/384/512・PS256/384/512・ES256/384/512・EdDSA）を検証し、`policy` claim（`PINION_IDENTITY_OPENID_CLAIM_NAME` で変更可）に書かれたポリシーの鍵を返します。全員に同じポリシーを与えるなら `PINION_IDENTITY_OPENID_ROLE_POLICY=readonly`。`${aws:username}` は `preferred_username`（なければ `email`、`sub`）になります。
+- Console には「シングルサインオンでサインイン」ボタンが出ます（認可コード＋PKCE・state・nonce）。プロバイダーに登録するリダイレクト URI は `https://<console>/api/oidc/callback` です（`PINION_IDENTITY_OPENID_REDIRECT_URI` で固定できます）。
+- 一時的な鍵はサーバーに状態を持ちません（root の鍵から作った鍵で封をしたトークン）。クラスタのどのノードでも使え、root のパスワードを変えると全部失効します。
+- 環境変数は `MINIO_IDENTITY_OPENID_*` も同じ意味で使えます。
+
 ## 対応している S3 API
 
 - **バケット**：ListBuckets、CreateBucket、HeadBucket、DeleteBucket、GetBucketLocation、Get・PutBucketVersioning（有効・一時停止）、GetBucketAcl

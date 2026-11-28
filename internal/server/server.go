@@ -25,6 +25,7 @@ import (
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/raft"
 	"github.com/paps-jp/pinion/internal/replication"
@@ -66,6 +67,8 @@ type Config struct {
 	ReplicationBackoff time.Duration
 	// Telemetry exports OpenTelemetry traces, metrics and logs (optional).
 	Telemetry *otel.Telemetry
+	// OIDC enables AssumeRoleWithWebIdentity (optional).
+	OIDC *oidc.Provider
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -332,6 +335,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff})
 	h.Replication = repl
 	h.Telemetry = cfg.Telemetry
+	if cfg.OIDC != nil {
+		h.OIDC = cfg.OIDC
+	}
 	if cfg.Telemetry != nil {
 		cfg.Telemetry.Metrics = h.RenderMetrics
 		rpc.Telemetry = cfg.Telemetry

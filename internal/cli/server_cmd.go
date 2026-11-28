@@ -29,6 +29,7 @@ import (
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/hooks"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/server"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
@@ -51,6 +52,20 @@ func (a *App) env(names ...string) string {
 		}
 	}
 	return ""
+}
+
+// openID returns the OpenID Connect provider configured by
+// PINION_IDENTITY_OPENID_* (or MINIO_IDENTITY_OPENID_*), or nil.
+func (a *App) openID() *oidc.Provider {
+	e := func(n string) string { return a.env("PINION_IDENTITY_OPENID_"+n, "MINIO_IDENTITY_OPENID_"+n) }
+	if e("CONFIG_URL") == "" {
+		return nil
+	}
+	return oidc.New(oidc.Config{
+		ConfigURL: e("CONFIG_URL"), ClientID: e("CLIENT_ID"), ClientSecret: e("CLIENT_SECRET"),
+		ClaimName: e("CLAIM_NAME"), RolePolicy: e("ROLE_POLICY"), Scopes: splitList(e("SCOPES")),
+		RedirectURI: e("REDIRECT_URI"), UserClaim: a.env("PINION_IDENTITY_OPENID_USERNAME_CLAIM"),
+	})
 }
 
 func splitList(s string) []string {
@@ -350,7 +365,9 @@ func runServer(a *App, args []string) error {
 		}
 		errc <- mainSrv.Serve(ln)
 	}()
+	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
+		OIDC:   idp,
 		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
@@ -399,7 +416,9 @@ func runServer(a *App, args []string) error {
 	inst.Start(ctx)
 	servers := []*http.Server{mainSrv}
 	if cln != nil {
-		cs := &http.Server{Handler: console.New(inst.Handler, inst.IAM, *region, log),
+		ch := console.New(inst.Handler, inst.IAM, *region, log)
+		ch.OIDC = idp
+		cs := &http.Server{Handler: ch,
 			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 		servers = append(servers, cs)
 		go func() {

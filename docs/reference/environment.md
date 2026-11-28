@@ -31,6 +31,14 @@
 | `PINION_PROMETHEUS_AUTH_TYPE` | `MINIO_PROMETHEUS_AUTH_TYPE` | `public` disables metrics authentication. |
 | `PINION_NOTIFY_KAFKA_ENABLE_<ID>` | `MINIO_NOTIFY_KAFKA_ENABLE_<ID>` | `on` enables Kafka target `<ID>` (ARN `arn:pinion:sqs::<id>:kafka`). Also `_BROKERS_<ID>` (comma-separated), `_TOPIC_<ID>`, `_SASL_<ID>` (`on`), `_SASL_USERNAME_<ID>`, `_SASL_PASSWORD_<ID>`, `_SASL_MECHANISM_<ID>` (`plain`, `sha256`, `sha512`), `_TLS_<ID>`, `_TLS_SKIP_VERIFY_<ID>`. |
 | `PINION_NOTIFY_NATS_ENABLE_<ID>` | `MINIO_NOTIFY_NATS_ENABLE_<ID>` | `on` enables NATS target `<ID>` (ARN `arn:pinion:sqs::<id>:nats`). Also `_ADDRESS_<ID>`, `_SUBJECT_<ID>`, `_USERNAME_<ID>`, `_PASSWORD_<ID>`, `_TOKEN_<ID>`, `_TLS_<ID>`, `_TLS_SKIP_VERIFY_<ID>`, `_JETSTREAM_<ID>` (`on`: wait for the stream's acknowledgement). |
+| `PINION_IDENTITY_OPENID_CONFIG_URL` | `MINIO_IDENTITY_OPENID_CONFIG_URL` | OpenID Connect discovery URL (`https://idp/.well-known/openid-configuration`); enables STS `AssumeRoleWithWebIdentity` and console single sign-on. |
+| `PINION_IDENTITY_OPENID_CLIENT_ID` | `MINIO_IDENTITY_OPENID_CLIENT_ID` | Client ID; ID tokens must name it in `aud` (or `azp`). |
+| `PINION_IDENTITY_OPENID_CLIENT_SECRET` | `MINIO_IDENTITY_OPENID_CLIENT_SECRET` | Client secret for the console's authorization code exchange (optional for public clients; PKCE is always used). |
+| `PINION_IDENTITY_OPENID_CLAIM_NAME` | `MINIO_IDENTITY_OPENID_CLAIM_NAME` | Claim holding policy names (a list or a comma-separated string; default `policy`). Unknown names are ignored; a token with no known policy is refused. |
+| `PINION_IDENTITY_OPENID_ROLE_POLICY` | `MINIO_IDENTITY_OPENID_ROLE_POLICY` | Policies (comma-separated) granted to every valid token instead of reading the claim. |
+| `PINION_IDENTITY_OPENID_SCOPES` | `MINIO_IDENTITY_OPENID_SCOPES` | Scopes the console requests (default `openid,profile,email`). |
+| `PINION_IDENTITY_OPENID_REDIRECT_URI` | `MINIO_IDENTITY_OPENID_REDIRECT_URI` | Console callback URL to register at the provider (default: `<console URL>/api/oidc/callback` from the request). |
+| `PINION_IDENTITY_OPENID_USERNAME_CLAIM` | | Claim used as the session name and `${aws:username}` (default `preferred_username`, then `email`, then `sub`). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | OpenTelemetry collector base URL (OTLP/HTTP, e.g. `http://collector:4318`); traces, metrics and the audit log are exported. The standard `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_{TRACES,METRICS,LOGS}_EXPORTER=none`, `OTEL_TRACES_SAMPLER(_ARG)` and `OTEL_METRIC_EXPORT_INTERVAL` apply. |
 | `PINION_NOTIFY_WEBHOOK_ENABLE_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENABLE_<ID>` | `on` enables webhook target `<ID>` (ARN `arn:pinion:sqs::<id>:webhook`). |
 | `PINION_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | Webhook URL. |

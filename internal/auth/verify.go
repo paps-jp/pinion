@@ -4,7 +4,10 @@ package auth
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"sort"
@@ -19,6 +22,9 @@ import (
 type Credentials struct {
 	AccessKey string
 	SecretKey string
+	// Session validates the security token of temporary (STS) credentials;
+	// nil for long-term credentials.
+	Session func(token string) error
 }
 
 // CredentialProvider resolves access keys. It is an extension point: P0
@@ -56,6 +62,10 @@ type Result struct {
 	// Anonymous reports an unsigned request; authorization decides whether
 	// it is allowed (bucket policies with Principal "*").
 	Anonymous bool
+	// Service is the credential scope service ("s3" or "sts").
+	Service string
+	// SessionToken is the security token of temporary credentials.
+	SessionToken string
 }
 
 func (v *Verifier) now() time.Time {
@@ -83,7 +93,7 @@ func parseCredential(cred string, malformed *s3err.Error) (parsedAuth, error) {
 	if len(parts) != 5 || parts[4] != scopeTerminator {
 		return parsedAuth{}, malformed.WithMessage("The credential %q is malformed; expected \"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".", cred)
 	}
-	if parts[3] != defaultService {
+	if parts[3] != defaultService && parts[3] != "sts" {
 		return parsedAuth{}, malformed.WithMessage("The service %q in the credential scope is not valid; expected \"s3\".", parts[3])
 	}
 	return parsedAuth{accessKey: parts[0], date: parts[1], region: parts[2], service: parts[3]}, nil
@@ -183,6 +193,16 @@ func (v *Verifier) verifyHeader(r *http.Request, authz string) (*Result, error) 
 		return nil, err
 	}
 	payload := r.Header.Get("X-Amz-Content-Sha256")
+	if payload == "" && pa.service == "sts" {
+		// STS clients sign the form body without x-amz-content-sha256.
+		b, err := io.ReadAll(io.LimitReader(r.Body, maxSTSBody+1))
+		if err != nil || len(b) > maxSTSBody {
+			return nil, s3err.InvalidRequest.WithMessage("The STS request body is too large or unreadable.")
+		}
+		sum := sha256.Sum256(b)
+		payload = hex.EncodeToString(sum[:])
+		r.Body = io.NopCloser(bytes.NewReader(b))
+	}
 	if payload == "" {
 		return nil, s3err.MissingSecurityHeader
 	}
@@ -201,7 +221,11 @@ func (v *Verifier) verifyHeader(r *http.Request, authz string) (*Result, error) 
 	if !hmac.Equal([]byte(want), []byte(pa.signature)) {
 		return nil, s3err.SignatureDoesNotMatch
 	}
-	res := &Result{AccessKey: creds.AccessKey, ContentLength: r.ContentLength}
+	token := r.Header.Get("X-Amz-Security-Token")
+	if err := checkSession(creds, token); err != nil {
+		return nil, err
+	}
+	res := &Result{AccessKey: creds.AccessKey, ContentLength: r.ContentLength, Service: pa.service, SessionToken: token}
 	var body io.Reader = r.Body
 	var trailers func() map[string]string
 	wantSHA := ""
@@ -293,7 +317,24 @@ func (v *Verifier) verifyPresigned(r *http.Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Result{AccessKey: creds.AccessKey, Body: bc, ContentLength: r.ContentLength}, nil
+	token := q.Get("X-Amz-Security-Token")
+	if err := checkSession(creds, token); err != nil {
+		return nil, err
+	}
+	return &Result{AccessKey: creds.AccessKey, Body: bc, ContentLength: r.ContentLength, Service: pa.service, SessionToken: token}, nil
+}
+
+const maxSTSBody = 64 << 10
+
+// checkSession validates the security token of temporary credentials.
+func checkSession(c Credentials, token string) error {
+	if c.Session == nil {
+		return nil // long-term credentials: a stray token is ignored
+	}
+	if token == "" {
+		return s3err.InvalidToken.WithMessage("Temporary credentials need the x-amz-security-token header.")
+	}
+	return c.Session(token)
 }
 
 func containsStr(ss []string, s string) bool {

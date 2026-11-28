@@ -383,6 +383,9 @@ func (s *Store) reparseLocked() error {
 
 // Lookup implements auth.CredentialProvider.
 func (s *Store) Lookup(ak string) (auth.Credentials, bool) {
+	if c, ok := s.stsLookup(ak); ok {
+		return c, true
+	}
 	if ak == s.rootAK {
 		return auth.Credentials{AccessKey: ak, SecretKey: s.rootSK}, true
 	}
@@ -419,8 +422,9 @@ type Identity struct {
 	Username string
 	Groups   []string
 	policies []*Policy
-	// session restricts a service account (nil = parent's rights).
-	session *Policy
+	// sessions restrict a service account or an STS session; every one of
+	// them must allow a request (none = the parent's rights).
+	sessions []*Policy
 	// unrestricted is set for root and for service accounts of root.
 	unrestricted bool
 }
@@ -447,7 +451,9 @@ func (s *Store) Identity(ak string) (Identity, bool) {
 		}
 		id.AccessKey = ak
 		if len(sa.Policy) > 0 {
-			id.session, _ = Parse(sa.Policy)
+			if p, err := Parse(sa.Policy); err == nil {
+				id.sessions = append(id.sessions, p)
+			}
 		}
 		return id, true
 	}
@@ -487,17 +493,18 @@ func (s *Store) Authorize(id Identity, req Request) Decision {
 	if !id.unrestricted {
 		base = Evaluate(req, id.policies...)
 	}
-	if id.session == nil || base == Deny {
+	if len(id.sessions) == 0 || base == Deny {
 		return base
 	}
-	sess := Evaluate(req, id.session)
-	switch {
-	case sess == Deny:
-		return Deny
-	case sess == Allow && base == Allow:
-		return Allow
+	for _, p := range id.sessions {
+		switch Evaluate(req, p) {
+		case Deny:
+			return Deny
+		case NoMatch:
+			return NoMatch
+		}
 	}
-	return NoMatch
+	return base
 }
 
 // ---------------------------------------------------------------- validation

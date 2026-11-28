@@ -7,7 +7,7 @@ const I18N = {
   ja: {
     "nav.buckets": "バケット", "nav.setup": "セットアップ", "nav.protection": "保護レベル", "nav.users": "ユーザー",
     logout: "ログアウト", "login.title": "Pinion にサインイン", "login.ak": "アクセスキー", "login.sk": "シークレットキー",
-    "login.submit": "サインイン", "login.hint": "サーバー起動時に表示された root の鍵か、IAM ユーザーの鍵を使います。",
+    "login.submit": "サインイン", "login.hint": "サーバー起動時に表示された root の鍵か、IAM ユーザーの鍵を使います。", "login.sso": "シングルサインオン（OpenID）でサインイン", "login.or": "または",
     "buckets.title": "バケット", "buckets.empty": "バケットがまだありません。", "buckets.setup": "セットアップウィザードで作成する",
     "col.name": "名前", "col.created": "作成日", "col.versioning": "バージョニング", "col.trash": "ゴミ箱", "col.public": "公開",
     "col.size": "サイズ", "col.modified": "更新日時", "col.version": "バージョン", "col.status": "状態", "col.policies": "ポリシー",
@@ -51,7 +51,7 @@ const I18N = {
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users",
     logout: "Sign out", "login.title": "Sign in to Pinion", "login.ak": "Access key", "login.sk": "Secret key",
-    "login.submit": "Sign in", "login.hint": "Use the root key printed when the server started, or an IAM user's key.",
+    "login.submit": "Sign in", "login.hint": "Use the root key printed when the server started, or an IAM user's key.", "login.sso": "Sign in with single sign-on (OpenID)", "login.or": "or",
     "buckets.title": "Buckets", "buckets.empty": "No buckets yet.", "buckets.setup": "Create one with the setup wizard",
     "col.name": "Name", "col.created": "Created", "col.versioning": "Versioning", "col.trash": "Trash", "col.public": "Public",
     "col.size": "Size", "col.modified": "Modified", "col.version": "Version", "col.status": "Status", "col.policies": "Policies",
@@ -195,6 +195,15 @@ function viewLogin(main) {
     h("p", { class: "hint" }, t("login.hint")));
   main.append(form);
   ak.focus();
+  const params = new URLSearchParams(location.search);
+  if (params.get("login_error")) {
+    err.textContent = params.get("login_error");
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+  api("GET", "/oidc").then((o) => {
+    if (!o.enabled) return;
+    form.prepend(h("a", { class: "button sso", href: "api/oidc/login" }, t("login.sso")), h("p", { class: "or" }, t("login.or")));
+  }).catch(() => {});
 }
 
 const TEMPLATES = ["ci", "backup", "static", "datalake", "plain"];

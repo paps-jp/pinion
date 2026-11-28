@@ -72,6 +72,8 @@ type Server struct {
 	Replication Replicator
 	// Telemetry exports traces and the audit log (optional).
 	Telemetry *otel.Telemetry
+	// OIDC verifies web identity tokens for STS (optional).
+	OIDC WebIdentity
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -211,24 +213,19 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.corsHeaders(q)
+	if isSTS(r, q.bucket) {
+		s.serveSTS(q)
+		return
+	}
 	res, err := s.Auth.Verify(r)
 	if err != nil {
 		q.writeError(err)
 		return
 	}
 	q.auth = res
-	switch {
-	case res.Anonymous:
-		q.ident = iam.Anonymous
-	case s.IAM == nil:
-		q.ident = iam.Identity{AccessKey: res.AccessKey, Username: res.AccessKey, Root: true}
-	default:
-		id, ok := s.IAM.Identity(res.AccessKey)
-		if !ok {
-			q.writeError(s3err.InvalidAccessKeyID)
-			return
-		}
-		q.ident = id
+	if q.ident, err = s.identity(res); err != nil {
+		q.writeError(err)
+		return
 	}
 	if isAdminPath(r.URL.Path) {
 		if s.Admin == nil || res.Anonymous {
@@ -462,7 +459,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, id string)
 		}
 		ok := s.IAM == nil
 		if s.IAM != nil {
-			if ident, found := s.IAM.Identity(res.AccessKey); found {
+			if ident, err := s.identity(res); err == nil {
 				ok = ident.Root || s.IAM.Authorize(ident, iam.Request{Action: "admin:Prometheus", Resource: "arn:pinion:admin:::*"}) == iam.Allow
 			}
 		}

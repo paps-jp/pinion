@@ -124,6 +124,10 @@ var (
 		"This feature is not available in this Pinion release yet; see docs/design-study.md for the roadmap.")
 	InternalError = def("InternalError", http.StatusInternalServerError,
 		"We encountered an internal error. Please try again.", "Check the server log for details.")
+	InvalidToken = def("InvalidToken", http.StatusBadRequest, "The provided token is malformed or otherwise invalid.",
+		"Request new temporary credentials (AssumeRole / AssumeRoleWithWebIdentity).")
+	ExpiredToken = def("ExpiredToken", http.StatusBadRequest, "The provided token has expired.",
+		"Request new temporary credentials; they are valid for DurationSeconds only.")
 	ServiceUnavailable = def("ServiceUnavailable", http.StatusServiceUnavailable,
 		"Not enough drives are online to serve the request (quorum lost). Please try again.",
 		"Check drive and node health with `pinion admin info` and bring failed drives back online.")

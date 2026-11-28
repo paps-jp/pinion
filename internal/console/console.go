@@ -32,6 +32,7 @@ import (
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
+	"github.com/paps-jp/pinion/internal/oidc"
 )
 
 //go:embed ui
@@ -49,21 +50,33 @@ type Handler struct {
 	IAM    *iam.Store
 	Region string
 	Log    *slog.Logger
+	// OIDC enables single sign-on (optional).
+	OIDC *oidc.Provider
 
 	mu       sync.Mutex
 	sessions map[string]*session
 	failures map[string]int
+	pending  map[string]*pendingLogin
 }
 
 type session struct {
 	AccessKey, SecretKey string
-	Admin                bool
-	Expires              time.Time
+	// SessionToken and Name are set for single sign-on sessions.
+	SessionToken, Name string
+	Admin              bool
+	Expires            time.Time
+}
+
+func (s *session) user() string {
+	if s.Name != "" {
+		return s.Name
+	}
+	return s.AccessKey
 }
 
 // New creates a console handler.
 func New(s3 http.Handler, store *iam.Store, region string, log *slog.Logger) *Handler {
-	return &Handler{S3: s3, IAM: store, Region: region, Log: log, sessions: map[string]*session{}, failures: map[string]int{}}
+	return &Handler{S3: s3, IAM: store, Region: region, Log: log, sessions: map[string]*session{}, failures: map[string]int{}, pending: map[string]*pendingLogin{}}
 }
 
 // ServeHTTP implements http.Handler.
@@ -160,6 +173,7 @@ func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (h *Handler) client(s *session, r *http.Request) *client.Client {
 	c, _ := client.New("http://pinion.console", s.AccessKey, s.SecretKey, h.Region)
+	c.SessionToken = s.SessionToken
 	c.HTTP = &http.Client{Transport: transport{h: h.S3, in: r}}
 	return c
 }
@@ -175,6 +189,9 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, s *session, meth
 	}
 	if body != nil {
 		req.ContentLength = size
+	}
+	if s.SessionToken != "" {
+		req.Header.Set("X-Amz-Security-Token", s.SessionToken)
 	}
 	auth.SignRequest(req, s.AccessKey, s.SecretKey, h.Region, time.Now(), auth.UnsignedPayload)
 	req.RemoteAddr, req.TLS = r.RemoteAddr, r.TLS
@@ -212,6 +229,15 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 	case path == "/login" && r.Method == http.MethodPost:
 		h.login(w, r)
 		return
+	case path == "/oidc" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": h.OIDC != nil})
+		return
+	case path == "/oidc/login" && r.Method == http.MethodGet && h.OIDC != nil:
+		h.oidcLogin(w, r)
+		return
+	case path == "/oidc/callback" && r.Method == http.MethodGet && h.OIDC != nil:
+		h.oidcCallback(w, r)
+		return
 	case path == "/logout" && r.Method == http.MethodPost:
 		if c, err := r.Cookie(cookieName); err == nil {
 			h.mu.Lock()
@@ -233,7 +259,7 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case path == "/session":
-		writeJSON(w, http.StatusOK, map[string]any{"user": s.AccessKey, "admin": s.Admin})
+		writeJSON(w, http.StatusOK, map[string]any{"user": s.user(), "admin": s.Admin, "sso": s.SessionToken != ""})
 	case path == "/info":
 		err = h.info(ctx, w, c, s)
 	case path == "/buckets" && r.Method == http.MethodGet:
@@ -335,7 +361,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) info(ctx context.Context, w http.ResponseWriter, c *client.Client, s *session) error {
-	out := map[string]any{"user": s.AccessKey, "admin": s.Admin}
+	out := map[string]any{"user": s.user(), "admin": s.Admin}
 	var info map[string]any
 	if err := c.Admin(ctx, http.MethodGet, "/info", nil, nil, &info); err == nil {
 		out["server"] = info

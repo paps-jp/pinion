@@ -33,7 +33,9 @@ type Client struct {
 	AccessKey string
 	SecretKey string
 	Region    string
-	HTTP      *http.Client
+	// SessionToken is the security token of temporary (STS) credentials.
+	SessionToken string
+	HTTP         *http.Client
 	// MultipartThreshold and PartSize override the multipart defaults.
 	MultipartThreshold int64
 	PartSize           int64
@@ -105,6 +107,9 @@ func (c *Client) doPath(ctx context.Context, method, path string, q url.Values, 
 	// Disable Go's transparent gzip decoding: objects stored with
 	// Content-Encoding: gzip must be copied byte for byte.
 	req.Header.Set("Accept-Encoding", "identity")
+	if c.SessionToken != "" {
+		req.Header.Set("X-Amz-Security-Token", c.SessionToken)
+	}
 	auth.SignRequest(req, c.AccessKey, c.SecretKey, c.Region, time.Now(), auth.UnsignedPayload)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -877,6 +882,11 @@ func (c *Client) PutNotification(ctx context.Context, bucket string, xmlDoc []by
 func (c *Client) PresignGet(bucket, key string, expires time.Duration) string {
 	u := *c.Endpoint
 	u.Path = "/" + bucket + "/" + key
+	if c.SessionToken != "" {
+		q := u.Query()
+		q.Set("X-Amz-Security-Token", c.SessionToken)
+		u.RawQuery = q.Encode()
+	}
 	return auth.Presign(http.MethodGet, &u, c.AccessKey, c.SecretKey, c.Region, time.Now(), expires)
 }
 
