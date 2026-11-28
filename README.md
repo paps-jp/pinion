@@ -69,15 +69,16 @@ pinion migrate sync minio local --remove   # 切り替え直前に差分だけ�
 
 ## 対応している S3 API（P0）
 
-- **バケット**：ListBuckets、CreateBucket、HeadBucket、DeleteBucket、GetBucketLocation、GetBucketVersioning（常に「未設定」を返す）、GetBucketAcl
+- **バケット**：ListBuckets、CreateBucket、HeadBucket、DeleteBucket、GetBucketLocation、Get・PutBucketVersioning（有効・一時停止）、GetBucketAcl
 - **オブジェクト**：PutObject、GetObject（Range 指定、条件付き取得、`response-*` パラメーター、partNumber 指定）、HeadObject、DeleteObject、DeleteObjects、CopyObject（メタデータとタグの COPY / REPLACE 指定）、Get・Put・DeleteObjectTagging
-- **一覧**：ListObjects（V1）、ListObjectsV2（prefix、delimiter、継続トークン、`encoding-type=url`）、ListObjectVersions（バージョニングなしの形で返す）
+- **一覧**：ListObjects（V1）、ListObjectsV2（prefix、delimiter、継続トークン、`encoding-type=url`）、ListObjectVersions（全バージョンと削除マーカー、ページ分割）
+- **バージョニング**：PUT ごとに新しいバージョンを作成。`versionId` を指定した GET・HEAD・DELETE・CopyObject・タグ操作。削除マーカーの作成と削除。CLI では `pinion version enable|suspend|info` と `pinion ls --versions` が使えます
 - **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：IAM・ポリシー・`mc admin`（P1）、Versioning・Lifecycle・CORS・TLS・Console（P1）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：IAM・ポリシー（P1）、Lifecycle・CORS・TLS・Console（P1）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

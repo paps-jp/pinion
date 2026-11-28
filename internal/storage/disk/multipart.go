@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/paps-jp/pinion/internal/checksum"
 	"github.com/paps-jp/pinion/internal/storage"
@@ -70,7 +69,7 @@ func (s *Set) NewMultipartUpload(_ context.Context, bucket, key string, opts sto
 	}
 	u := storage.UploadInfo{
 		Bucket: bucket, Key: key, UploadID: topology.NewID() + topology.NewID()[:16],
-		Initiated: time.Now().UTC(), ContentType: opts.ContentType,
+		Initiated: s.now(), ContentType: opts.ContentType,
 		UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm, ChecksumType: opts.ChecksumType, Tags: opts.Tags,
 	}
@@ -104,7 +103,7 @@ func (s *Set) PutObjectPart(_ context.Context, bucket, key, id string, n int, r 
 		return storage.PartInfo{}, err
 	}
 	defer os.Remove(tmp)
-	pi := storage.PartInfo{Number: n, Size: size, ETag: md5hex, ModTime: time.Now().UTC()}
+	pi := storage.PartInfo{Number: n, Size: size, ETag: md5hex, ModTime: s.now()}
 	if sums != nil {
 		pi.Checksums = sums()
 	}
@@ -261,10 +260,10 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		}
 	}
 	sum := md5.Sum(md5s)
-	m := &objMeta{
-		V: metaVersion, Key: key, Size: size,
+	v := version{
+		Size:    size,
 		ETag:    hex.EncodeToString(sum[:]) + "-" + strconv.Itoa(len(refs)),
-		ModTime: time.Now().UTC(), ContentType: u.ContentType, UserMeta: u.UserMeta, SysMeta: u.SysMeta,
+		ModTime: s.now(), ContentType: u.ContentType, UserMeta: u.UserMeta, SysMeta: u.SysMeta,
 		Multipart: true, Parts: refs, Tags: u.Tags,
 	}
 	if algo != "" {
@@ -272,36 +271,37 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		if typ == "" {
 			typ = checksum.DefaultType(algo)
 		}
-		var v string
+		var sumv string
 		ok := true
 		if typ == checksum.TypeFullObject {
-			v, err = s.fullObjectChecksum(dir, algo, refs)
+			sumv, err = s.fullObjectChecksum(dir, algo, refs)
 			if err != nil {
 				return storage.ObjectInfo{}, err
 			}
 		} else {
-			v, ok = checksum.Composite(algo, partSums)
+			sumv, ok = checksum.Composite(algo, partSums)
 		}
 		if ok {
-			m.Checksums = map[string]string{algo: v}
-			m.ChecksumType = typ
+			v.Checksums = map[string]string{algo: sumv}
+			v.ChecksumType = typ
 		}
 	}
 	// Move part files into the object directory under fresh names.
 	moves := map[string]string{}
-	for i := range m.Parts {
+	for i := range v.Parts {
 		newName := "d-" + topology.NewID()
-		moves[filepath.Join(dir, m.Parts[i].File)] = newName
-		m.Parts[i].File = newName
+		moves[filepath.Join(dir, v.Parts[i].File)] = newName
+		v.Parts[i].File = newName
 	}
-	if err := s.commitLocked(b, key, m, opts, moves); err != nil {
+	oi, err := s.commitLocked(b, key, v, opts, moves)
+	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
 	s.upMu.Lock()
 	delete(s.uploads, id)
 	s.upMu.Unlock()
 	_ = os.RemoveAll(dir)
-	return m.info(bucket), nil
+	return oi, nil
 }
 
 func (s *Set) fullObjectChecksum(dir, algo string, parts []partRef) (string, error) {

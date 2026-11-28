@@ -52,7 +52,7 @@ func init() {
 		{"server", "server [flags] [DIR]", "Start the S3 server (default data dir ~/.pinion/data)", runServer},
 		{"mb", "mb [--ignore-existing] ALIAS/BUCKET...", "Make buckets", runMB},
 		{"rb", "rb [--force] [--dry-run] ALIAS/BUCKET...", "Remove buckets", runRB},
-		{"ls", "ls [--recursive] ALIAS[/BUCKET[/PREFIX]]", "List buckets and objects", runLS},
+		{"ls", "ls [--recursive] [--versions] ALIAS[/BUCKET[/PREFIX]]", "List buckets, objects or object versions", runLS},
 		{"cp", "cp [--recursive] SOURCE... TARGET", "Copy files and objects (local <-> remote, remote -> remote)", runCP},
 		{"rm", "rm [--recursive --force] [--dry-run] ALIAS/BUCKET/KEY...", "Remove objects", runRM},
 		{"cat", "cat ALIAS/BUCKET/KEY...", "Write objects to stdout", runCat},
@@ -60,7 +60,7 @@ func init() {
 		{"alias", "alias set NAME URL ACCESS_KEY SECRET_KEY | alias ls | alias rm NAME", "Manage server aliases", runAlias},
 		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync)", runMigrate},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
-		{"version", "version", "Print version information", runVersion},
+		{"version", "version | version enable|suspend|info ALIAS/BUCKET", "Print version information, or manage bucket versioning", runVersion},
 	}
 }
 

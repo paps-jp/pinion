@@ -96,11 +96,40 @@ func validateTags(tags map[string]string) error {
 	return nil
 }
 
+// versionID returns the versionId query parameter.
+func (q *request) versionID() string { return q.r.URL.Query().Get("versionId") }
+
+// bucketVersioned reports whether the bucket has ever had versioning set.
+func (q *request) bucketVersioned() bool {
+	cfg, err := q.s.Layer.GetBucketConfig(q.ctx(), q.bucket)
+	return err == nil && cfg.Versioning != ""
+}
+
+// setVersionHeader adds x-amz-version-id like S3: real version IDs always,
+// "null" only in buckets that have versioning configured.
+func (q *request) setVersionHeader(h http.Header, name, vid string) {
+	if vid == "" || (vid == storage.NullVersionID && !q.bucketVersioned()) {
+		return
+	}
+	h.Set(name, vid)
+}
+
+// deleteMarkerHeaders decorates a 404/405 caused by a delete marker.
+func (q *request) deleteMarkerHeaders(err error) {
+	var dm *storage.DeleteMarkerError
+	if errors.As(err, &dm) {
+		q.w.Header().Set("X-Amz-Delete-Marker", "true")
+		q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", dm.VersionID)
+	}
+}
+
 func (q *request) getObjectTagging() error {
-	info, err := q.s.Layer.StatObject(q.ctx(), q.bucket, q.key)
+	info, err := q.s.Layer.StatObject(q.ctx(), q.bucket, q.key, q.versionID())
 	if err != nil {
+		q.deleteMarkerHeaders(err)
 		return err
 	}
+	q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", info.VersionID)
 	res := tagging{Xmlns: xmlns, Tags: []tagXML{}}
 	keys := make([]string, 0, len(info.Tags))
 	for k := range info.Tags {
@@ -131,7 +160,7 @@ func (q *request) putObjectTagging() error {
 	if len(tags) == 0 {
 		tags = nil
 	}
-	if err := q.s.Layer.PutObjectTags(q.ctx(), q.bucket, q.key, tags); err != nil {
+	if err := q.s.Layer.PutObjectTags(q.ctx(), q.bucket, q.key, q.versionID(), tags); err != nil {
 		return err
 	}
 	q.w.WriteHeader(http.StatusOK)
@@ -139,7 +168,7 @@ func (q *request) putObjectTagging() error {
 }
 
 func (q *request) deleteObjectTagging() error {
-	if err := q.s.Layer.PutObjectTags(q.ctx(), q.bucket, q.key, nil); err != nil {
+	if err := q.s.Layer.PutObjectTags(q.ctx(), q.bucket, q.key, q.versionID(), nil); err != nil {
 		return err
 	}
 	q.w.WriteHeader(http.StatusNoContent)
@@ -196,6 +225,7 @@ func (q *request) putObject() error {
 	h := q.w.Header()
 	h.Set("ETag", `"`+oi.ETag+`"`)
 	setChecksumHeaders(h, oi.Checksums, oi.ChecksumType)
+	q.setVersionHeader(h, "X-Amz-Version-Id", oi.VersionID)
 	q.w.WriteHeader(http.StatusOK)
 	q.emit("s3:ObjectCreated:Put", oi)
 	return nil
@@ -318,13 +348,20 @@ var responseOverrides = map[string]string{
 }
 
 func (q *request) getObject(head bool) error {
-	obj, err := q.s.Layer.OpenObject(q.ctx(), q.bucket, q.key)
+	vid := q.versionID()
+	obj, err := q.s.Layer.OpenObject(q.ctx(), q.bucket, q.key, vid)
 	if err != nil {
+		q.deleteMarkerHeaders(err)
+		var dm *storage.DeleteMarkerError
+		if vid != "" && errors.As(err, &dm) {
+			return s3err.MethodNotAllowed.WithMessage("The specified method is not allowed against this resource (the version is a delete marker).")
+		}
 		return err
 	}
 	defer obj.Close()
 	info := obj.Info()
 	h := q.w.Header()
+	q.setVersionHeader(h, "X-Amz-Version-Id", info.VersionID)
 	notModified, err := checkReadPreconditions(q.r.Header, "", info)
 	if err != nil {
 		return err
@@ -397,40 +434,44 @@ func (q *request) getObject(head bool) error {
 }
 
 func (q *request) deleteObject() error {
-	if v := q.r.URL.Query().Get("versionId"); v != "" && v != "null" {
-		return s3err.NotImplemented.WithMessage("Versioning is not implemented yet.")
-	}
-	err := q.s.Layer.DeleteObject(q.ctx(), q.bucket, q.key)
-	if err != nil && !errors.Is(err, storage.ErrObjectNotFound) {
+	res, err := q.s.Layer.DeleteObject(q.ctx(), q.bucket, q.key, storage.DeleteOptions{VersionID: q.versionID()})
+	if err != nil && !errors.Is(err, storage.ErrObjectNotFound) && !errors.Is(err, storage.ErrVersionNotFound) {
 		return err
 	}
+	h := q.w.Header()
+	if res.DeleteMarker {
+		h.Set("X-Amz-Delete-Marker", "true")
+	}
+	q.setVersionHeader(h, "X-Amz-Version-Id", res.VersionID)
 	q.w.WriteHeader(http.StatusNoContent)
 	if err == nil {
-		q.emit("s3:ObjectRemoved:Delete", storage.ObjectInfo{Key: q.key})
+		name := "s3:ObjectRemoved:Delete"
+		if res.DeleteMarker && q.versionID() == "" {
+			name = "s3:ObjectRemoved:DeleteMarkerCreated"
+		}
+		q.emit(name, storage.ObjectInfo{Key: q.key, VersionID: res.VersionID})
 	}
 	return nil
 }
 
 // parseCopySource parses x-amz-copy-source ("/bucket/key" or "bucket/key",
 // URL-encoded, optional ?versionId=).
-func parseCopySource(v string) (bucket, key string, err error) {
+func parseCopySource(v string) (bucket, key, versionID string, err error) {
 	if i := strings.Index(v, "?"); i >= 0 {
 		vals, _ := url.ParseQuery(v[i+1:])
-		if vid := vals.Get("versionId"); vid != "" && vid != "null" {
-			return "", "", s3err.NotImplemented.WithMessage("Versioning is not implemented yet.")
-		}
+		versionID = vals.Get("versionId")
 		v = v[:i]
 	}
 	dec, err := url.PathUnescape(v)
 	if err != nil {
-		return "", "", s3err.InvalidArgument.WithMessage("Invalid copy source encoding.")
+		return "", "", "", s3err.InvalidArgument.WithMessage("Invalid copy source encoding.")
 	}
 	dec = strings.TrimPrefix(dec, "/")
 	bucket, key, _ = strings.Cut(dec, "/")
 	if bucket == "" || key == "" {
-		return "", "", s3err.InvalidArgument.WithMessage("Copy Source must mention the source bucket and key: sourcebucket/sourcekey.")
+		return "", "", "", s3err.InvalidArgument.WithMessage("Copy Source must mention the source bucket and key: sourcebucket/sourcekey.")
 	}
-	return bucket, key, validKey(key)
+	return bucket, key, versionID, validKey(key)
 }
 
 // hashingReader computes a checksum of everything read through it.
@@ -471,7 +512,7 @@ func copyAlgorithm(h http.Header, src storage.ObjectInfo) (string, error) {
 }
 
 func (q *request) copyObject() error {
-	sb, sk, err := parseCopySource(q.r.Header.Get("X-Amz-Copy-Source"))
+	sb, sk, svid, err := parseCopySource(q.r.Header.Get("X-Amz-Copy-Source"))
 	if err != nil {
 		return err
 	}
@@ -482,17 +523,24 @@ func (q *request) copyObject() error {
 	if directive != "COPY" && directive != "REPLACE" {
 		return s3err.InvalidArgument.WithMessage("Unknown metadata directive.")
 	}
-	if sb == q.bucket && sk == q.key && directive == "COPY" {
+	if sb == q.bucket && sk == q.key && svid == "" && directive == "COPY" {
 		return s3err.InvalidRequest.WithMessage("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.")
 	}
-	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk)
+	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk, svid)
 	if err != nil {
+		var dm *storage.DeleteMarkerError
+		if errors.As(err, &dm) && svid != "" {
+			return s3err.InvalidRequest.WithMessage("The source of a copy request may not specifically refer to a delete marker by version id.")
+		}
 		return err
 	}
 	defer src.Close()
 	info := src.Info()
 	if nm, err := checkReadPreconditions(q.r.Header, "X-Amz-Copy-Source-", info); err != nil || nm {
 		return s3err.PreconditionFailed
+	}
+	if svid != "" {
+		q.w.Header().Set("X-Amz-Copy-Source-Version-Id", info.VersionID)
 	}
 	if info.Size > storage.MaxPutSize {
 		return s3err.InvalidRequest.WithMessage("The specified copy source is larger than the maximum allowable size for a copy source: 5368709120.").
@@ -535,6 +583,7 @@ func (q *request) copyObject() error {
 	if err != nil {
 		return err
 	}
+	q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", oi.VersionID)
 	q.emit("s3:ObjectCreated:Copy", oi)
 	return q.writeXML(http.StatusOK, copyObjectResult{
 		Xmlns: xmlns, LastModified: isoTime(oi.ModTime), ETag: `"` + oi.ETag + `"`, checksumXML: newChecksumXML(oi.Checksums),

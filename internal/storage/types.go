@@ -37,7 +37,51 @@ var (
 	ErrPartTooSmall       = errors.New("part too small")
 	ErrPreconditionFailed = errors.New("precondition failed")
 	ErrUnsupportedFormat  = errors.New("unsupported on-disk format")
+	ErrVersionNotFound    = errors.New("version not found")
 )
+
+// Bucket versioning states (S3 semantics). The empty string means the bucket
+// has never been versioned.
+const (
+	VersioningEnabled   = "Enabled"
+	VersioningSuspended = "Suspended"
+	// NullVersionID is the version ID of objects written while versioning
+	// is off or suspended.
+	NullVersionID = "null"
+)
+
+// DeleteMarkerError is returned when the requested (or latest) version of a
+// key is a delete marker. errors.Is(err, ErrObjectNotFound) is true.
+type DeleteMarkerError struct{ VersionID string }
+
+func (e *DeleteMarkerError) Error() string { return "the latest version is a delete marker" }
+
+// Is makes DeleteMarkerError match ErrObjectNotFound.
+func (e *DeleteMarkerError) Is(target error) bool { return target == ErrObjectNotFound }
+
+// BucketConfig holds per-bucket settings. Documents are stored opaque (as
+// sent by the client) and interpreted by the layers that own them.
+type BucketConfig struct {
+	Versioning   string            `json:"versioning,omitempty"`
+	Policy       []byte            `json:"policy,omitempty"`       // JSON bucket policy
+	Lifecycle    []byte            `json:"lifecycle,omitempty"`    // LifecycleConfiguration XML
+	CORS         []byte            `json:"cors,omitempty"`         // CORSConfiguration XML
+	Notification []byte            `json:"notification,omitempty"` // NotificationConfiguration XML
+	Tags         map[string]string `json:"tags,omitempty"`
+}
+
+// DeleteOptions controls DeleteObject.
+type DeleteOptions struct {
+	// VersionID deletes a specific version permanently. Empty applies the
+	// bucket's versioning semantics (delete marker when versioned).
+	VersionID string
+}
+
+// DeleteResult reports what DeleteObject did.
+type DeleteResult struct {
+	VersionID    string // version created (delete marker) or removed
+	DeleteMarker bool   // a delete marker was created or removed
+}
 
 // BucketInfo describes a bucket.
 type BucketInfo struct {
@@ -74,6 +118,10 @@ type ObjectInfo struct {
 	Multipart    bool
 	// Tags holds the object tag set (S3 object tagging).
 	Tags map[string]string
+	// Versioning.
+	VersionID    string
+	DeleteMarker bool
+	IsLatest     bool
 }
 
 // PutOptions controls PutObject and NewMultipartUpload.
@@ -141,15 +189,23 @@ type SetBackend interface {
 	BucketEmpty(ctx context.Context, bucket string) (bool, error)
 
 	PutObject(ctx context.Context, bucket, key string, r io.Reader, opts PutOptions) (ObjectInfo, error)
-	OpenObject(ctx context.Context, bucket, key string) (Object, error)
-	StatObject(ctx context.Context, bucket, key string) (ObjectInfo, error)
-	DeleteObject(ctx context.Context, bucket, key string) error
-	// PutObjectTags replaces the tag set of an existing object (nil removes it).
-	PutObjectTags(ctx context.Context, bucket, key string, tags map[string]string) error
-	// ListKeys returns up to limit objects with the given prefix whose key is
-	// strictly greater than after, in ascending byte order. Only Key, Size,
-	// ETag and ModTime need to be filled.
-	ListKeys(ctx context.Context, bucket, prefix, after string, limit int) ([]ObjectInfo, error)
+	GetBucketConfig(ctx context.Context, bucket string) (BucketConfig, error)
+	PutBucketConfig(ctx context.Context, bucket string, cfg BucketConfig) error
+
+	// OpenObject and StatObject return the latest version when versionID is
+	// empty. A delete marker yields *DeleteMarkerError.
+	OpenObject(ctx context.Context, bucket, key, versionID string) (Object, error)
+	StatObject(ctx context.Context, bucket, key, versionID string) (ObjectInfo, error)
+	DeleteObject(ctx context.Context, bucket, key string, opts DeleteOptions) (DeleteResult, error)
+	// PutObjectTags replaces the tag set of a version (nil removes it).
+	PutObjectTags(ctx context.Context, bucket, key, versionID string, tags map[string]string) error
+	// ListKeys returns up to limit keys with the given prefix that are
+	// strictly greater than after, in ascending byte order, with a summary of
+	// the latest version. Keys whose latest version is a delete marker are
+	// only returned when includeDeleted is set (with DeleteMarker=true).
+	ListKeys(ctx context.Context, bucket, prefix, after string, limit int, includeDeleted bool) ([]ObjectInfo, error)
+	// ListVersions returns every version of key, newest first.
+	ListVersions(ctx context.Context, bucket, key string) ([]ObjectInfo, error)
 
 	NewMultipartUpload(ctx context.Context, bucket, key string, opts PutOptions) (UploadInfo, error)
 	PutObjectPart(ctx context.Context, bucket, key, uploadID string, part int, r io.Reader, checksums func() map[string]string) (PartInfo, error)

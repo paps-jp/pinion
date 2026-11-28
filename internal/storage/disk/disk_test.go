@@ -29,7 +29,7 @@ func openSet(t *testing.T, dir string) *Set {
 
 func readAll(t *testing.T, s *Set, b, k string) string {
 	t.Helper()
-	o, err := s.OpenObject(context.Background(), b, k)
+	o, err := s.OpenObject(context.Background(), b, k, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestKeysThatCollideOnFilesystems(t *testing.T) {
 	}
 	// Reopen and check that the index is rebuilt from disk.
 	s2 := openSet(t, s.Root())
-	objs, err := s2.ListKeys(ctx, "bkt", "", "", 100)
+	objs, err := s2.ListKeys(ctx, "bkt", "", "", 100, false)
 	if err != nil || len(objs) != len(keys) {
 		t.Fatalf("after reopen: %d objects, %v", len(objs), err)
 	}

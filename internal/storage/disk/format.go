@@ -65,6 +65,14 @@ func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (F
 		if deploymentID != "" && f.DeploymentID != deploymentID {
 			return Format{}, fmt.Errorf("drive %s belongs to deployment %s, expected %s", root, f.DeploymentID, deploymentID)
 		}
+		if f.Version < topology.FormatVersion {
+			// One-way upgrade: v1 (P0) object metadata is still readable and
+			// is rewritten as v2 on the next change.
+			f.Version = topology.FormatVersion
+			if err := writeFormat(root, f); err != nil {
+				return Format{}, err
+			}
+		}
 		return f, nil
 	}
 	if _, err := os.Stat(filepath.Join(root, ".minio.sys")); err == nil {
@@ -78,16 +86,20 @@ func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (F
 		DriveID: topology.NewID(), Pool: drive.Pool, Set: drive.Set, Drive: drive.Index,
 		Created: time.Now().UTC(),
 	}
-	if err := os.MkdirAll(filepath.Join(root, sysDirName), 0o755); err != nil {
+	if err := writeFormat(root, f); err != nil {
 		return Format{}, err
+	}
+	return f, nil
+}
+
+func writeFormat(root string, f Format) error {
+	if err := os.MkdirAll(filepath.Join(root, sysDirName), 0o755); err != nil {
+		return err
 	}
 	raw, _ := json.MarshalIndent(f, "", "  ")
 	tmp := filepath.Join(root, sysDirName, "format.json.tmp")
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return Format{}, err
+		return err
 	}
-	if err := os.Rename(tmp, filepath.Join(root, sysDirName, "format.json")); err != nil {
-		return Format{}, err
-	}
-	return f, nil
+	return renameRetry(tmp, filepath.Join(root, sysDirName, "format.json"))
 }

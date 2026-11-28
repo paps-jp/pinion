@@ -129,15 +129,39 @@ func (q *request) getBucketLocation() error {
 }
 
 func (q *request) getBucketVersioning() error {
-	if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
+	cfg, err := q.s.Layer.GetBucketConfig(q.ctx(), q.bucket)
+	if err != nil {
 		return err
 	}
-	return q.writeXML(http.StatusOK, versioningConfiguration{Xmlns: xmlns})
+	return q.writeXML(http.StatusOK, versioningConfiguration{Xmlns: xmlns, Status: cfg.Versioning})
+}
+
+func (q *request) putBucketVersioning() error {
+	var req versioningConfiguration
+	if err := readXMLBody(q.auth.Body, &req); err != nil {
+		return err
+	}
+	if req.MFADelete != "" && req.MFADelete != "Disabled" {
+		return s3err.NotImplemented.WithMessage("MFA Delete is not supported.")
+	}
+	if req.Status != storage.VersioningEnabled && req.Status != storage.VersioningSuspended {
+		return s3err.MalformedXML.WithMessage("The versioning Status must be Enabled or Suspended.").
+			WithHint("A bucket cannot return to the unversioned state once versioning was enabled; use Suspended.")
+	}
+	err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(c *storage.BucketConfig) error {
+		c.Versioning = req.Status
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	q.w.WriteHeader(http.StatusOK)
+	return nil
 }
 
 func (q *request) getACL() error {
 	if q.key != "" {
-		if _, err := q.s.Layer.StatObject(q.ctx(), q.bucket, q.key); err != nil {
+		if _, err := q.s.Layer.StatObject(q.ctx(), q.bucket, q.key, q.versionID()); err != nil {
 			return err
 		}
 	} else if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
@@ -179,13 +203,11 @@ func (q *request) deleteObjects() error {
 	}
 	res := deleteResult{Xmlns: xmlns}
 	for _, o := range req.Objects {
+		var dr storage.DeleteResult
 		err := validKey(o.Key)
-		if err == nil && o.VersionID != "" && o.VersionID != "null" {
-			err = s3err.NotImplemented.WithMessage("Versioning is not implemented yet.")
-		}
 		if err == nil {
-			err = q.s.Layer.DeleteObject(q.ctx(), q.bucket, o.Key)
-			if errors.Is(err, storage.ErrObjectNotFound) {
+			dr, err = q.s.Layer.DeleteObject(q.ctx(), q.bucket, o.Key, storage.DeleteOptions{VersionID: o.VersionID})
+			if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrVersionNotFound) {
 				err = nil
 			}
 		}
@@ -198,9 +220,16 @@ func (q *request) deleteObjects() error {
 			res.Errors = append(res.Errors, deleteErrorXML{Key: o.Key, Code: e.Code, Message: e.Message})
 			continue
 		}
-		q.emit("s3:ObjectRemoved:Delete", storage.ObjectInfo{Key: o.Key})
+		q.emit("s3:ObjectRemoved:Delete", storage.ObjectInfo{Key: o.Key, VersionID: dr.VersionID})
 		if !req.Quiet {
-			res.Deleted = append(res.Deleted, deletedXML{Key: o.Key})
+			d := deletedXML{Key: o.Key, VersionID: o.VersionID}
+			if dr.DeleteMarker {
+				d.DeleteMarker = true
+				if o.VersionID == "" {
+					d.DeleteMarkerVersionID = dr.VersionID
+				}
+			}
+			res.Deleted = append(res.Deleted, d)
 		}
 	}
 	return q.writeXML(http.StatusOK, res)
@@ -321,8 +350,7 @@ func (q *request) listObjectsV2() error {
 	return q.writeXML(http.StatusOK, out)
 }
 
-// listObjectVersions serves ListObjectVersions for unversioned buckets: every
-// object has exactly one version, "null".
+// listObjectVersions serves ListObjectVersions.
 func (q *request) listObjectVersions() error {
 	v := q.r.URL.Query()
 	maxKeys, err := parseMaxKeys(q.r, "max-keys")
@@ -333,26 +361,34 @@ func (q *request) listObjectVersions() error {
 	if err != nil {
 		return err
 	}
-	prefix, delim, keyMarker := v.Get("prefix"), v.Get("delimiter"), v.Get("key-marker")
-	res, err := q.s.Layer.ListObjects(q.ctx(), q.bucket, prefix, delim, keyMarker, maxKeys)
+	prefix, delim, keyMarker, vidMarker := v.Get("prefix"), v.Get("delimiter"), v.Get("key-marker"), v.Get("version-id-marker")
+	if vidMarker != "" && keyMarker == "" {
+		return s3err.InvalidArgument.WithMessage("A version-id marker cannot be specified without a key marker.")
+	}
+	res, err := q.s.Layer.ListObjectVersions(q.ctx(), q.bucket, prefix, delim, keyMarker, vidMarker, maxKeys)
 	if err != nil {
 		return err
 	}
 	out := listVersionsResult{
 		Xmlns: xmlns, Name: q.bucket, Prefix: enc(prefix), KeyMarker: enc(keyMarker),
-		VersionIDMarker: v.Get("version-id-marker"), MaxKeys: maxKeys, Delimiter: enc(delim),
+		VersionIDMarker: vidMarker, MaxKeys: maxKeys, Delimiter: enc(delim),
 		IsTruncated: res.IsTruncated, EncodingType: et, CommonPrefixes: prefixesXML(res.Prefixes, enc),
-		Versions: []versionXML{},
 	}
-	for _, o := range res.Objects {
-		out.Versions = append(out.Versions, versionXML{
-			Key: enc(o.Key), VersionID: "null", IsLatest: true, LastModified: isoTime(o.ModTime),
-			ETag: `"` + o.ETag + `"`, Size: o.Size, StorageClass: "STANDARD", Owner: pinionOwner,
-		})
+	for _, o := range res.Versions {
+		e := versionXML{
+			Key: enc(o.Key), VersionID: o.VersionID, IsLatest: o.IsLatest, LastModified: isoTime(o.ModTime), Owner: pinionOwner,
+		}
+		if o.DeleteMarker {
+			e.XMLName.Local = "DeleteMarker"
+		} else {
+			e.XMLName.Local = "Version"
+			e.ETag, e.Size, e.StorageClass = `"`+o.ETag+`"`, &o.Size, "STANDARD"
+		}
+		out.Entries = append(out.Entries, e)
 	}
 	if res.IsTruncated {
-		out.NextKeyMarker = enc(res.NextMarker)
-		out.NextVersionIDMarker = "null"
+		out.NextKeyMarker = enc(res.NextKeyMarker)
+		out.NextVersionIDMarker = res.NextVersionIDMarker
 	}
 	return q.writeXML(http.StatusOK, out)
 }

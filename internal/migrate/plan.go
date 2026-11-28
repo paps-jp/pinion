@@ -169,7 +169,7 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 	p.NotMigrated = []string{
 		"Last-Modified timestamps (they become the copy time; S3 does not allow setting them)",
 		"ETags of objects that were uploaded with multipart (re-uploaded with different part sizes)",
-		"non-current object versions and delete markers",
+		"non-current versions and delete markers, unless you pass --versions all (version IDs are new on the target)",
 		"IAM users, groups, policies and service accounts (P1)",
 		"bucket policies, lifecycle, notifications, replication, Object Lock, SSE configuration (see per-bucket notes)",
 	}
@@ -231,7 +231,7 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 		bp.Versioning = v
 		bp.NoncurrentVersions, bp.DeleteMarkers, _ = src.CountVersions(ctx, name)
 		bp.Features = append(bp.Features, Feature{"versioning " + strings.ToLower(v), ImpactPartial,
-			fmt.Sprintf("only current versions are migrated: %d older versions and %d delete markers stay on the source (versioning is planned for P1)",
+			fmt.Sprintf("%d older versions and %d delete markers: add --versions all to replay the full history (version IDs change; order and content are kept), otherwise only current versions are migrated",
 				bp.NoncurrentVersions, bp.DeleteMarkers)})
 	}
 	for _, pr := range probes {

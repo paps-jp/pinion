@@ -166,3 +166,72 @@ func TestMigrateEndToEnd(t *testing.T) {
 		t.Fatal("sync --remove kept a deleted object")
 	}
 }
+
+func TestMigrateAllVersions(t *testing.T) {
+	ctx := context.Background()
+	src, dst := newServer(t), newServer(t)
+	src.MakeBucket(ctx, "hist")
+	put := func(k, s string) {
+		t.Helper()
+		if _, err := src.PutObject(ctx, "hist", k, strings.NewReader(s), int64(len(s)), client.PutOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("doc", "v0-null") // written before versioning: the "null" version
+	if err := src.SetVersioning(ctx, "hist", "Enabled"); err != nil {
+		t.Fatal(err)
+	}
+	put("doc", "v1")
+	put("doc", "v2-latest")
+	put("gone", "x")
+	src.Delete(ctx, "hist", "gone") // delete marker
+	put("plain", "only")
+
+	sum, err := Run(ctx, src, dst, RunOptions{Versions: "all", DryRun: true}, nil)
+	if err != nil || sum.Planned != 6 {
+		t.Fatalf("dry run: %+v %v", sum, err)
+	}
+	sum, err = Run(ctx, src, dst, RunOptions{Versions: "all"}, nil)
+	if err != nil || sum.Copied != 6 || sum.Failed != 0 {
+		t.Fatalf("run: %+v %v", sum, err)
+	}
+	if st, _ := dst.Versioning(ctx, "hist"); st != "Enabled" {
+		t.Fatalf("target versioning %q", st)
+	}
+	srcH, _ := histories(ctx, src, "hist")
+	dstH, _ := histories(ctx, dst, "hist")
+	for k, sv := range srcH {
+		dv := dstH[k]
+		if !sameShape(sv, dv) {
+			t.Fatalf("%s: history shape differs: %+v vs %+v", k, sv, dv)
+		}
+		for i := range sv {
+			if sv[i].DeleteMarker {
+				continue
+			}
+			a, _ := readVersion(t, src, "hist", k, sv[i].VersionID)
+			b, _ := readVersion(t, dst, "hist", k, dv[i].VersionID)
+			if a != b {
+				t.Fatalf("%s version %d: %q vs %q", k, i, a, b)
+			}
+		}
+	}
+	if _, err := dst.Stat(ctx, "hist", "gone"); err == nil {
+		t.Fatal("delete marker was not recreated")
+	}
+	sum, err = Run(ctx, src, dst, RunOptions{Versions: "all"}, nil)
+	if err != nil || sum.Copied != 0 || sum.Skipped != 6 {
+		t.Fatalf("rerun: %+v %v", sum, err)
+	}
+}
+
+func readVersion(t *testing.T, c *client.Client, b, k, vid string) (string, error) {
+	t.Helper()
+	rc, _, err := c.GetVersion(context.Background(), b, k, vid)
+	if err != nil {
+		t.Fatalf("get %s@%s: %v", k, vid, err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	return string(data), err
+}

@@ -212,6 +212,35 @@ func TestMigrateFromRealMinIO(t *testing.T) {
 	if err != nil || sum.Copied != 0 || sum.Skipped != int64(len(want)) {
 		t.Fatalf("rerun: %v %+v", err, sum)
 	}
+	// --- full version history into a fresh Pinion ---
+	dst2 := newServer(t)
+	vs, err := Run(ctx, src, dst2, RunOptions{Buckets: []string{versioned}, Versions: "all"}, nil)
+	t.Logf("versions run summary: %+v", vs)
+	if err != nil || vs.Failed != 0 {
+		t.Fatalf("versions run: %v %+v", err, vs)
+	}
+	srcH, err := histories(ctx, src, versioned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstH, _ := histories(ctx, dst2, versioned)
+	for k, sv := range srcH {
+		if !sameShape(sv, dstH[k]) {
+			t.Fatalf("%s: history differs: %+v vs %+v", k, sv, dstH[k])
+		}
+		for i := range sv {
+			if sv[i].DeleteMarker {
+				continue
+			}
+			a, _ := readVersion(t, src, versioned, k, sv[i].VersionID)
+			b, _ := readVersion(t, dst2, versioned, k, dstH[k][i].VersionID)
+			if a != b {
+				t.Fatalf("%s version %d differs", k, i)
+			}
+		}
+		t.Logf("history of %s: %d entries migrated in order", k, len(sv))
+	}
+
 	// --- cutover sync ---
 	put(plain, "photos/a.jpg", []byte("edited"), minio.PutObjectOptions{})
 	mc.RemoveObject(ctx, plain, "empty", minio.RemoveObjectOptions{})

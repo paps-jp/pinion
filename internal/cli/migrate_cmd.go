@@ -13,7 +13,7 @@ import (
 )
 
 const migrateUsage = `migrate plan SOURCE TARGET [--buckets a,b] [--sample 50]
-       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--dry-run] [--verbose]
+       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
        pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--dry-run] [--remove] [--verbose]
 
 SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
@@ -33,6 +33,7 @@ func runMigrate(a *App, args []string) error {
 	dryRun := fl.Bool("dry-run")
 	remove := fl.Bool("remove")
 	verbose := fl.Bool("verbose", "v")
+	versions := fl.String("versions", "latest")
 	pos, err := fl.Parse(args[1:])
 	if err != nil {
 		return err
@@ -79,7 +80,13 @@ func runMigrate(a *App, args []string) error {
 		if *remove && sub != "sync" {
 			return usagef("--remove is only available with migrate sync")
 		}
-		return a.runMigration(src.c, dst.c, migrate.RunOptions{Buckets: only, Workers: n, DryRun: *dryRun, Remove: *remove}, *verbose)
+		if *versions != "latest" && *versions != "all" {
+			return usagef("--versions must be latest or all")
+		}
+		if *versions == "all" && *remove {
+			return usagef("--remove cannot be combined with --versions all")
+		}
+		return a.runMigration(src.c, dst.c, migrate.RunOptions{Buckets: only, Workers: n, DryRun: *dryRun, Remove: *remove, Versions: *versions}, *verbose)
 	}
 	return usagef("unknown migrate subcommand %q", sub)
 }

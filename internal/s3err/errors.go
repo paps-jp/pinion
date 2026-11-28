@@ -77,7 +77,9 @@ var (
 		"Object keys must be valid UTF-8 and at most 1024 bytes.")
 	NoSuchBucket = def("NoSuchBucket", http.StatusNotFound, "The specified bucket does not exist.",
 		"Create it first, e.g. `pinion mb local/<bucket>` or set PINION_BUCKETS at startup.")
-	NoSuchKey    = def("NoSuchKey", http.StatusNotFound, "The specified key does not exist.", "")
+	NoSuchKey     = def("NoSuchKey", http.StatusNotFound, "The specified key does not exist.", "")
+	NoSuchVersion = def("NoSuchVersion", http.StatusNotFound, "The specified version does not exist.",
+		"List the versions with ListObjectVersions (`pinion ls --versions`).")
 	NoSuchUpload = def("NoSuchUpload", http.StatusNotFound,
 		"The specified multipart upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed.", "")
 	BucketAlreadyOwnedByYou = def("BucketAlreadyOwnedByYou", http.StatusConflict,

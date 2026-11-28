@@ -8,6 +8,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/paps-jp/pinion/internal/topology"
 )
@@ -18,6 +19,8 @@ type ClusterLayer struct {
 	topo *topology.Cluster
 	// sets is indexed by set index within pool 0 (P0 has one pool).
 	sets []SetBackend
+
+	cfgMu sync.Mutex // serializes read-modify-write of bucket configs
 }
 
 // NewClusterLayer creates a cluster layer. len(sets) must match the number
@@ -80,20 +83,53 @@ func (c *ClusterLayer) PutObject(ctx context.Context, bucket, key string, r io.R
 	return c.setFor(bucket, key).PutObject(ctx, bucket, key, r, opts)
 }
 
-func (c *ClusterLayer) OpenObject(ctx context.Context, bucket, key string) (Object, error) {
-	return c.setFor(bucket, key).OpenObject(ctx, bucket, key)
+func (c *ClusterLayer) OpenObject(ctx context.Context, bucket, key, versionID string) (Object, error) {
+	return c.setFor(bucket, key).OpenObject(ctx, bucket, key, versionID)
 }
 
-func (c *ClusterLayer) StatObject(ctx context.Context, bucket, key string) (ObjectInfo, error) {
-	return c.setFor(bucket, key).StatObject(ctx, bucket, key)
+func (c *ClusterLayer) StatObject(ctx context.Context, bucket, key, versionID string) (ObjectInfo, error) {
+	return c.setFor(bucket, key).StatObject(ctx, bucket, key, versionID)
 }
 
-func (c *ClusterLayer) DeleteObject(ctx context.Context, bucket, key string) error {
-	return c.setFor(bucket, key).DeleteObject(ctx, bucket, key)
+func (c *ClusterLayer) DeleteObject(ctx context.Context, bucket, key string, opts DeleteOptions) (DeleteResult, error) {
+	return c.setFor(bucket, key).DeleteObject(ctx, bucket, key, opts)
 }
 
-func (c *ClusterLayer) PutObjectTags(ctx context.Context, bucket, key string, tags map[string]string) error {
-	return c.setFor(bucket, key).PutObjectTags(ctx, bucket, key, tags)
+func (c *ClusterLayer) PutObjectTags(ctx context.Context, bucket, key, versionID string, tags map[string]string) error {
+	return c.setFor(bucket, key).PutObjectTags(ctx, bucket, key, versionID, tags)
+}
+
+func (c *ClusterLayer) ListVersions(ctx context.Context, bucket, key string) ([]ObjectInfo, error) {
+	return c.setFor(bucket, key).ListVersions(ctx, bucket, key)
+}
+
+// GetBucketConfig reads the configuration from set 0.
+func (c *ClusterLayer) GetBucketConfig(ctx context.Context, bucket string) (BucketConfig, error) {
+	return c.sets[0].GetBucketConfig(ctx, bucket)
+}
+
+// PutBucketConfig writes the configuration to every set.
+func (c *ClusterLayer) PutBucketConfig(ctx context.Context, bucket string, cfg BucketConfig) error {
+	for _, s := range c.sets {
+		if err := s.PutBucketConfig(ctx, bucket, cfg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateBucketConfig applies fn to the current configuration and stores it.
+func (c *ClusterLayer) UpdateBucketConfig(ctx context.Context, bucket string, fn func(*BucketConfig) error) error {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
+	cfg, err := c.GetBucketConfig(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	if err := fn(&cfg); err != nil {
+		return err
+	}
+	return c.PutBucketConfig(ctx, bucket, cfg)
 }
 
 func (c *ClusterLayer) NewMultipartUpload(ctx context.Context, bucket, key string, opts PutOptions) (UploadInfo, error) {
@@ -227,6 +263,7 @@ const listBatch = 1000
 type setIter struct {
 	b              SetBackend
 	bucket, prefix string
+	includeDeleted bool
 	after          string // exclusive lower bound for the next fetch
 	buf            []ObjectInfo
 	pos            int
@@ -238,7 +275,7 @@ func (it *setIter) peek(ctx context.Context) (*ObjectInfo, error) {
 		if it.done {
 			return nil, nil
 		}
-		batch, err := it.b.ListKeys(ctx, it.bucket, it.prefix, it.after, listBatch)
+		batch, err := it.b.ListKeys(ctx, it.bucket, it.prefix, it.after, listBatch, it.includeDeleted)
 		if err != nil {
 			return nil, err
 		}
@@ -261,4 +298,114 @@ func (it *setIter) seek(k string) {
 	if it.pos >= len(it.buf) && !it.done && k > it.after {
 		it.after = k
 	}
+}
+
+// VersionsResult is the result of ListObjectVersions.
+type VersionsResult struct {
+	// Versions holds versions and delete markers in S3 order: by key, then
+	// newest first.
+	Versions            []ObjectInfo
+	Prefixes            []string
+	IsTruncated         bool
+	NextKeyMarker       string
+	NextVersionIDMarker string
+}
+
+// ListObjectVersions implements S3 ListObjectVersions over all sets.
+func (c *ClusterLayer) ListObjectVersions(ctx context.Context, bucket, prefix, delimiter, keyMarker, versionIDMarker string, maxKeys int) (VersionsResult, error) {
+	var res VersionsResult
+	if _, err := c.BucketInfo(ctx, bucket); err != nil {
+		return res, err
+	}
+	if maxKeys <= 0 {
+		return res, nil
+	}
+	count := 0
+	full := func() bool { return count >= maxKeys }
+	emit := func(v ObjectInfo) {
+		res.Versions = append(res.Versions, v)
+		res.NextKeyMarker, res.NextVersionIDMarker = v.Key, v.VersionID
+		count++
+	}
+	// Remaining versions of the marker key come first.
+	if keyMarker != "" && versionIDMarker != "" {
+		vs, err := c.ListVersions(ctx, bucket, keyMarker)
+		if err != nil {
+			return res, err
+		}
+		past := false
+		for _, v := range vs {
+			if !past {
+				past = v.VersionID == versionIDMarker
+				continue
+			}
+			if full() {
+				res.IsTruncated = true
+				return res, nil
+			}
+			emit(v)
+		}
+	}
+	after := keyMarker
+	iters := make([]*setIter, len(c.sets))
+	for i, s := range c.sets {
+		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true}
+	}
+	seek := func(k string) {
+		for _, it := range iters {
+			it.seek(k)
+		}
+	}
+	for {
+		var best *setIter
+		var bestObj *ObjectInfo
+		for _, it := range iters {
+			o, err := it.peek(ctx)
+			if err != nil {
+				return res, err
+			}
+			if o != nil && (bestObj == nil || o.Key < bestObj.Key) {
+				best, bestObj = it, o
+			}
+		}
+		if bestObj == nil {
+			break
+		}
+		key := bestObj.Key
+		if delimiter != "" {
+			rest := key[len(prefix):]
+			if i := strings.Index(rest, delimiter); i >= 0 {
+				cp := prefix + rest[:i+len(delimiter)]
+				if cp <= after {
+					seek(cp + skipSuffix)
+					continue
+				}
+				if full() {
+					res.IsTruncated = true
+					break
+				}
+				res.Prefixes = append(res.Prefixes, cp)
+				res.NextKeyMarker, res.NextVersionIDMarker = cp, ""
+				count++
+				seek(cp + skipSuffix)
+				continue
+			}
+		}
+		vs, err := c.ListVersions(ctx, bucket, key)
+		if err != nil {
+			return res, err
+		}
+		best.pos++
+		for _, v := range vs {
+			if full() {
+				res.IsTruncated = true
+				return res, nil
+			}
+			emit(v)
+		}
+	}
+	if !res.IsTruncated {
+		res.NextKeyMarker, res.NextVersionIDMarker = "", ""
+	}
+	return res, nil
 }

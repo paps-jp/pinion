@@ -201,3 +201,31 @@ func TestServerFlagParsing(t *testing.T) {
 		t.Fatal("unknown flag accepted")
 	}
 }
+
+func TestCLIVersioning(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	url := startDevServer(t, env, "--buckets", "docs")
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	if code, out, _ := run(t, env, "version", "info", "t/docs", "-o", "json"); code != 0 || jsonLines(t, out)[0]["versioning"] != "Unversioned" {
+		t.Fatalf("info: %s", out)
+	}
+	if code, _, errs := run(t, env, "version", "enable", "t/docs"); code != 0 {
+		t.Fatalf("enable: %s", errs)
+	}
+	f := filepath.Join(t.TempDir(), "a.txt")
+	for _, s := range []string{"one", "two"} {
+		os.WriteFile(f, []byte(s), 0o644)
+		if code, _, errs := run(t, env, "cp", f, "t/docs/a.txt"); code != 0 {
+			t.Fatal(errs)
+		}
+	}
+	run(t, env, "rm", "t/docs/a.txt")
+	code, out, _ := run(t, env, "ls", "--versions", "t/docs", "-o", "json")
+	lines := jsonLines(t, out)
+	if code != 0 || len(lines) != 3 || lines[0]["deleteMarker"] != true || lines[0]["isLatest"] != true {
+		t.Fatalf("ls --versions: %s", out)
+	}
+	if code, _, _ := run(t, env, "version", "frobnicate", "t/docs"); code != ExitUsage {
+		t.Fatal("bad subcommand accepted")
+	}
+}

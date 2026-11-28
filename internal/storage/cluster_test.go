@@ -82,7 +82,7 @@ func TestMultiSetListing(t *testing.T) {
 		t.Fatalf("delete non-empty: %v", err)
 	}
 	for _, k := range all {
-		if err := c.DeleteObject(ctx, "bkt", k); err != nil {
+		if _, err := c.DeleteObject(ctx, "bkt", k, storage.DeleteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}

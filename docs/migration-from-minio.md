@@ -15,7 +15,7 @@ Pinion は MinIO のディスク上のデータ形式（`xl.meta`）を直接は
 | 接続先 URL、ポート、ヘルスチェック URL | ○ | 同じ書き方のまま使えます |
 | 最終更新日時（Last-Modified） | × | コピーした時刻になります（S3 の仕様上、変更できません） |
 | マルチパートで上げたオブジェクトの ETag | △ | 中身は同じですが、分割サイズが変わるため ETag の値が変わることがあります |
-| 古いバージョン、削除マーカー | × | 最新版だけが移ります（Versioning は P1 で対応予定） |
+| 古いバージョン、削除マーカー | ○ | `--versions all` を付けると、古い順に再現します。バージョン ID は新しく振り直されますが、順番と中身はそのまま引き継がれます。付けない場合は最新版だけが移ります |
 | IAM ユーザー、ポリシー、サービスアカウント | × | P1 で対応予定です。それまでは root の鍵を使ってください |
 | バケットポリシー、ライフサイクル、通知、レプリケーション、Object Lock、SSE の設定 | × | 移行前の診断（`migrate plan`）でバケットごとに警告します |
 | 暗号化されたオブジェクト | △ | SSE-S3 / SSE-KMS は復号した状態でコピーされます。SSE-C は鍵がないと読めないため失敗します |
@@ -31,7 +31,7 @@ pinion server /data &               # 移行先。起動すると別名 "local" 
 pinion migrate plan minio local
 
 # 2) 初回のコピー（MinIO は動かしたままでよい。途中で止まっても再実行で続きから）
-pinion migrate run minio local --workers 8
+pinion migrate run minio local --workers 8            # バージョン履歴も移すなら --versions all
 
 # 3) 切り替え：MinIO への書き込みを止めて、差分だけをコピーする
 pinion migrate sync minio local --remove

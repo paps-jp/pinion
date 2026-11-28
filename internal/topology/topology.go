@@ -24,7 +24,7 @@ import (
 
 // FormatVersion is the on-disk format version written by this build.
 // Readers must refuse formats newer than this value.
-const FormatVersion = 1
+const FormatVersion = 2
 
 // Drive is one storage location.
 type Drive struct {

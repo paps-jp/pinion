@@ -11,10 +11,13 @@ import (
 
 // entry is the listing data kept in memory for each object.
 type entry struct {
-	Key     string
-	Size    int64
-	ETag    string
-	ModTime time.Time
+	Key       string
+	Size      int64
+	ETag      string
+	ModTime   time.Time
+	VersionID string
+	// Deleted reports that the latest version is a delete marker.
+	Deleted bool
 }
 
 // index is a sorted in-memory key index for one bucket. It is rebuilt from
@@ -69,7 +72,9 @@ func (x *index) len() int {
 }
 
 // list returns up to limit entries with prefix whose key is > after.
-func (x *index) list(prefix, after string, limit int) []entry {
+// Keys whose latest version is a delete marker are skipped unless
+// includeDeleted is set.
+func (x *index) list(prefix, after string, limit int, includeDeleted bool) []entry {
 	x.mu.RLock()
 	defer x.mu.RUnlock()
 	var i int
@@ -82,6 +87,9 @@ func (x *index) list(prefix, after string, limit int) []entry {
 	for ; i < len(x.e) && len(out) < limit; i++ {
 		if !strings.HasPrefix(x.e[i].Key, prefix) {
 			break
+		}
+		if x.e[i].Deleted && !includeDeleted {
+			continue
 		}
 		out = append(out, x.e[i])
 	}

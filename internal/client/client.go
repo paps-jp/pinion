@@ -224,7 +224,8 @@ type ObjectInfo struct {
 	SysMeta      map[string]string `json:"sysMeta,omitempty"`
 	TagCount     int               `json:"tagCount,omitempty"`
 	// Encrypted reports server-side encryption on the source object.
-	Encrypted bool `json:"encrypted,omitempty"`
+	Encrypted bool   `json:"encrypted,omitempty"`
+	VersionID string `json:"versionId,omitempty"`
 }
 
 // SysMetaHeaders are standard headers preserved by copies and migrations.
@@ -267,11 +268,113 @@ func (c *Client) Stat(ctx context.Context, bucket, key string) (ObjectInfo, erro
 
 // Get downloads an object. The caller closes the reader.
 func (c *Client) Get(ctx context.Context, bucket, key string) (io.ReadCloser, ObjectInfo, error) {
-	resp, err := c.do(ctx, http.MethodGet, bucket, key, nil, nil, nil, 0)
+	return c.GetVersion(ctx, bucket, key, "")
+}
+
+// GetVersion downloads a specific version ("" for the latest).
+func (c *Client) GetVersion(ctx context.Context, bucket, key, versionID string) (io.ReadCloser, ObjectInfo, error) {
+	var q url.Values
+	if versionID != "" {
+		q = url.Values{"versionId": {versionID}}
+	}
+	resp, err := c.do(ctx, http.MethodGet, bucket, key, q, nil, nil, 0)
 	if err != nil {
 		return nil, ObjectInfo{}, err
 	}
-	return resp.Body, infoFromHeader(key, resp.Header, resp.ContentLength), nil
+	oi := infoFromHeader(key, resp.Header, resp.ContentLength)
+	oi.VersionID = resp.Header.Get("X-Amz-Version-Id")
+	return resp.Body, oi, nil
+}
+
+// GetTagsVersion returns the tag set of a version.
+func (c *Client) GetTagsVersion(ctx context.Context, bucket, key, versionID string) (map[string]string, error) {
+	if versionID == "" {
+		return c.GetTags(ctx, bucket, key)
+	}
+	var out struct {
+		Tags []struct {
+			Key   string `xml:"Key"`
+			Value string `xml:"Value"`
+		} `xml:"TagSet>Tag"`
+	}
+	q := url.Values{"tagging": {""}, "versionId": {versionID}}
+	if err := c.doXML(ctx, http.MethodGet, bucket, key, q, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	tags := map[string]string{}
+	for _, t := range out.Tags {
+		tags[t.Key] = t.Value
+	}
+	return tags, nil
+}
+
+// SetVersioning sets the bucket versioning status (Enabled or Suspended).
+func (c *Client) SetVersioning(ctx context.Context, bucket, status string) error {
+	body := []byte("<VersioningConfiguration><Status>" + status + "</Status></VersioningConfiguration>")
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"versioning": {""}}, nil, body, nil)
+}
+
+// Version is one entry of ListObjectVersions (a version or a delete marker).
+type Version struct {
+	Key          string `json:"key"`
+	VersionID    string `json:"versionId"`
+	IsLatest     bool   `json:"isLatest"`
+	DeleteMarker bool   `json:"deleteMarker,omitempty"`
+	LastModified string `json:"lastModified"`
+	ETag         string `json:"etag,omitempty"`
+	Size         int64  `json:"size"`
+}
+
+// ListVersions lists every version and delete marker under prefix, in S3
+// order (by key, newest first), calling fn for each.
+func (c *Client) ListVersions(ctx context.Context, bucket, prefix string, fn func(Version) error) error {
+	keyMarker, idMarker := "", ""
+	for {
+		q := url.Values{"versions": {""}, "prefix": {prefix}}
+		if keyMarker != "" {
+			q.Set("key-marker", keyMarker)
+			q.Set("version-id-marker", idMarker)
+		}
+		var out struct {
+			Name            string `xml:"Name"`
+			Prefix          string `xml:"Prefix"`
+			KeyMarker       string `xml:"KeyMarker"`
+			VersionIDMarker string `xml:"VersionIdMarker"`
+			MaxKeys         int    `xml:"MaxKeys"`
+			Delimiter       string `xml:"Delimiter"`
+			EncodingType    string `xml:"EncodingType"`
+			IsTruncated     bool   `xml:"IsTruncated"`
+			NextKey         string `xml:"NextKeyMarker"`
+			NextID          string `xml:"NextVersionIdMarker"`
+			// Version and DeleteMarker elements, in document order.
+			Entries []struct {
+				XMLName      xml.Name
+				Key          string `xml:"Key"`
+				VersionID    string `xml:"VersionId"`
+				IsLatest     bool   `xml:"IsLatest"`
+				LastModified string `xml:"LastModified"`
+				ETag         string `xml:"ETag"`
+				Size         int64  `xml:"Size"`
+			} `xml:",any"`
+		}
+		if err := c.doXML(ctx, http.MethodGet, bucket, "", q, nil, nil, &out); err != nil {
+			return err
+		}
+		for _, e := range out.Entries {
+			if e.XMLName.Local != "Version" && e.XMLName.Local != "DeleteMarker" {
+				continue
+			}
+			v := Version{Key: e.Key, VersionID: e.VersionID, IsLatest: e.IsLatest, DeleteMarker: e.XMLName.Local == "DeleteMarker",
+				LastModified: e.LastModified, ETag: strings.Trim(e.ETag, `"`), Size: e.Size}
+			if err := fn(v); err != nil {
+				return err
+			}
+		}
+		if !out.IsTruncated || out.NextKey == "" {
+			return nil
+		}
+		keyMarker, idMarker = out.NextKey, out.NextID
+	}
 }
 
 // Delete deletes one object.

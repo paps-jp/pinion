@@ -144,6 +144,7 @@ func runRB(a *App, args []string) error {
 func runLS(a *App, args []string) error {
 	fl := newFlags()
 	recursive := fl.Bool("recursive", "r")
+	versions := fl.Bool("versions")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -153,6 +154,15 @@ func runLS(a *App, args []string) error {
 		return err
 	}
 	for _, t := range ts {
+		if *versions {
+			if t.Bucket == "" {
+				return usagef("--versions needs ALIAS/BUCKET[/PREFIX]")
+			}
+			if err := a.listVersions(t); err != nil {
+				return err
+			}
+			continue
+		}
 		if t.Bucket == "" {
 			bs, err := t.c.ListBuckets(a.Ctx)
 			if err != nil {
@@ -592,10 +602,68 @@ func runWait(a *App, args []string) error {
 	}
 }
 
-func runVersion(a *App, _ []string) error {
+func runVersion(a *App, args []string) error {
+	if len(args) > 0 {
+		return runBucketVersioning(a, args)
+	}
 	a.emit(map[string]any{"version": version.Version, "commit": version.Commit, "go": runtime.Version(),
 		"os": runtime.GOOS, "arch": runtime.GOARCH, "formatVersion": topology.FormatVersion},
 		fmt.Sprintf("pinion %s (commit %s, %s, %s/%s, on-disk format v%d)", version.Version, version.Commit,
 			runtime.Version(), runtime.GOOS, runtime.GOARCH, topology.FormatVersion))
 	return nil
+}
+
+// runBucketVersioning implements `pinion version enable|suspend|info ALIAS/BUCKET`
+// (same shape as mc).
+func runBucketVersioning(a *App, args []string) error {
+	if len(args) != 2 {
+		return usagef("expected `pinion version enable|suspend|info ALIAS/BUCKET`")
+	}
+	t, err := a.parseTarget(args[1], true)
+	if err != nil {
+		return err
+	}
+	if t.Bucket == "" || t.Key != "" {
+		return usagef("expected ALIAS/BUCKET, got %q", t)
+	}
+	switch args[0] {
+	case "enable", "suspend":
+		status := "Enabled"
+		if args[0] == "suspend" {
+			status = "Suspended"
+		}
+		if err := t.c.SetVersioning(a.Ctx, t.Bucket, status); err != nil {
+			return err
+		}
+		a.emit(map[string]any{"status": "ok", "bucket": t.String(), "versioning": status}, fmt.Sprintf("Versioning of `%s` is now %s.", t, status))
+	case "info":
+		st, err := t.c.Versioning(a.Ctx, t.Bucket)
+		if err != nil {
+			return err
+		}
+		if st == "" {
+			st = "Unversioned"
+		}
+		a.emit(map[string]any{"bucket": t.String(), "versioning": st}, fmt.Sprintf("`%s` versioning: %s", t, st))
+	default:
+		return usagef("unknown version subcommand %q (enable, suspend, info)", args[0])
+	}
+	return nil
+}
+
+func (a *App) listVersions(t target) error {
+	return t.c.ListVersions(a.Ctx, t.Bucket, t.Key, func(v client.Version) error {
+		kind := "PUT"
+		if v.DeleteMarker {
+			kind = "DEL"
+		}
+		latest := ""
+		if v.IsLatest {
+			latest = " (latest)"
+		}
+		a.emit(map[string]any{"type": "version", "key": v.Key, "versionId": v.VersionID, "isLatest": v.IsLatest,
+			"deleteMarker": v.DeleteMarker, "size": v.Size, "etag": v.ETag, "lastModified": v.LastModified},
+			fmt.Sprintf("[%s] %9s %s %s %s%s", fmtTime(v.LastModified), humanSize(v.Size), kind, v.VersionID, v.Key, latest))
+		return nil
+	})
 }

@@ -2,18 +2,22 @@
 
 // Package disk implements a storage.SetBackend on one local drive.
 //
-// On-disk layout (format version 1):
+// On-disk layout (format version 2):
 //
 //	<root>/.pinion.sys/format.json           drive identity and format version
 //	<root>/.pinion.sys/tmp/                  in-flight uploads (cleared at startup)
 //	<root>/.pinion.sys/multipart/<id>/       multipart uploads
-//	<root>/buckets/bkt-<name>/bucket.json    bucket metadata
-//	<root>/buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json
-//	<root>/buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>   data files
+//	<root>/buckets/bkt-<name>/bucket.json    bucket metadata and configuration
+//	<root>/buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json   all versions of a key
+//	<root>/buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>      data files
 //
 // Object keys are never used as file names: keys are hashed, which avoids
 // problems with case-insensitive file systems, reserved names on Windows,
 // path separators and keys like "a" and "a/b" that coexist in S3.
+//
+// meta.json v2 holds every version of a key, newest first. v1 files (one
+// unversioned object) are read as a single "null" version and rewritten as
+// v2 on the next change.
 package disk
 
 import (
@@ -44,13 +48,16 @@ const (
 	bucketsDirName = "buckets"
 	bucketPrefix   = "bkt-"
 	metaFile       = "meta.json"
-	metaVersion    = 1
+	metaVersion    = 2
+	bucketVersion  = 2
 )
 
 // Options configures a disk set.
 type Options struct {
 	// Fsync makes every committed write durable before it is acknowledged.
 	Fsync bool
+	// Now overrides the clock (tests).
+	Now func() time.Time
 }
 
 // Set is a single-drive storage.SetBackend.
@@ -71,6 +78,15 @@ type Set struct {
 type bucket struct {
 	info storage.BucketInfo
 	idx  *index
+
+	cfgMu sync.RWMutex
+	cfg   storage.BucketConfig
+}
+
+func (b *bucket) versioning() string {
+	b.cfgMu.RLock()
+	defer b.cfgMu.RUnlock()
+	return b.cfg.Versioning
 }
 
 type partRef struct {
@@ -81,7 +97,32 @@ type partRef struct {
 	Checksums map[string]string `json:"checksums,omitempty"`
 }
 
+// version is one version of a key.
+type version struct {
+	VersionID    string            `json:"vid"`
+	DeleteMarker bool              `json:"deleteMarker,omitempty"`
+	Size         int64             `json:"size"`
+	ETag         string            `json:"etag,omitempty"`
+	ModTime      time.Time         `json:"mtime"`
+	ContentType  string            `json:"contentType,omitempty"`
+	UserMeta     map[string]string `json:"userMeta,omitempty"`
+	SysMeta      map[string]string `json:"sysMeta,omitempty"`
+	Checksums    map[string]string `json:"checksums,omitempty"`
+	ChecksumType string            `json:"checksumType,omitempty"`
+	Multipart    bool              `json:"multipart,omitempty"`
+	Tags         map[string]string `json:"tags,omitempty"`
+	Parts        []partRef         `json:"parts,omitempty"`
+}
+
+// objMeta is the content of meta.json (v2).
 type objMeta struct {
+	V        int       `json:"v"`
+	Key      string    `json:"key"`
+	Versions []version `json:"versions"` // newest first
+}
+
+// objMetaV1 is the P0 format (one unversioned object).
+type objMetaV1 struct {
 	V            int               `json:"v"`
 	Key          string            `json:"key"`
 	Size         int64             `json:"size"`
@@ -99,7 +140,7 @@ type objMeta struct {
 
 var _ storage.SetBackend = (*Set)(nil)
 
-// Open opens (and if necessary formats) a drive.
+// Open opens (and if necessary formats or upgrades) a drive.
 func Open(root string, drive topology.Drive, deploymentID string, opts Options) (*Set, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -128,6 +169,13 @@ func Open(root string, drive topology.Drive, deploymentID string, opts Options) 
 		return nil, err
 	}
 	return s, nil
+}
+
+func (s *Set) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // Format returns the drive's format record.
@@ -170,9 +218,10 @@ func (s *Set) getBucket(name string) (*bucket, error) {
 // ---------------------------------------------------------------- buckets
 
 type bucketFile struct {
-	V       int       `json:"v"`
-	Name    string    `json:"name"`
-	Created time.Time `json:"created"`
+	V       int                  `json:"v"`
+	Name    string               `json:"name"`
+	Created time.Time            `json:"created"`
+	Config  storage.BucketConfig `json:"config"`
 }
 
 func (s *Set) loadBuckets() error {
@@ -193,10 +242,10 @@ func (s *Set) loadBuckets() error {
 		if err := json.Unmarshal(raw, &bf); err != nil {
 			return fmt.Errorf("parse bucket metadata %s: %w", dir, err)
 		}
-		if bf.V > metaVersion {
+		if bf.V > bucketVersion {
 			return fmt.Errorf("%w: bucket %s uses version %d", storage.ErrUnsupportedFormat, bf.Name, bf.V)
 		}
-		b := &bucket{info: storage.BucketInfo{Name: bf.Name, Created: bf.Created}, idx: &index{}}
+		b := &bucket{info: storage.BucketInfo{Name: bf.Name, Created: bf.Created}, idx: &index{}, cfg: bf.Config}
 		es, err := s.scanObjects(filepath.Join(dir, "objects"))
 		if err != nil {
 			return err
@@ -237,9 +286,15 @@ func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 				}
 				return nil, err
 			}
+			if len(m.Versions) == 0 {
+				_ = os.RemoveAll(dir)
+				continue
+			}
 			referenced := map[string]bool{metaFile: true}
-			for _, p := range m.Parts {
-				referenced[p.File] = true
+			for _, v := range m.Versions {
+				for _, p := range v.Parts {
+					referenced[p.File] = true
+				}
 			}
 			if files, err := os.ReadDir(dir); err == nil {
 				for _, f := range files {
@@ -248,10 +303,22 @@ func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 					}
 				}
 			}
-			es = append(es, entry{Key: m.Key, Size: m.Size, ETag: m.ETag, ModTime: m.ModTime})
+			es = append(es, entryOf(m))
 		}
 	}
 	return es, nil
+}
+
+func entryOf(m *objMeta) entry {
+	l := m.Versions[0]
+	return entry{Key: m.Key, Size: l.Size, ETag: l.ETag, ModTime: l.ModTime, Deleted: l.DeleteMarker, VersionID: l.VersionID}
+}
+
+func (s *Set) writeBucketFile(b *bucket) error {
+	b.cfgMu.RLock()
+	bf := bucketFile{V: bucketVersion, Name: b.info.Name, Created: b.info.Created, Config: b.cfg}
+	b.cfgMu.RUnlock()
+	return s.writeJSON(filepath.Join(s.bucketDir(b.info.Name), "bucket.json"), bf)
 }
 
 func (s *Set) MakeBucket(_ context.Context, name string) error {
@@ -264,11 +331,11 @@ func (s *Set) MakeBucket(_ context.Context, name string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "objects"), 0o755); err != nil {
 		return err
 	}
-	bf := bucketFile{V: metaVersion, Name: name, Created: time.Now().UTC()}
-	if err := s.writeJSON(filepath.Join(dir, "bucket.json"), bf); err != nil {
+	b := &bucket{info: storage.BucketInfo{Name: name, Created: s.now()}, idx: &index{}}
+	if err := s.writeBucketFile(b); err != nil {
 		return err
 	}
-	s.buckets[name] = &bucket{info: storage.BucketInfo{Name: name, Created: bf.Created}, idx: &index{}}
+	s.buckets[name] = b
 	return nil
 }
 
@@ -319,12 +386,35 @@ func (s *Set) ListBuckets(context.Context) ([]storage.BucketInfo, error) {
 	return out, nil
 }
 
+// BucketEmpty reports whether the bucket holds no versions at all (delete
+// markers included, as in S3).
 func (s *Set) BucketEmpty(_ context.Context, name string) (bool, error) {
 	b, err := s.getBucket(name)
 	if err != nil {
 		return false, err
 	}
 	return b.idx.len() == 0, nil
+}
+
+func (s *Set) GetBucketConfig(_ context.Context, name string) (storage.BucketConfig, error) {
+	b, err := s.getBucket(name)
+	if err != nil {
+		return storage.BucketConfig{}, err
+	}
+	b.cfgMu.RLock()
+	defer b.cfgMu.RUnlock()
+	return b.cfg, nil
+}
+
+func (s *Set) PutBucketConfig(_ context.Context, name string, cfg storage.BucketConfig) error {
+	b, err := s.getBucket(name)
+	if err != nil {
+		return err
+	}
+	b.cfgMu.Lock()
+	b.cfg = cfg
+	b.cfgMu.Unlock()
+	return s.writeBucketFile(b)
 }
 
 // ---------------------------------------------------------------- objects
@@ -360,7 +450,8 @@ func (s *Set) writeTemp(r io.Reader) (path string, size int64, md5hex string, er
 	return tmpName, size, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func checkPrecondition(opts storage.PutOptions, cur entry, exists bool) error {
+func checkPrecondition(opts storage.PutOptions, cur *version) error {
+	exists := cur != nil && !cur.DeleteMarker
 	if opts.IfNoneMatch != "" {
 		if exists && (opts.IfNoneMatch == "*" || trimETag(opts.IfNoneMatch) == cur.ETag) {
 			return storage.ErrPreconditionFailed
@@ -383,6 +474,9 @@ func trimETag(s string) string {
 	return strings.Trim(s, `"`)
 }
 
+// newVersionID returns a sortable-by-nothing, URL-safe version ID.
+func newVersionID() string { return topology.NewID() }
+
 func (s *Set) PutObject(_ context.Context, bucketName, key string, r io.Reader, opts storage.PutOptions) (storage.ObjectInfo, error) {
 	b, err := s.getBucket(bucketName)
 	if err != nil {
@@ -397,80 +491,146 @@ func (s *Set) PutObject(_ context.Context, bucketName, key string, r io.Reader, 
 	if opts.Checksums != nil {
 		sums = opts.Checksums()
 	}
-	m := &objMeta{
-		V: metaVersion, Key: key, Size: size, ETag: md5hex, ModTime: time.Now().UTC(),
+	v := version{
+		Size: size, ETag: md5hex, ModTime: s.now(),
 		ContentType: opts.ContentType, UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
 		Checksums: sums, Tags: opts.Tags,
 		Parts: []partRef{{N: 1, Size: size, ETag: md5hex, File: "d-" + topology.NewID()}},
 	}
 	if len(sums) > 0 {
-		m.ChecksumType = "FULL_OBJECT"
+		v.ChecksumType = "FULL_OBJECT"
 	}
-	if err := s.commit(b, key, m, opts, map[string]string{tmp: m.Parts[0].File}); err != nil {
-		return storage.ObjectInfo{}, err
-	}
-	return m.info(bucketName), nil
-}
-
-// commit atomically installs m as the current version of key. moves maps
-// source files to their final names inside the object directory.
-func (s *Set) commit(b *bucket, key string, m *objMeta, opts storage.PutOptions, moves map[string]string) error {
-	l := s.lockFor(b.info.Name, key)
+	l := s.lockFor(bucketName, key)
 	l.Lock()
 	defer l.Unlock()
-	return s.commitLocked(b, key, m, opts, moves)
+	return s.commitLocked(b, key, v, opts, map[string]string{tmp: v.Parts[0].File})
 }
 
-// commitLocked is commit for callers that already hold the key lock.
-func (s *Set) commitLocked(b *bucket, key string, m *objMeta, opts storage.PutOptions, moves map[string]string) error {
-	cur, exists := b.idx.get(key)
-	if err := checkPrecondition(opts, cur, exists); err != nil {
-		return err
+// loadMeta reads the metadata of key, or returns an empty meta.
+func (s *Set) loadMeta(bucketName, key string) (*objMeta, error) {
+	m, err := readMeta(s.objDir(bucketName, key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return &objMeta{V: metaVersion, Key: key}, nil
 	}
+	return m, err
+}
+
+// commitLocked installs v as the newest version of key according to the
+// bucket's versioning state. The caller holds the key lock. moves maps
+// source files to their final names inside the object directory.
+func (s *Set) commitLocked(b *bucket, key string, v version, opts storage.PutOptions, moves map[string]string) (storage.ObjectInfo, error) {
+	m, err := s.loadMeta(b.info.Name, key)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	var cur *version
+	if len(m.Versions) > 0 {
+		cur = &m.Versions[0]
+	}
+	if err := checkPrecondition(opts, cur); err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	var removed []version
+	switch b.versioning() {
+	case storage.VersioningEnabled:
+		v.VersionID = newVersionID()
+	case storage.VersioningSuspended:
+		v.VersionID = storage.NullVersionID
+		m.Versions, removed = without(m.Versions, storage.NullVersionID)
+	default: // never versioned: only the null version exists
+		v.VersionID = storage.NullVersionID
+		removed, m.Versions = m.Versions, nil
+	}
+	m.Versions = append([]version{v}, m.Versions...)
 	dir := s.objDir(b.info.Name, key)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	var old *objMeta
-	if exists {
-		old, _ = readMeta(dir)
+		return storage.ObjectInfo{}, err
 	}
 	for src, name := range moves {
 		if err := renameRetry(src, filepath.Join(dir, name)); err != nil {
-			return err
+			return storage.ObjectInfo{}, err
 		}
 	}
-	if err := s.writeJSON(filepath.Join(dir, metaFile), m); err != nil {
+	if err := s.saveMetaLocked(b, dir, m); err != nil {
 		for _, name := range moves {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
-		return err
+		return storage.ObjectInfo{}, err
 	}
-	b.idx.put(entry{Key: key, Size: m.Size, ETag: m.ETag, ModTime: m.ModTime})
-	if old != nil {
-		keep := map[string]bool{}
-		for _, p := range m.Parts {
+	removeData(dir, removed, m.Versions)
+	return v.info(b.info.Name, key, true), nil
+}
+
+// without returns versions minus the one with vid, and the removed ones.
+func without(vs []version, vid string) (keep, removed []version) {
+	for _, v := range vs {
+		if v.VersionID == vid {
+			removed = append(removed, v)
+		} else {
+			keep = append(keep, v)
+		}
+	}
+	return keep, removed
+}
+
+// removeData deletes the data files of removed versions that are not
+// referenced by kept versions. Best effort: on Windows a file may still be
+// open by a reader; leftovers are collected at the next startup.
+func removeData(dir string, removed, kept []version) {
+	if len(removed) == 0 {
+		return
+	}
+	keep := map[string]bool{}
+	for _, v := range kept {
+		for _, p := range v.Parts {
 			keep[p.File] = true
 		}
-		for _, p := range old.Parts {
+	}
+	for _, v := range removed {
+		for _, p := range v.Parts {
 			if !keep[p.File] {
-				// Best effort: on Windows the file may still be open by a
-				// reader; it is collected at the next startup.
 				_ = os.Remove(filepath.Join(dir, p.File))
 			}
 		}
 	}
+}
+
+// saveMetaLocked writes meta.json (or removes the object when no versions
+// remain) and updates the index.
+func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
+	if len(m.Versions) == 0 {
+		trash := filepath.Join(s.tmpDir(), "rm-"+topology.NewID())
+		if err := renameRetry(dir, trash); err == nil {
+			_ = os.RemoveAll(trash)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			// The directory cannot be moved (on Windows, a reader may hold a
+			// data file open). Removing meta.json is enough to delete the
+			// object; leftovers are collected at the next startup.
+			if err := os.Remove(filepath.Join(dir, metaFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			_ = os.RemoveAll(dir)
+		}
+		b.idx.del(m.Key)
+		return nil
+	}
+	m.V = metaVersion
+	if err := s.writeJSON(filepath.Join(dir, metaFile), m); err != nil {
+		return err
+	}
+	b.idx.put(entryOf(m))
 	return nil
 }
 
-func (m *objMeta) info(bucket string) storage.ObjectInfo {
+func (v *version) info(bucket, key string, latest bool) storage.ObjectInfo {
 	oi := storage.ObjectInfo{
-		Bucket: bucket, Key: m.Key, Size: m.Size, ETag: m.ETag, ModTime: m.ModTime,
-		ContentType: m.ContentType, UserMeta: m.UserMeta, SysMeta: m.SysMeta,
-		Checksums: m.Checksums, ChecksumType: m.ChecksumType, Multipart: m.Multipart, Tags: m.Tags,
+		Bucket: bucket, Key: key, Size: v.Size, ETag: v.ETag, ModTime: v.ModTime,
+		ContentType: v.ContentType, UserMeta: v.UserMeta, SysMeta: v.SysMeta,
+		Checksums: v.Checksums, ChecksumType: v.ChecksumType, Multipart: v.Multipart, Tags: v.Tags,
+		VersionID: v.VersionID, DeleteMarker: v.DeleteMarker, IsLatest: latest,
 	}
-	if m.Multipart {
-		for _, p := range m.Parts {
+	if v.Multipart {
+		for _, p := range v.Parts {
 			oi.Parts = append(oi.Parts, storage.PartInfo{Number: p.N, Size: p.Size, ETag: p.ETag, Checksums: p.Checksums})
 		}
 	}
@@ -482,51 +642,113 @@ func readMeta(dir string) (*objMeta, error) {
 	if err != nil {
 		return nil, err
 	}
+	var probe struct {
+		V int `json:"v"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil, fmt.Errorf("corrupt object metadata in %s: %w", dir, err)
+	}
+	switch {
+	case probe.V > metaVersion:
+		return nil, fmt.Errorf("%w: object metadata version %d", storage.ErrUnsupportedFormat, probe.V)
+	case probe.V <= 1:
+		var o objMetaV1
+		if err := json.Unmarshal(raw, &o); err != nil {
+			return nil, fmt.Errorf("corrupt object metadata in %s: %w", dir, err)
+		}
+		return &objMeta{V: metaVersion, Key: o.Key, Versions: []version{{
+			VersionID: storage.NullVersionID, Size: o.Size, ETag: o.ETag, ModTime: o.ModTime,
+			ContentType: o.ContentType, UserMeta: o.UserMeta, SysMeta: o.SysMeta, Checksums: o.Checksums,
+			ChecksumType: o.ChecksumType, Multipart: o.Multipart, Tags: o.Tags, Parts: o.Parts,
+		}}}, nil
+	}
 	var m objMeta
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return nil, fmt.Errorf("corrupt object metadata in %s: %w", dir, err)
 	}
-	if m.V > metaVersion {
-		return nil, fmt.Errorf("%w: object metadata version %d", storage.ErrUnsupportedFormat, m.V)
-	}
 	return &m, nil
 }
 
-func (s *Set) StatObject(_ context.Context, bucketName, key string) (storage.ObjectInfo, error) {
+// findVersion returns the requested version (latest when vid is empty).
+func findVersion(m *objMeta, vid string) (*version, bool, error) {
+	if len(m.Versions) == 0 {
+		return nil, false, storage.ErrObjectNotFound
+	}
+	if vid == "" {
+		return &m.Versions[0], true, nil
+	}
+	for i := range m.Versions {
+		if m.Versions[i].VersionID == vid {
+			return &m.Versions[i], i == 0, nil
+		}
+	}
+	return nil, false, storage.ErrVersionNotFound
+}
+
+func (s *Set) statVersion(bucketName, key, vid string) (*objMeta, *version, bool, error) {
 	b, err := s.getBucket(bucketName)
 	if err != nil {
-		return storage.ObjectInfo{}, err
+		return nil, nil, false, err
 	}
 	if _, ok := b.idx.get(key); !ok {
-		return storage.ObjectInfo{}, storage.ErrObjectNotFound
+		if vid != "" {
+			return nil, nil, false, storage.ErrVersionNotFound
+		}
+		return nil, nil, false, storage.ErrObjectNotFound
 	}
 	m, err := readMeta(s.objDir(bucketName, key))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return storage.ObjectInfo{}, storage.ErrObjectNotFound
+			return nil, nil, false, storage.ErrObjectNotFound
 		}
-		return storage.ObjectInfo{}, err
+		return nil, nil, false, err
 	}
-	return m.info(bucketName), nil
+	v, latest, err := findVersion(m, vid)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if v.DeleteMarker {
+		return m, v, latest, &storage.DeleteMarkerError{VersionID: v.VersionID}
+	}
+	return m, v, latest, nil
 }
 
-func (s *Set) OpenObject(_ context.Context, bucketName, key string) (storage.Object, error) {
+func (s *Set) StatObject(_ context.Context, bucketName, key, vid string) (storage.ObjectInfo, error) {
+	_, v, latest, err := s.statVersion(bucketName, key, vid)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	return v.info(bucketName, key, latest), nil
+}
+
+func (s *Set) OpenObject(_ context.Context, bucketName, key, vid string) (storage.Object, error) {
+	_, v, latest, err := s.statVersion(bucketName, key, vid)
+	if err != nil {
+		return nil, err
+	}
+	return &diskObject{info: v.info(bucketName, key, latest), dir: s.objDir(bucketName, key), parts: v.Parts}, nil
+}
+
+func (s *Set) ListVersions(_ context.Context, bucketName, key string) ([]storage.ObjectInfo, error) {
 	b, err := s.getBucket(bucketName)
 	if err != nil {
 		return nil, err
 	}
 	if _, ok := b.idx.get(key); !ok {
-		return nil, storage.ErrObjectNotFound
+		return nil, nil
 	}
-	dir := s.objDir(bucketName, key)
-	m, err := readMeta(dir)
+	m, err := readMeta(s.objDir(bucketName, key))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, storage.ErrObjectNotFound
+			return nil, nil
 		}
 		return nil, err
 	}
-	return &diskObject{info: m.info(bucketName), dir: dir, parts: m.Parts}, nil
+	out := make([]storage.ObjectInfo, len(m.Versions))
+	for i := range m.Versions {
+		out[i] = m.Versions[i].info(bucketName, key, i == 0)
+	}
+	return out, nil
 }
 
 type diskObject struct {
@@ -615,39 +837,70 @@ func (r *multiFileReader) Close() error {
 	return nil
 }
 
-func (s *Set) DeleteObject(_ context.Context, bucketName, key string) error {
+// DeleteObject applies S3 delete semantics:
+//   - with a version ID: that version is removed permanently;
+//   - unversioned bucket: the object is removed;
+//   - versioning enabled: a delete marker is added;
+//   - versioning suspended: the null version is replaced by a null delete marker.
+func (s *Set) DeleteObject(_ context.Context, bucketName, key string, opts storage.DeleteOptions) (storage.DeleteResult, error) {
 	b, err := s.getBucket(bucketName)
 	if err != nil {
-		return err
+		return storage.DeleteResult{}, err
 	}
 	l := s.lockFor(bucketName, key)
 	l.Lock()
 	defer l.Unlock()
-	if _, ok := b.idx.get(key); !ok {
-		return storage.ErrObjectNotFound
+	m, err := s.loadMeta(bucketName, key)
+	if err != nil {
+		return storage.DeleteResult{}, err
 	}
 	dir := s.objDir(bucketName, key)
-	// Move the directory aside first so the delete is atomic.
-	trash := filepath.Join(s.tmpDir(), "rm-"+topology.NewID())
-	if err := renameRetry(dir, trash); err == nil {
-		b.idx.del(key)
-		_ = os.RemoveAll(trash)
-		return nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		// The directory cannot be moved (on Windows, a reader may hold a data
-		// file open). Removing meta.json is enough to delete the object;
-		// leftover data files are collected at the next startup.
-		if err := os.Remove(filepath.Join(dir, metaFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+	if opts.VersionID != "" {
+		v, _, err := findVersion(m, opts.VersionID)
+		if err != nil {
+			return storage.DeleteResult{}, err
 		}
-		_ = os.RemoveAll(dir)
+		res := storage.DeleteResult{VersionID: v.VersionID, DeleteMarker: v.DeleteMarker}
+		var removed []version
+		m.Versions, removed = without(m.Versions, opts.VersionID)
+		if err := s.saveMetaLocked(b, dir, m); err != nil {
+			return storage.DeleteResult{}, err
+		}
+		removeData(dir, removed, m.Versions)
+		return res, nil
 	}
-	b.idx.del(key)
-	return nil
+	switch b.versioning() {
+	case storage.VersioningEnabled, storage.VersioningSuspended:
+		dm := version{DeleteMarker: true, ModTime: s.now(), VersionID: newVersionID()}
+		var removed []version
+		if b.versioning() == storage.VersioningSuspended {
+			dm.VersionID = storage.NullVersionID
+			m.Versions, removed = without(m.Versions, storage.NullVersionID)
+		}
+		m.Versions = append([]version{dm}, m.Versions...)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return storage.DeleteResult{}, err
+		}
+		if err := s.saveMetaLocked(b, dir, m); err != nil {
+			return storage.DeleteResult{}, err
+		}
+		removeData(dir, removed, m.Versions)
+		return storage.DeleteResult{VersionID: dm.VersionID, DeleteMarker: true}, nil
+	}
+	if len(m.Versions) == 0 {
+		return storage.DeleteResult{}, storage.ErrObjectNotFound
+	}
+	removed := m.Versions
+	m.Versions = nil
+	if err := s.saveMetaLocked(b, dir, m); err != nil {
+		return storage.DeleteResult{}, err
+	}
+	removeData(dir, removed, nil)
+	return storage.DeleteResult{}, nil
 }
 
 // PutObjectTags implements storage.SetBackend.
-func (s *Set) PutObjectTags(_ context.Context, bucketName, key string, tags map[string]string) error {
+func (s *Set) PutObjectTags(_ context.Context, bucketName, key, vid string, tags map[string]string) error {
 	b, err := s.getBucket(bucketName)
 	if err != nil {
 		return err
@@ -658,27 +911,31 @@ func (s *Set) PutObjectTags(_ context.Context, bucketName, key string, tags map[
 	if _, ok := b.idx.get(key); !ok {
 		return storage.ErrObjectNotFound
 	}
-	dir := s.objDir(bucketName, key)
-	m, err := readMeta(dir)
+	m, err := s.loadMeta(bucketName, key)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return storage.ErrObjectNotFound
-		}
 		return err
 	}
-	m.Tags = tags
-	return s.writeJSON(filepath.Join(dir, metaFile), m)
+	v, _, err := findVersion(m, vid)
+	if err != nil {
+		return err
+	}
+	if v.DeleteMarker {
+		return &storage.DeleteMarkerError{VersionID: v.VersionID}
+	}
+	v.Tags = tags
+	return s.saveMetaLocked(b, s.objDir(bucketName, key), m)
 }
 
-func (s *Set) ListKeys(_ context.Context, bucketName, prefix, after string, limit int) ([]storage.ObjectInfo, error) {
+func (s *Set) ListKeys(_ context.Context, bucketName, prefix, after string, limit int, includeDeleted bool) ([]storage.ObjectInfo, error) {
 	b, err := s.getBucket(bucketName)
 	if err != nil {
 		return nil, err
 	}
-	es := b.idx.list(prefix, after, limit)
+	es := b.idx.list(prefix, after, limit, includeDeleted)
 	out := make([]storage.ObjectInfo, len(es))
 	for i, e := range es {
-		out[i] = storage.ObjectInfo{Bucket: bucketName, Key: e.Key, Size: e.Size, ETag: e.ETag, ModTime: e.ModTime}
+		out[i] = storage.ObjectInfo{Bucket: bucketName, Key: e.Key, Size: e.Size, ETag: e.ETag, ModTime: e.ModTime,
+			DeleteMarker: e.Deleted, VersionID: e.VersionID, IsLatest: true}
 	}
 	return out, nil
 }

@@ -256,6 +256,9 @@ func (q *request) dispatchBucket() error {
 	case http.MethodHead:
 		return q.headBucket()
 	case http.MethodPut:
+		if sub == "versioning" {
+			return q.putBucketVersioning()
+		}
 		if sub != "" {
 			return s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
 		}
@@ -366,6 +369,8 @@ func mapError(err error) *s3err.Error {
 		return s3err.BucketAlreadyOwnedByYou
 	case errors.Is(err, storage.ErrBucketNotEmpty):
 		return s3err.BucketNotEmpty
+	case errors.Is(err, storage.ErrVersionNotFound):
+		return s3err.NoSuchVersion
 	case errors.Is(err, storage.ErrObjectNotFound):
 		return s3err.NoSuchKey
 	case errors.Is(err, storage.ErrUploadNotFound):

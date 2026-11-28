@@ -101,11 +101,11 @@ func (q *request) uploadPartCopy() error {
 	if err != nil {
 		return err
 	}
-	sb, sk, err := parseCopySource(q.r.Header.Get("X-Amz-Copy-Source"))
+	sb, sk, svid, err := parseCopySource(q.r.Header.Get("X-Amz-Copy-Source"))
 	if err != nil {
 		return err
 	}
-	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk)
+	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk, svid)
 	if err != nil {
 		return err
 	}
@@ -167,6 +167,7 @@ func (q *request) completeMultipartUpload() error {
 	if q.r.TLS != nil {
 		scheme = "https"
 	}
+	q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", oi.VersionID)
 	q.emit("s3:ObjectCreated:CompleteMultipartUpload", oi)
 	return q.writeXML(http.StatusOK, completeMultipartUploadResult{
 		Xmlns: xmlns, Location: scheme + "://" + q.r.Host + "/" + q.bucket + "/" + q.key,

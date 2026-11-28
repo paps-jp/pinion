@@ -48,6 +48,9 @@ type RunOptions struct {
 	Remove bool
 	// Retries per object on transient errors.
 	Retries int
+	// Versions is "latest" (default) or "all" (replay the full version
+	// history, delete markers included, into a versioned target bucket).
+	Versions string
 }
 
 // Summary is the result of a run.
@@ -128,7 +131,11 @@ func Run(ctx context.Context, src, dst *client.Client, o RunOptions, emit func(E
 		return sum, fmt.Errorf("list source buckets: %w", err)
 	}
 	for _, b := range names {
-		if err := runBucket(ctx, src, dst, b, o, report); err != nil {
+		run := runBucket
+		if o.Versions == "all" {
+			run = runBucketVersions
+		}
+		if err := run(ctx, src, dst, b, o, report); err != nil {
 			return sum, fmt.Errorf("bucket %s: %w", b, err)
 		}
 	}
@@ -256,10 +263,15 @@ func (c *countingReader) Read(p []byte) (int, error) {
 //   - the target's CRC64NVME of the stored object matches the CRC64NVME of
 //     the bytes that were read.
 func copyObject(ctx context.Context, src, dst *client.Client, bucket string, obj client.Object) Event {
+	return copyVersion(ctx, src, dst, bucket, obj, "")
+}
+
+// copyVersion copies one version of obj.Key ("" = latest).
+func copyVersion(ctx context.Context, src, dst *client.Client, bucket string, obj client.Object, versionID string) Event {
 	fail := func(err error) Event {
 		return Event{Type: EventFailed, Bucket: bucket, Key: obj.Key, Size: obj.Size, Error: err.Error()}
 	}
-	rc, info, err := src.Get(ctx, bucket, obj.Key)
+	rc, info, err := src.GetVersion(ctx, bucket, obj.Key, versionID)
 	if err != nil {
 		if client.IsCode(err, "NoSuchKey") {
 			return Event{Type: EventSkipped, Bucket: bucket, Key: obj.Key, Reason: "deleted on source during migration"}
@@ -272,7 +284,7 @@ func copyObject(ctx context.Context, src, dst *client.Client, bucket string, obj
 	}
 	var tags map[string]string
 	if info.TagCount > 0 {
-		if tags, err = src.GetTags(ctx, bucket, obj.Key); err != nil {
+		if tags, err = src.GetTagsVersion(ctx, bucket, obj.Key, versionID); err != nil {
 			return fail(fmt.Errorf("read source tags: %w", err))
 		}
 	}

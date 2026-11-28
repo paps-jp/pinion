@@ -18,7 +18,7 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 4. **Contracts are stable:** S3 error codes (`internal/s3err`), CLI exit codes
    (0 ok, 1 error, 2 usage), `--output json` field names, environment
    variables, and the on-disk format. Add fields; never rename or remove them.
-5. **On-disk format is versioned** (`topology.FormatVersion`, `metaVersion`).
+5. **On-disk format is versioned** (`topology.FormatVersion` = 2, object `metaVersion` = 2; v1 drives are upgraded in place and v1 metadata stays readable).
    Readers refuse newer versions. Any format change needs a version bump and a
    migration plan.
 6. **Never commit data on a failed body.** Storage backends read the body to
