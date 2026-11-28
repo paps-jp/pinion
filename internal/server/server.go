@@ -46,6 +46,10 @@ type Config struct {
 	// Drives are local directories, or http(s)://host:port/path endpoints
 	// of a distributed pool (the same list, in the same order, on every node).
 	Drives []string
+	// Backend, when set, serves the objects instead of Drives; Drives[0] is
+	// then only the directory for the server's own state. Used to serve a
+	// read-only MinIO deployment to `pinion migrate import`.
+	Backend storage.SetBackend
 	// Address is the S3 listen address (host:port) of this node; it
 	// identifies the node's own endpoints in a distributed pool.
 	Address string
@@ -483,6 +487,20 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 				k++
 			}
 		}
+	} else if cfg.Backend != nil {
+		// An external object store (pinion migrate import): Drives[0] only
+		// holds the server's own state (IAM, config).
+		root, err := filepath.Abs(cfg.Drives[0])
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return nil, fmt.Errorf("create state directory: %w", err)
+		}
+		lay.roots, lay.endpoints = []string{root}, []string{root}
+		topo := topology.NewSingleDrive(root, topology.NewID())
+		lay.layer = storage.NewClusterLayer(topo, []storage.SetBackend{cfg.Backend})
+		return lay, nil
 	} else {
 		for _, d := range cfg.Drives {
 			root, err := filepath.Abs(d)

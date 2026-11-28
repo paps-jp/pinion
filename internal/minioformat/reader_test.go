@@ -3,8 +3,6 @@
 package minioformat
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,58 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
+
+	"github.com/paps-jp/pinion/internal/minioformat/minioformattest"
 )
 
-// corpusDir returns a directory with the captured MinIO deployments
-// (obs1, obs4, obs8: 1, 4 and 8 drives, each with data/ and manifest.json):
-// PINION_MINIO_CORPUS, or testdata/corpus.tar.gz extracted to a temp dir.
-func corpusDir(t *testing.T) string {
-	if d := os.Getenv("PINION_MINIO_CORPUS"); d != "" {
-		return d
-	}
-	f, err := os.Open(filepath.Join("testdata", "corpus.tar.gz"))
-	if err != nil {
-		t.Skip("no testdata/corpus.tar.gz")
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := filepath.Join(dir, filepath.FromSlash(h.Name))
-		if !strings.HasPrefix(p, dir) {
-			t.Fatalf("bad path %s", h.Name)
-		}
-		switch h.Typeflag {
-		case tar.TypeDir:
-			os.MkdirAll(p, 0o755)
-		case tar.TypeReg:
-			os.MkdirAll(filepath.Dir(p), 0o755)
-			out, err := os.Create(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := io.Copy(out, tr); err != nil {
-				t.Fatal(err)
-			}
-			out.Close()
-		}
-	}
-	return dir
-}
+func corpusDir(t *testing.T) string { return minioformattest.Dir(t) }
 
 func loadManifest(t *testing.T, path string) []CorpusObject {
 	b, err := os.ReadFile(path)
@@ -80,19 +33,7 @@ func loadManifest(t *testing.T, path string) []CorpusObject {
 }
 
 func drivesOf(t *testing.T, data string) []string {
-	if _, err := os.Stat(filepath.Join(data, ".minio.sys")); err == nil {
-		return []string{data}
-	}
-	ents, err := os.ReadDir(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, e := range ents {
-		out = append(out, filepath.Join(data, e.Name()))
-	}
-	sort.Strings(out)
-	return out
+	return minioformattest.Drives(t, filepath.Dir(data))
 }
 
 func checkDeployment(t *testing.T, d *Deployment, manifest []CorpusObject) {
@@ -261,4 +202,38 @@ func TestReadCorrupt(t *testing.T) {
 		}
 	}
 	checkDeployment(t, d, obj)
+}
+
+// TestReadCorruptNoParity: without parity a damaged block cannot be found,
+// but the ETag check fails the read before the last bytes are returned.
+func TestReadCorruptNoParity(t *testing.T) {
+	src := filepath.Join(corpusDir(t), "obs1")
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"large-3m", "multipart"} {
+		parts, _ := filepath.Glob(filepath.Join(dir, "data", "obs", key, "*", "part.1"))
+		if len(parts) != 1 {
+			t.Fatal("part file not found")
+		}
+		b, _ := os.ReadFile(parts[0])
+		b[5000] ^= 0x55
+		os.WriteFile(parts[0], b, 0o644)
+	}
+	d, err := Open([]string{filepath.Join(dir, "data")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"large-3m", "multipart"} {
+		r, v, err := d.OpenVersion("obs", key, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, r)
+		r.Close()
+		if !errors.Is(err, ErrCorrupt) || n >= v.Size {
+			t.Errorf("%s: read %d of %d bytes, err %v", key, n, v.Size, err)
+		}
+	}
 }

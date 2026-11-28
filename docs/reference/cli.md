@@ -96,17 +96,25 @@ pinion admin info ALIAS
 
 ## pinion migrate
 
-Migrate buckets and objects from MinIO or any S3 server (plan, run, sync).
+Migrate buckets and objects from MinIO or any S3 server (plan, run, sync, import).
 
 ```
 pinion migrate plan SOURCE TARGET [--buckets a,b] [--sample 50]
        pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
        pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--dry-run] [--remove] [--verbose]
+       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
 
 SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
 the migration to one bucket. Objects are copied over the S3 API, so any S3
 compatible source works. run and sync are resumable: objects that are already
 up to date on the target are skipped.
+
+import reads the drives of a stopped MinIO server directly (format "xl" or
+"xl-single"; DRIVE may use ellipses such as /data{1...4}), without the MinIO
+process: they are opened read-only, missing drives are rebuilt from parity,
+and every object is checked against its ETag. --plan reports what would be
+migrated, as migrate plan does. Encrypted and compressed objects are not
+read; copy them with migrate run while MinIO is up.
 ```
 
 ## pinion trash

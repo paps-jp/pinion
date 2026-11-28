@@ -76,7 +76,7 @@ addr, _ := ctr.ConnectionString(ctx) // minio-go の minio.New(addr, ...) にそ
 | `minio server /data --console-address :9001` | そのまま動きます | `--console-address` で Web Console の待ち受け先を指定できます（既定は `:9001`） |
 | `/minio/health/live`、`/minio/health/ready` | 同じ URL | `/pinion/health/*` でも応答します |
 | `MC_HOST_<alias>` | そのまま使えます | `PINION_HOST_<alias>` も使えます |
-| `server /data{1...4}`、`server http://node{1...4}/data{1...4}` | そのまま動きます | Reed–Solomon のイレイジャーコーディングで保存します。パリティは `MINIO_STORAGE_CLASS_STANDARD=EC:N`（`PINION_` も可）で変えられます。ディスク上の形式は MinIO と互換がないため、既存のデータは `pinion migrate` で移します |
+| `server /data{1...4}`、`server http://node{1...4}/data{1...4}` | そのまま動きます | Reed–Solomon のイレイジャーコーディングで保存します。パリティは `MINIO_STORAGE_CLASS_STANDARD=EC:N`（`PINION_` も可）で変えられます。Pinion 自身のディスク上の形式は MinIO と異なりますが、止めた MinIO のドライブは `pinion migrate import` で直接読み込めます（S3 経由なら `pinion migrate run`） |
 | ディスク上のデータ形式（`xl.meta`） | 互換なし | 移行は `mc mirror` や rclone で S3 API 経由のコピーを行います |
 
 ## MinIO からの移行
@@ -86,6 +86,7 @@ pinion alias set minio http://old-minio:9000 ACCESS_KEY SECRET_KEY
 pinion migrate plan minio local      # 事前診断：何が移せて、何が失われるかを確認
 pinion migrate run  minio local      # コピー（途中で止まっても再実行で続きから。1件ずつ中身を照合）
 pinion migrate sync minio local --remove   # 切り替え直前に差分だけをコピー
+pinion migrate import /mnt/minio/data local --versions all   # 止めた MinIO のドライブから直接取り込む
 ```
 
 引き継げる項目と手順の詳細は [docs/migration-from-minio.md](docs/migration-from-minio.md) にあります。

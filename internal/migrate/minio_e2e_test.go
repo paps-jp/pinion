@@ -207,6 +207,16 @@ func TestMigrateFromRealMinIO(t *testing.T) {
 		sumMD5 := md5.Sum(got)
 		t.Logf("verified %s (%d bytes, md5 %s)", bk, len(got), hex.EncodeToString(sumMD5[:]))
 	}
+	// Bucket settings follow the objects.
+	for sub, want := range map[string]string{"policy": "protected", "lifecycle": "expire"} {
+		body, found, err := dst.BucketSubresource(ctx, plain, sub)
+		if err != nil || !found || !strings.Contains(string(body), want) {
+			t.Errorf("%s not copied: %v %v %s", sub, found, err, body)
+		}
+	}
+	if sum.Configs != 3 || sum.ConfigErrors != 0 { // policy, lifecycle, versioning of the versioned bucket
+		t.Errorf("configs: %+v", sum)
+	}
 	// --- rerun is a no-op ---
 	sum, err = Run(ctx, src, dst, RunOptions{Buckets: []string{plain, versioned}}, nil)
 	if err != nil || sum.Copied != 0 || sum.Skipped != int64(len(want)) {

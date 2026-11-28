@@ -19,6 +19,8 @@
   - ユーザーメタデータ、タグ
   - バージョン付きのバケット（3 版と削除マーカー、最新が削除マーカーのもの）
   - バケットのポリシーとタグ
+  - 標準のヘッダー（Cache-Control、Content-Disposition、Content-Encoding、Content-Language、Expires）
+  - Object Lock のバケット（GOVERNANCE の保持期間とリーガルホールド付きのオブジェクト）
 
 この文書の内容は観察した版についてのものです。ほかの版では違う可能性があります。
 
@@ -92,6 +94,8 @@ uint32  チェックサム = XXH64(メタデータのブロック, seed 0) の�
   - `content-type`
   - `X-Amz-Meta-<名前>`：大文字と小文字は送ったとおりです。
   - `X-Amz-Tagging`：URL エンコードしたタグです。
+  - `cache-control`、`content-disposition`、`content-encoding`、`content-language`、`expires`：標準のヘッダーです（小文字）。
+  - `x-amz-object-lock-mode`、`x-amz-object-lock-retain-until-date`（ミリ秒付きの RFC 3339）、`x-amz-object-lock-legal-hold`（`ON`）：Object Lock の設定です。
 - **`MetaSys`**：
   - `x-minio-internal-inline-data: "true"`：データを xl.meta に埋め込んだことを表します。
   - `X-Minio-Internal-actual-size`：マルチパートのときに付く、10 進の文字列です。
@@ -137,6 +141,11 @@ uint32  チェックサム = XXH64(メタデータのブロック, seed 0) の�
 - **時刻**：`*UpdatedAt` と `Created` は拡張型 5 で、中身は 12 バイト（秒 8 バイト＋ナノ秒 4 バイト、ビッグエンディアン）です。
 
 S3 の XML のままなので、Pinion の S3 API にそのまま渡して設定し直せます。
+- Object Lock を有効にして作ったバケットは `LockEnabled` が true で、`ObjectLockConfigXML` に `<ObjectLockEnabled>Enabled</ObjectLockEnabled>` が入ります。バージョニングの XML は空のままでした（Object Lock があればバージョニングは有効、と読みます）。
+
+## 取り込み
+
+`pinion migrate import DRIVE... TARGET` が、この形式を読んで Pinion に取り込みます（[migration-from-minio.md](migration-from-minio.md) の 7.）。`internal/minioformat.Backend` が読み取り専用の `storage.SetBackend` として振る舞い、Pinion の S3 API を通して `migrate run` がそれを読みます。
 
 ## 分かっていないこと・対象外のもの
 
@@ -149,4 +158,4 @@ S3 の XML のままなので、Pinion の S3 API にそのまま渡して設定
 | マルチパートのアップロードの途中のもの（`.minio.sys/multipart`） | 取り込まない |
 | 古い形式（`xl.json`、xl.meta 1.3 より前）と、ほかの版 | 未観察。読み取りでは `ErrUnsupported` を返す |
 | 複数のサーバープール | 未観察（ドライブごとの format.json で読める見込み） |
-| Object Lock の保持期間やリーガルホールドの持ち方、レプリケーションの状態 | 未観察 |
+| レプリケーションの状態 | 未観察 |

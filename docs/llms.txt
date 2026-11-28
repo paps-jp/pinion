@@ -27,7 +27,7 @@ Key facts for agents:
 - [CLI reference](reference/cli.md): every command and its usage
 - [Environment variables](reference/environment.md): server and CLI settings, MinIO aliases
 - [Error codes](reference/errors.md): S3 and admin API errors with hints
-- [Migration from MinIO](migration-from-minio.md): `pinion migrate plan|run|sync`, `--versions all`
+- [Migration from MinIO](migration-from-minio.md): `pinion migrate plan|run|sync|import` (import reads a stopped MinIO deployment from its drives), `--versions all`
 - [Admin API (OpenAPI 3.1)](api/admin-v1.json): users, groups, policies, service accounts, backups, notifications, lifecycle, heal/verify, chaos, replication, KMS, cluster
 - [pinion.yaml schema](schema/pinion.schema.json): declarative configuration for `pinion apply`
 - [Plugin manifest schema](schema/pinion-plugin.schema.json)

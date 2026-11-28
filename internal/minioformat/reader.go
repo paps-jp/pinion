@@ -4,9 +4,12 @@ package minioformat
 
 import (
 	"bytes"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -235,12 +238,45 @@ type objectReader struct {
 	srcs     []*shardSource
 	buf      []byte
 	err      error
+	// verifyETag checks the bytes against the ETag at the end: the MD5 of
+	// the content, or for multipart objects the MD5 of the part MD5s.
+	verifyETag bool
+	partHash   hash.Hash
+	partSums   []byte
+}
+
+// finishPart records the MD5 of the part just read.
+func (r *objectReader) finishPart() {
+	if r.partHash != nil {
+		r.partSums = append(r.partSums, r.partHash.Sum(nil)...)
+		r.partHash = nil
+	}
+}
+
+// checkETag compares the MD5s with the stored ETag once every part was read.
+func (r *objectReader) checkETag() error {
+	etag := r.ver.ETag()
+	want, n, multi := strings.Cut(etag, "-")
+	var got string
+	if multi {
+		if n != fmt.Sprint(len(r.ver.Parts)) {
+			return nil // not an ETag this reader can recompute
+		}
+		s := md5.Sum(r.partSums)
+		got = hex.EncodeToString(s[:])
+	} else {
+		got = hex.EncodeToString(r.partSums)
+	}
+	if len(want) != 32 || got == want {
+		return nil
+	}
+	return fmt.Errorf("%w: %s/%s: the data does not match the ETag %s (MD5 %s)", ErrCorrupt, r.bucket, r.key, etag, got)
 }
 
 func (s *Set) newReader(bucket, key string, idx int, ms []*XLMeta) (*objectReader, error) {
 	v := ms[firstNonNil(ms)].Versions[idx]
 	n := v.DataShards + v.Parity
-	r := &objectReader{s: s, bucket: bucket, key: key, ver: v, perShard: make([]*Version, n), dirs: make([]string, n)}
+	r := &objectReader{s: s, bucket: bucket, key: key, ver: v, perShard: make([]*Version, n), dirs: make([]string, n), verifyETag: true}
 	for p, m := range ms {
 		if m == nil || p >= len(v.Dist) {
 			continue
@@ -304,13 +340,22 @@ func (r *objectReader) next() error {
 	v := &r.ver
 	if r.part < 0 || r.block*v.BlockSize >= v.Parts[r.part].Size {
 		r.closeSources()
+		r.finishPart()
 		r.part++
 		r.block = 0
 		if r.part >= len(v.Parts) {
+			if r.verifyETag {
+				if err := r.checkETag(); err != nil {
+					return err
+				}
+			}
 			return io.EOF
 		}
 		if err := r.openPart(); err != nil {
 			return err
+		}
+		if r.verifyETag {
+			r.partHash = md5.New()
 		}
 		if v.Parts[r.part].Size == 0 {
 			return nil
@@ -349,6 +394,19 @@ func (r *objectReader) next() error {
 		out = append(out, shards[i]...)
 	}
 	r.buf = out[:blockLen]
+	if r.partHash != nil {
+		r.partHash.Write(r.buf)
+	}
+	// Check the ETag before handing out the last bytes, so a mismatch
+	// truncates the stream (a client reading to Content-Length sees it).
+	if r.verifyETag && r.part == len(v.Parts)-1 && (r.block+1)*v.BlockSize >= size {
+		r.finishPart()
+		if err := r.checkETag(); err != nil {
+			r.buf = nil
+			return err
+		}
+		r.verifyETag = false // checked
+	}
 	r.block++
 	return nil
 }

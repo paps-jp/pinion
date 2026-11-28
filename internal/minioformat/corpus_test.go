@@ -16,11 +16,14 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/paps-jp/pinion/internal/minioformat/minioformattest"
 )
 
 // The observation corpus: objects with known content, written through S3 to
@@ -48,25 +51,7 @@ func Fill(b byte, n int) []byte { return bytes.Repeat([]byte{b}, n) }
 
 // CorpusObject is one entry of the manifest written next to the captured
 // MinIO data.
-type CorpusObject struct {
-	Bucket       string            `json:"bucket"`
-	Key          string            `json:"key"`
-	VersionID    string            `json:"versionId,omitempty"`
-	DeleteMarker bool              `json:"deleteMarker,omitempty"`
-	IsLatest     bool              `json:"isLatest,omitempty"`
-	Size         int64             `json:"size"`
-	ETag         string            `json:"etag,omitempty"`
-	MD5          string            `json:"md5,omitempty"`
-	SHA256       string            `json:"sha256,omitempty"`
-	ContentType  string            `json:"contentType,omitempty"`
-	Metadata     map[string]string `json:"metadata,omitempty"`
-	Tags         map[string]string `json:"tags,omitempty"`
-	LastModified string            `json:"lastModified,omitempty"`
-	Parts        []int64           `json:"parts,omitempty"`
-	// Content says how to regenerate the body: "pattern:SEED", "fill:BYTE"
-	// or a list joined with "+" ("fill:1:524288+fill:0:524288").
-	Content string `json:"content,omitempty"`
-}
+type CorpusObject = minioformattest.Object
 
 type corpusPut struct {
 	bucket, key string
@@ -77,7 +62,11 @@ type corpusPut struct {
 	tags        string
 	parts       []int // multipart upload with these part sizes
 	del         bool  // DELETE instead of PUT (versioned buckets: a delete marker)
+	headers     bool  // set Cache-Control, Content-Disposition, ... (fixed values)
+	lock        bool  // GOVERNANCE retention until corpusRetainUntil and a legal hold
 }
+
+var corpusRetainUntil = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 
 func pat(seed int64, n int) (string, []byte) {
 	return fmt.Sprintf("pattern:%d:%d", seed, n), Pattern(seed, n)
@@ -120,6 +109,11 @@ func corpus() []corpusPut {
 	c, b = pat(6, 300<<10)
 	add(corpusPut{bucket: "obsv", key: "gone", content: c, body: b})
 	add(corpusPut{bucket: "obsv", key: "gone", del: true})
+
+	add(corpusPut{bucket: "obs", key: "headers.html", content: "text:<p>hi</p>\n", body: []byte("<p>hi</p>\n"),
+		contentType: "text/html", headers: true})
+	// Object Lock bucket (versioned by MinIO): retention and a legal hold.
+	add(corpusPut{bucket: "obslock", key: "locked.txt", content: "text:keep me\n", body: []byte("keep me\n"), lock: true})
 	return puts
 }
 
@@ -144,6 +138,9 @@ func TestWriteCorpus(t *testing.T) {
 		if _, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bk)}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("obslock"), ObjectLockEnabledForBucket: aws.Bool(true)}); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := c.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String("obsv"),
 		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}}); err != nil {
@@ -198,6 +195,18 @@ func TestWriteCorpus(t *testing.T) {
 			if p.tags != "" {
 				in.Tagging = &p.tags
 			}
+			if p.headers {
+				in.CacheControl = aws.String("max-age=60")
+				in.ContentDisposition = aws.String(`attachment; filename="a.html"`)
+				in.ContentEncoding = aws.String("identity")
+				in.ContentLanguage = aws.String("ja")
+				in.Expires = aws.Time(time.Date(2031, 2, 3, 4, 5, 6, 0, time.UTC))
+			}
+			if p.lock {
+				in.ObjectLockMode = types.ObjectLockModeGovernance
+				in.ObjectLockRetainUntilDate = aws.Time(corpusRetainUntil)
+				in.ObjectLockLegalHoldStatus = types.ObjectLockLegalHoldStatusOn
+			}
 			res, err := c.PutObject(ctx, in)
 			if err != nil {
 				t.Fatal(err)
@@ -209,7 +218,7 @@ func TestWriteCorpus(t *testing.T) {
 	// Read everything back: the manifest records what S3 reports, which is
 	// what an importer must reproduce from the files alone.
 	var objs []CorpusObject
-	for _, bk := range []string{"obs", "obsv"} {
+	for _, bk := range []string{"obs", "obslock", "obsv"} {
 		lv, err := c.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: aws.String(bk)})
 		if err != nil {
 			t.Fatal(err)
@@ -242,6 +251,13 @@ func TestWriteCorpus(t *testing.T) {
 				Content:      contents[bk+"/"+key+"/"+vid]}
 			if o.Content == "" {
 				o.Content = contents[bk+"/"+key+"/"]
+			}
+			o.CacheControl, o.ContentDisposition = aws.ToString(g.CacheControl), aws.ToString(g.ContentDisposition)
+			o.ContentEncoding, o.ContentLanguage = aws.ToString(g.ContentEncoding), aws.ToString(g.ContentLanguage)
+			o.Expires = aws.ToString(g.ExpiresString)
+			o.LockMode, o.LegalHold = string(g.ObjectLockMode), string(g.ObjectLockLegalHoldStatus)
+			if g.ObjectLockRetainUntilDate != nil {
+				o.RetainUntil = g.ObjectLockRetainUntilDate.UTC().Format(time.RFC3339)
 			}
 			tg, err := c.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bk), Key: &key, VersionId: in.VersionId})
 			if err == nil && len(tg.TagSet) > 0 {

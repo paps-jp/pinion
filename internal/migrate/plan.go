@@ -89,21 +89,20 @@ func anyOf(subs ...string) func([]byte) bool {
 func always([]byte) bool { return true }
 
 var probes = []probe{
-	{"policy", "bucket policy", ImpactNotMigrated,
-		"Bucket policies are planned for P1. Anonymous (public) access stops working until then; use presigned URLs.", always},
-	{"lifecycle", "lifecycle rules", ImpactNotMigrated,
-		"Lifecycle (expiration) is planned for P1; objects will not expire automatically on Pinion yet.", always},
-	{"cors", "CORS rules", ImpactPartial,
-		"Pinion P0 answers CORS with a permissive default; per-bucket rules arrive in P1.", always},
+	{"policy", "bucket policy", ImpactInfo, "Copied to the target after the objects (kept if the target bucket already has one).", always},
+	{"lifecycle", "lifecycle rules", ImpactInfo,
+		"Copied after the objects. Ages restart: the copies get the time of the copy as Last-Modified.", always},
+	{"cors", "CORS rules", ImpactInfo, "Copied after the objects.", always},
 	{"notification", "event notifications", ImpactNotMigrated,
-		"Bucket notifications (webhook/Kafka/NATS...) are planned for P1-P2.",
+		"Notification targets exist only on the source: recreate them with `pinion events add` (webhook, Kafka, NATS).",
 		anyOf("QueueConfiguration", "TopicConfiguration", "CloudFunctionConfiguration")},
-	{"replication", "bucket replication", ImpactNotMigrated, "Replication is planned for P2-P3.", always},
-	{"encryption", "default encryption (SSE)", ImpactNotMigrated,
-		"Server-side encryption is planned for P2; objects are copied decrypted and stored unencrypted.", always},
-	{"object-lock", "object lock / retention", ImpactNotMigrated,
-		"Object Lock is planned for P2; retention and legal holds are not carried over.", anyOf("Enabled")},
-	{"tagging", "bucket tags", ImpactNotMigrated, "Bucket-level tags are not supported yet (object tags are migrated).", always},
+	{"replication", "bucket replication", ImpactNotMigrated,
+		"Replication targets exist only on the source: recreate them with `pinion replicate add`.", always},
+	{"encryption", "default encryption (SSE)", ImpactPartial,
+		"The default encryption is copied (the target needs a KMS key: PINION_KMS_SECRET_KEY). Objects are read decrypted and encrypted again by the target.", always},
+	{"object-lock", "object lock / retention", ImpactPartial,
+		"The bucket is created with Object Lock and its default retention is copied; unexpired retention and legal holds of the objects are carried over. Version IDs and dates of the copies are new.", anyOf("Enabled")},
+	{"tagging", "bucket tags", ImpactInfo, "Copied after the objects.", always},
 }
 
 // ListSourceBuckets returns the buckets to migrate.
@@ -163,18 +162,19 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 	p.WillMigrate = []string{
 		"buckets",
 		"objects (current version) with Content-Type, x-amz-meta-* metadata and Cache-Control/Content-Disposition/Content-Encoding/Content-Language/Expires",
-		"object tags",
+		"object tags, and the unexpired retention and legal holds of objects in Object Lock buckets",
+		"bucket policies, tags, lifecycle and CORS rules, default encryption, Object Lock configuration and the versioning status (after the objects; settings the target already has are kept)",
 		"root credentials, if you start Pinion with the same MINIO_ROOT_USER / MINIO_ROOT_PASSWORD",
 	}
 	p.NotMigrated = []string{
 		"Last-Modified timestamps (they become the copy time; S3 does not allow setting them)",
 		"ETags of objects that were uploaded with multipart (re-uploaded with different part sizes)",
 		"non-current versions and delete markers, unless you pass --versions all (version IDs are new on the target)",
-		"IAM users, groups, policies and service accounts (P1)",
-		"bucket policies, lifecycle, notifications, replication, Object Lock, SSE configuration (see per-bucket notes)",
+		"IAM users, groups, policies and service accounts (recreate them with `pinion admin user add`, `pinion admin policy create` or `pinion apply`; the same access keys can be kept)",
+		"event notifications and replication rules (their targets exist only on the source)",
 	}
 	p.ManualSteps = []string{
-		"List IAM users and service accounts on MinIO (`mc admin user ls`, `mc admin user svcacct ls`): apps that use non-root keys must switch to the root key until IAM lands in P1.",
+		"List the IAM users, policies and service accounts on MinIO and recreate the ones the applications use on Pinion (with the same keys, applications need no change).",
 		"Check MinIO-only settings that the S3 API cannot see: bucket quotas, ILM tiers, site replication, KMS keys.",
 		"For a short downtime: run `pinion migrate run`, stop writes to MinIO, run `pinion migrate sync`, then switch clients to Pinion.",
 	}

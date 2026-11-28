@@ -1,6 +1,11 @@
 # MinIO から Pinion への移行ガイド
 
-Pinion は MinIO のディスク上のデータ形式（`xl.meta`）を直接は読みません。データは **S3 API 経由でコピー** して引き継ぎます。そのための専用コマンドが `pinion migrate` です。移行元は MinIO に限らず、S3 互換のサーバーならどれでも使えます。
+移行には 2 つの方法があります。
+
+- **S3 API 経由でコピーする**（`pinion migrate run` / `sync`）：MinIO を動かしたまま移せます。移行元は MinIO に限らず、S3 互換のサーバーならどれでも使えます。
+- **止めた MinIO のドライブを直接読む**（`pinion migrate import`）：MinIO のプロセスなしで、ディスクの速度で読み出します。ドライブが何台か欠けていても、パリティから復元して読めます（後述の「7. ドライブから直接取り込む」）。
+
+どちらも、コピーした 1 件ごとに中身の一致を確かめ、途中で止まっても再実行で続きから進みます。
 
 ## 1. 何が引き継げるか
 
@@ -16,10 +21,12 @@ Pinion は MinIO のディスク上のデータ形式（`xl.meta`）を直接は
 | 最終更新日時（Last-Modified） | × | コピーした時刻になります（S3 の仕様上、変更できません） |
 | マルチパートで上げたオブジェクトの ETag | △ | 中身は同じですが、分割サイズが変わるため ETag の値が変わることがあります |
 | 古いバージョン、削除マーカー | ○ | `--versions all` を付けると、古い順に再現します。バージョン ID は新しく振り直されますが、順番と中身はそのまま引き継がれます。付けない場合は最新版だけが移ります |
-| IAM ユーザー、グループ、ポリシー、サービスアカウント | △ | 自動では移りません（MinIO の管理 API は使いません）。Pinion 側で `pinion admin user add`・`pinion admin policy add` か、`pinion apply -f pinion.yaml` で作り直します。アクセスキーとシークレットキーは MinIO と同じ値を指定できるので、アプリの設定は変えずに済みます。組み込みポリシー（`readwrite`、`readonly`、`writeonly`、`consoleAdmin`、`diagnostics`）は同じ名前です |
-| バケットポリシー、ライフサイクル、CORS、通知の設定 | △ | 自動では移りません。`migrate plan` でバケットごとに警告します。Pinion も同じ S3 API に対応しているので、`pinion apply` か S3 API（`aws s3api put-bucket-policy` など）で設定し直します。Webhook の通知先は `MINIO_NOTIFY_WEBHOOK_*` をそのまま使えます |
-| Object Lock（バケットの既定の保持期間） | ○ | `pinion mb --lock governance:30d` か `pinion apply` の `lock:` で同じ設定を作ってから移します。オブジェクトごとの保持期限とリーガルホールドは移しません |
-| SSE（バケットの既定の暗号化） | ○ | `MINIO_KMS_SECRET_KEY` はそのまま使えます。`pinion encrypt set` で既定を設定してから移すと、移したオブジェクトも暗号化されます（MinIO で暗号化したデータは S3 API 経由で平文として読み出して移します） |
+| IAM ユーザー、グループ、ポリシー、サービスアカウント | △ | 自動では移りません（MinIO の管理 API は使いません）。Pinion 側で `pinion admin user add`・`pinion admin policy create` か、`pinion apply -f pinion.yaml` で作り直します。アクセスキーとシークレットキーは MinIO と同じ値を指定できるので、アプリの設定は変えずに済みます。組み込みポリシー（`readwrite`、`readonly`、`writeonly`、`consoleAdmin`、`diagnostics`）は同じ名前です |
+| バケットポリシー、バケットのタグ、ライフサイクル、CORS | ○ | オブジェクトをコピーしたあとに、S3 の設定文書をそのまま移します。移行先のバケットにすでに設定があれば、そちらを残します。ライフサイクルの経過日数は、コピーした時刻から数え直しになります |
+| 通知の設定 | △ | 通知先が移行元にしかないため移りません。`pinion events add` で設定し直します。Webhook の通知先は `MINIO_NOTIFY_WEBHOOK_*` をそのまま使えます |
+| バージョニングの状態 | ○ | 移行元が Enabled・Suspended なら、移行先も同じにします |
+| Object Lock | ○ | 移行元で有効なバケットは、移行先でも Object Lock を有効にして作り、既定の保持期間も移します。オブジェクトごとの保持期限（期限切れでないもの）とリーガルホールドも引き継ぎます |
+| SSE（バケットの既定の暗号化） | ○ | 既定の暗号化の設定を移します（移行先に KMS の鍵が必要です。`MINIO_KMS_SECRET_KEY` はそのまま使えます）。設定はオブジェクトのあとに移すため、移したオブジェクトを暗号化したいときは、先に `pinion encrypt set` で既定を設定しておきます。MinIO で暗号化したデータは、S3 API 経由で平文として読み出して移します |
 | バケットのレプリケーション | ○ | 一方向・非同期のレプリケーションに対応しています。`pinion replicate add` で設定し直します（MinIO のサイトレプリケーションと双方向レプリケーションは P3 の予定です） |
 | OpenID Connect（SSO）と STS | ○ | `MINIO_IDENTITY_OPENID_CONFIG_URL`・`CLIENT_ID`・`CLIENT_SECRET`・`CLAIM_NAME`・`ROLE_POLICY`・`REDIRECT_URI` をそのまま使えます。`AssumeRole` と `AssumeRoleWithWebIdentity` に対応しています（LDAP と `AssumeRoleWithClientGrants` は未対応）。発行済みの一時的な鍵は移りません |
 | Web Console | ○ | 同じ `:9001`（`--console-address`）で Pinion の Console が開きます。画面は MinIO と異なります |
@@ -100,3 +107,30 @@ PINION_E2E_MINIO_ALIAS=minio go test -tags e2e -run MinIO -v ./internal/migrate/
 PINION_E2E_MINIO_URL=http://127.0.0.1:9000 PINION_E2E_MINIO_USER=... PINION_E2E_MINIO_PASSWORD=... \
   go test -tags e2e -run MinIO -v ./internal/migrate/
 ```
+
+## 7. ドライブから直接取り込む（`migrate import`）
+
+止めた MinIO のドライブ（データディレクトリ）を Pinion が直接読み、S3 API 経由で移行先に書き込みます。MinIO のプロセスは要りません。
+
+```sh
+# MinIO を止めてから（動いたままだと、読んでいる途中に変わったファイルが ETag の照合で失敗します）
+pinion migrate import /mnt/minio/data local --plan                  # 事前診断
+pinion migrate import /mnt/minio/data local --versions all          # 取り込み
+pinion migrate import '/mnt/disk{1...4}/minio' local --versions all # 複数ドライブ（MinIO と同じ省略記法）
+```
+
+- **元のドライブには書き込みません。** 読み取り専用で開き、Pinion 自身の作業用の状態は一時ディレクトリに置きます。そのため、取り込んだあとも MinIO をそのまま起動し直せます（切り戻しができます）。
+- **読める形式**：MinIO の `xl-single`（1 ドライブ）と `xl`（イレイジャーコーディング）の xl.meta 1.3 形式です。調べた内容は [minio-format.md](minio-format.md) にあります。形式は、MinIO が書き出したファイルの観察から割り出しています（ソースコードは読んでいません）。
+- **ドライブが欠けている場合**：パリティの数までなら、欠けたドライブがあっても復元して読めます。
+- **中身の確認**：
+  - パリティを計算し直してシャードと突き合わせます。壊れたシャードが 1 つなら、それを特定して直したうえで読みます。
+  - 全体を、ETag と照合します。マルチパートの ETag（パートごとの MD5 の MD5）も照合します。
+  - そのうえで、`migrate run` と同じ照合を行います（上の 3.）。
+- **移るもの**：`migrate run` と同じです（バージョン、タグ、メタデータ、バケットの設定、Object Lock）。
+- **読めないもの**：
+  - SSE で暗号化したオブジェクトと、圧縮したオブジェクトは読めません（失敗として報告します）。これらは MinIO を起動して `migrate run` で移します。
+  - IAM は対象外です（上の表のとおり作り直します）。
+- **ディスクの容量**：移行先には、移行元と同じだけの空きが必要です。
+- **処理の流れ**：内部では、読み取り専用の S3 サーバーを `127.0.0.1` の空いているポートに一時的に立て、それを移行元として `migrate run` を実行しています。そのため、`--workers`、`--dry-run`、`--buckets`、`--output json` は `migrate run` と同じように使えます。
+
+検証状況：`scripts/minio-observe.sh` で取得した 1・4・8 ドライブの MinIO のデータで、自動テストを行っています（`internal/minioformat`、`internal/cli` の `TestMigrateImport`）。ドライブを 2 台外した 4 ドライブ構成から、全バージョンとバケットの設定を取り込めることを確かめています。

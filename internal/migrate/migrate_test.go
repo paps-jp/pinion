@@ -188,7 +188,7 @@ func TestMigrateAllVersions(t *testing.T) {
 	put("plain", "only")
 
 	sum, err := Run(ctx, src, dst, RunOptions{Versions: "all", DryRun: true}, nil)
-	if err != nil || sum.Planned != 6 {
+	if err != nil || sum.Planned != 7 { // 6 versions and setting the versioning status
 		t.Fatalf("dry run: %+v %v", sum, err)
 	}
 	sum, err = Run(ctx, src, dst, RunOptions{Versions: "all"}, nil)

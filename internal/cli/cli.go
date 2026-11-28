@@ -63,7 +63,7 @@ func init() {
 		{"stat", "stat ALIAS/BUCKET/KEY...", "Show object metadata", runStat},
 		{"alias", "alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] | alias ls | alias rm NAME", "Manage server aliases", runAlias},
 		{"admin", adminUsage, "Manage users, groups, policies, service accounts and configuration backups", runAdmin},
-		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync)", runMigrate},
+		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync, import)", runMigrate},
 		{"trash", "trash enable|disable|info ALIAS/BUCKET [--days 7d]", "Keep deleted and overwritten data recoverable for N days", runTrash},
 		{"encrypt", encryptUsage, "Default server-side encryption of a bucket (SSE-S3 or SSE-KMS)", runEncrypt},
 		{"lock", lockUsage, "Object Lock default retention of a bucket (WORM, ransomware protection)", runLock},

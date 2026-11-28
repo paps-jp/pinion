@@ -23,15 +23,20 @@ func runBucketVersions(ctx context.Context, src, dst *client.Client, bucket stri
 	if err != nil {
 		return fmt.Errorf("read source versioning: %w", err)
 	}
-	if !o.DryRun {
-		if err := dst.MakeBucket(ctx, bucket); err != nil && !client.IsCode(err, "BucketAlreadyOwnedByYou") {
-			return fmt.Errorf("create bucket on target: %w", err)
-		}
+	lock, err := makeTargetBucket(ctx, src, dst, bucket, o.DryRun)
+	if err != nil {
+		return err
+	}
+	o.targetLock = lock
+	// An unversioned source bucket has one (null) version per key: it is
+	// replayed without turning versioning on for the target.
+	if !o.DryRun && status != "" {
 		if err := dst.SetVersioning(ctx, bucket, "Enabled"); err != nil {
 			return fmt.Errorf("enable versioning on target: %w", err)
 		}
 	}
 	report(Event{Type: EventBucket, Bucket: bucket})
+	defer finishBucket(ctx, src, dst, bucket, o, report)
 
 	srcHist, err := histories(ctx, src, bucket)
 	if err != nil {
@@ -133,7 +138,7 @@ func replayKey(ctx context.Context, src, dst *client.Client, bucket, key string,
 		obj := client.Object{Key: key, Size: v.Size, ETag: v.ETag, LastModified: v.LastModified}
 		var ev Event
 		for attempt := 0; attempt <= o.Retries; attempt++ {
-			ev = copyVersion(ctx, src, dst, bucket, obj, v.VersionID)
+			ev = copyVersion(ctx, src, dst, bucket, obj, v.VersionID, o.targetLock)
 			if ev.Type != EventFailed || ctx.Err() != nil {
 				break
 			}

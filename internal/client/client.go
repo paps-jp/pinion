@@ -243,6 +243,10 @@ type ObjectInfo struct {
 	// Encrypted reports server-side encryption on the source object.
 	Encrypted bool   `json:"encrypted,omitempty"`
 	VersionID string `json:"versionId,omitempty"`
+	// Object Lock: retention mode and date (as sent, RFC 3339) and legal hold.
+	LockMode    string `json:"lockMode,omitempty"`
+	RetainUntil string `json:"retainUntil,omitempty"`
+	LegalHold   bool   `json:"legalHold,omitempty"`
 }
 
 // SysMetaHeaders are standard headers preserved by copies and migrations.
@@ -260,6 +264,8 @@ func infoFromHeader(key string, h http.Header, size int64) ObjectInfo {
 		}
 	}
 	oi.TagCount, _ = strconv.Atoi(h.Get("X-Amz-Tagging-Count"))
+	oi.LockMode, oi.RetainUntil = h.Get("X-Amz-Object-Lock-Mode"), h.Get("X-Amz-Object-Lock-Retain-Until-Date")
+	oi.LegalHold = h.Get("X-Amz-Object-Lock-Legal-Hold") == "ON"
 	oi.Encrypted = h.Get("X-Amz-Server-Side-Encryption") != "" || h.Get("X-Amz-Server-Side-Encryption-Customer-Algorithm") != ""
 	for k, v := range h {
 		if l := strings.ToLower(k); strings.HasPrefix(l, "x-amz-meta-") {
@@ -626,6 +632,14 @@ func (c *Client) BucketSubresource(ctx context.Context, bucket, sub string) (bod
 	defer resp.Body.Close()
 	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return body, err == nil, err
+}
+
+// PutBucketSubresource sets a bucket configuration such as "policy" or
+// "lifecycle" to body (sent with its Content-MD5).
+func (c *Client) PutBucketSubresource(ctx context.Context, bucket, sub string, body []byte) error {
+	sum := md5.Sum(body)
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}}
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{sub: {""}}, h, body, nil)
 }
 
 // Versioning returns the bucket versioning status ("", "Enabled", "Suspended").

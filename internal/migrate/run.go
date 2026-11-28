@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -51,21 +52,29 @@ type RunOptions struct {
 	// Versions is "latest" (default) or "all" (replay the full version
 	// history, delete markers included, into a versioned target bucket).
 	Versions string
+
+	// targetLock is set per bucket when the target bucket has Object Lock,
+	// so retention and legal holds are copied.
+	targetLock bool
 }
 
 // Summary is the result of a run.
 type Summary struct {
-	Buckets    int64         `json:"buckets"`
-	Copied     int64         `json:"copied"`
-	Skipped    int64         `json:"skipped"`
-	Failed     int64         `json:"failed"`
-	Removed    int64         `json:"removed"`
-	Planned    int64         `json:"planned"`
-	Bytes      int64         `json:"bytes"`
-	Verified   int64         `json:"verified"`
-	Unverified int64         `json:"unverified"`
-	Duration   time.Duration `json:"-"`
-	DurationMs int64         `json:"durationMs"`
+	Buckets  int64 `json:"buckets"`
+	Copied   int64 `json:"copied"`
+	Skipped  int64 `json:"skipped"`
+	Failed   int64 `json:"failed"`
+	Removed  int64 `json:"removed"`
+	Planned  int64 `json:"planned"`
+	Bytes    int64 `json:"bytes"`
+	Verified int64 `json:"verified"`
+	// Configs counts bucket configurations copied; ConfigErrors those that
+	// could not be (reported as config events with an error).
+	Configs      int64         `json:"configs"`
+	ConfigErrors int64         `json:"configErrors"`
+	Unverified   int64         `json:"unverified"`
+	Duration     time.Duration `json:"-"`
+	DurationMs   int64         `json:"durationMs"`
 }
 
 type targetEntry struct {
@@ -121,6 +130,12 @@ func Run(ctx context.Context, src, dst *client.Client, o RunOptions, emit func(E
 			sum.Planned++
 		case EventBucket:
 			sum.Buckets++
+		case EventConfig:
+			if e.Error != "" {
+				sum.ConfigErrors++
+			} else if strings.HasSuffix(e.Reason, ": copied") {
+				sum.Configs++
+			}
 		}
 		if emit != nil {
 			emit(e)
@@ -148,15 +163,16 @@ func Run(ctx context.Context, src, dst *client.Client, o RunOptions, emit func(E
 }
 
 func runBucket(ctx context.Context, src, dst *client.Client, bucket string, o RunOptions, report func(Event)) error {
-	if !o.DryRun {
-		if err := dst.MakeBucket(ctx, bucket); err != nil && !client.IsCode(err, "BucketAlreadyOwnedByYou") {
-			return fmt.Errorf("create bucket on target: %w", err)
-		}
+	lock, err := makeTargetBucket(ctx, src, dst, bucket, o.DryRun)
+	if err != nil {
+		return err
 	}
+	o.targetLock = lock
 	report(Event{Type: EventBucket, Bucket: bucket})
+	defer finishBucket(ctx, src, dst, bucket, o, report)
 	// Index the target once so every object needs only one comparison.
 	target := map[string]targetEntry{}
-	err := dst.List(ctx, bucket, "", "", func(pg client.ListPage) error {
+	err = dst.List(ctx, bucket, "", "", func(pg client.ListPage) error {
 		for _, t := range pg.Objects {
 			mod, _ := time.Parse(time.RFC3339, t.LastModified)
 			target[t.Key] = targetEntry{t.Size, t.ETag, mod}
@@ -180,7 +196,7 @@ func runBucket(ctx context.Context, src, dst *client.Client, bucket string, o Ru
 				}
 				var ev Event
 				for attempt := 0; attempt <= o.Retries; attempt++ {
-					ev = copyObject(ctx, src, dst, bucket, obj)
+					ev = copyVersion(ctx, src, dst, bucket, obj, "", o.targetLock)
 					if ev.Type != EventFailed || ctx.Err() != nil {
 						break
 					}
@@ -257,17 +273,13 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// copyObject streams one object and verifies it end to end:
+// copyVersion streams one version of obj.Key ("" = latest) and verifies it
+// end to end:
 //   - the bytes read from the source match its Content-Length and, for
 //     single-part unencrypted objects, its MD5 ETag;
 //   - the target's CRC64NVME of the stored object matches the CRC64NVME of
 //     the bytes that were read.
-func copyObject(ctx context.Context, src, dst *client.Client, bucket string, obj client.Object) Event {
-	return copyVersion(ctx, src, dst, bucket, obj, "")
-}
-
-// copyVersion copies one version of obj.Key ("" = latest).
-func copyVersion(ctx context.Context, src, dst *client.Client, bucket string, obj client.Object, versionID string) Event {
+func copyVersion(ctx context.Context, src, dst *client.Client, bucket string, obj client.Object, versionID string, lock bool) Event {
 	fail := func(err error) Event {
 		return Event{Type: EventFailed, Bucket: bucket, Key: obj.Key, Size: obj.Size, Error: err.Error()}
 	}
@@ -290,8 +302,13 @@ func copyVersion(ctx context.Context, src, dst *client.Client, bucket string, ob
 	}
 	md5h, crc := md5.New(), checksum.New(checksum.CRC64NVME)
 	cr := &countingReader{r: rc, h: []hash.Hash{md5h, crc}}
+	var lockHeader http.Header
+	if lock {
+		lockHeader = objectLockHeader(info)
+	}
 	res, err := dst.PutObject(ctx, bucket, obj.Key, cr, info.Size, client.PutOptions{
 		ContentType: info.ContentType, Metadata: info.Metadata, SysMeta: info.SysMeta, Tags: tags, Checksum: true,
+		Header: lockHeader,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("write target: %w", err))
