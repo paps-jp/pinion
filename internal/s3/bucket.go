@@ -76,9 +76,7 @@ func (q *request) createBucket() error {
 	if err := validBucketName(q.bucket); err != nil {
 		return err
 	}
-	if strings.EqualFold(q.r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true") {
-		return s3err.NotImplemented.WithMessage("Object Lock is not implemented yet.").WithHint("Object Lock is planned for P2.")
-	}
+	withLock := strings.EqualFold(q.r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true")
 	// The optional CreateBucketConfiguration body only carries the region.
 	body, err := io.ReadAll(io.LimitReader(q.auth.Body, 64<<10))
 	if err != nil {
@@ -94,6 +92,11 @@ func (q *request) createBucket() error {
 	}
 	if err := q.s.Layer.MakeBucket(q.ctx(), q.bucket); err != nil {
 		return err
+	}
+	if withLock {
+		if err := q.enableObjectLock(); err != nil {
+			return err
+		}
 	}
 	if err := q.applyTrashDefault(); err != nil {
 		return err
@@ -152,6 +155,9 @@ func (q *request) putBucketVersioning() error {
 			WithHint("A bucket cannot return to the unversioned state once versioning was enabled; use Suspended.")
 	}
 	err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(c *storage.BucketConfig) error {
+		if len(c.ObjectLock) > 0 && req.Status != storage.VersioningEnabled {
+			return s3err.InvalidBucketState.WithMessage("An Object Lock configuration is present on this bucket, so the versioning state cannot be changed.")
+		}
 		c.Versioning = req.Status
 		return nil
 	})
@@ -205,7 +211,9 @@ func (q *request) deleteObjects() error {
 		return s3err.MalformedXML.WithMessage("The request must contain between 1 and 1000 objects.")
 	}
 	res := deleteResult{Xmlns: xmlns}
+	bypassHeader := strings.EqualFold(q.r.Header.Get("X-Amz-Bypass-Governance-Retention"), "true")
 	for _, o := range req.Objects {
+		bypass := false
 		var dr storage.DeleteResult
 		err := validKey(o.Key)
 		if err == nil {
@@ -215,8 +223,11 @@ func (q *request) deleteObjects() error {
 			}
 			err = q.authorize(action, arnObject(q.bucket, o.Key))
 		}
+		if err == nil && bypassHeader {
+			bypass, err = q.bypassGovernance(o.Key)
+		}
 		if err == nil {
-			dr, err = q.s.Layer.DeleteObject(q.ctx(), q.bucket, o.Key, storage.DeleteOptions{VersionID: o.VersionID})
+			dr, err = q.s.Layer.DeleteObject(q.ctx(), q.bucket, o.Key, storage.DeleteOptions{VersionID: o.VersionID, BypassGovernance: bypass})
 			if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrVersionNotFound) {
 				err = nil
 			}

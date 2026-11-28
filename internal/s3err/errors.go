@@ -134,8 +134,12 @@ var (
 	NoSuchTagSet                              = def("NoSuchTagSet", http.StatusNotFound, "The TagSet does not exist.", "")
 	NoSuchWebsiteConfiguration                = def("NoSuchWebsiteConfiguration", http.StatusNotFound, "The specified bucket does not have a website configuration.", "")
 	ServerSideEncryptionConfigurationNotFound = def("ServerSideEncryptionConfigurationNotFoundError", http.StatusNotFound, "The server side encryption configuration was not found.", "")
-	ObjectLockConfigurationNotFound           = def("ObjectLockConfigurationNotFoundError", http.StatusNotFound, "Object Lock configuration does not exist for this bucket.", "")
-	ReplicationConfigurationNotFound          = def("ReplicationConfigurationNotFoundError", http.StatusNotFound, "The replication configuration was not found.", "")
+	NoSuchObjectLockConfiguration             = def("NoSuchObjectLockConfiguration", http.StatusNotFound, "The specified object does not have a ObjectLock configuration.", "")
+	InvalidBucketState                        = def("InvalidBucketState", http.StatusConflict, "The request is not valid with the current state of the bucket.", "")
+	ObjectLocked                              = def("AccessDenied", http.StatusForbidden, "Access Denied because object protected by object lock.",
+		"The version is under Object Lock retention or legal hold. GOVERNANCE retention can be bypassed with x-amz-bypass-governance-retention: true and s3:BypassGovernanceRetention; COMPLIANCE cannot.")
+	ObjectLockConfigurationNotFound  = def("ObjectLockConfigurationNotFoundError", http.StatusNotFound, "Object Lock configuration does not exist for this bucket.", "")
+	ReplicationConfigurationNotFound = def("ReplicationConfigurationNotFoundError", http.StatusNotFound, "The replication configuration was not found.", "")
 )
 
 // As extracts an *Error from err, or returns InternalError.

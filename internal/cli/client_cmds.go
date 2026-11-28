@@ -39,9 +39,16 @@ func runMB(a *App, args []string) error {
 	fl := newFlags()
 	ignore := fl.Bool("ignore-existing", "p")
 	trash := fl.String("trash", "")
+	lock := fl.String("lock", "")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
+	}
+	var lc client.LockConfig
+	if *lock != "" {
+		if lc, err = parseLockSpec(*lock); err != nil {
+			return usagef("--lock: %v", err)
+		}
 	}
 	ts, err := a.remoteTargets(pos)
 	if err != nil {
@@ -51,7 +58,12 @@ func runMB(a *App, args []string) error {
 		if t.Bucket == "" || t.Key != "" {
 			return usagef("expected ALIAS/BUCKET, got %q", t)
 		}
-		err := t.c.MakeBucket(a.Ctx, t.Bucket)
+		var err error
+		if *lock != "" {
+			err = t.c.MakeBucketWithLock(a.Ctx, t.Bucket)
+		} else {
+			err = t.c.MakeBucket(a.Ctx, t.Bucket)
+		}
 		if err != nil && *ignore && client.IsCode(err, "BucketAlreadyOwnedByYou") {
 			err = nil
 		}
@@ -59,6 +71,12 @@ func runMB(a *App, args []string) error {
 			return err
 		}
 		txt := fmt.Sprintf("Bucket created successfully `%s`.", t)
+		if *lock != "" {
+			if err := t.c.PutLockConfig(a.Ctx, t.Bucket, lc); err != nil {
+				return err
+			}
+			txt += fmt.Sprintf(" Object Lock: %s.", describeLock(lc))
+		}
 		days := 0
 		if *trash != "" {
 			if days, err = parseDays(*trash); err != nil {
@@ -69,7 +87,7 @@ func runMB(a *App, args []string) error {
 			}
 			txt += fmt.Sprintf(" Trash enabled (%d days).", days)
 		}
-		a.emit(map[string]any{"status": "ok", "bucket": t.String(), "trashDays": days}, txt)
+		a.emit(map[string]any{"status": "ok", "bucket": t.String(), "trashDays": days, "lock": describeLock(lc)}, txt)
 	}
 	return nil
 }

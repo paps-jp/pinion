@@ -220,6 +220,9 @@ func (q *request) putObject() error {
 	opts.IfMatch = q.r.Header.Get("If-Match")
 	opts.IfNoneMatch = q.r.Header.Get("If-None-Match")
 	opts.Checksums = q.auth.Body.Checksums
+	if err := q.lockOptions(&opts); err != nil {
+		return err
+	}
 	if err := q.runHooks("PutObject", q.key, n, opts); err != nil {
 		return err
 	}
@@ -341,6 +344,7 @@ func setObjectHeaders(h http.Header, info storage.ObjectInfo) {
 	if len(info.Tags) > 0 {
 		h.Set("X-Amz-Tagging-Count", strconv.Itoa(len(info.Tags)))
 	}
+	setLockHeaders(h, info)
 }
 
 var responseOverrides = map[string]string{
@@ -439,7 +443,11 @@ func (q *request) getObject(head bool) error {
 }
 
 func (q *request) deleteObject() error {
-	res, err := q.s.Layer.DeleteObject(q.ctx(), q.bucket, q.key, storage.DeleteOptions{VersionID: q.versionID()})
+	bypass, err := q.bypassGovernance(q.key)
+	if err != nil {
+		return err
+	}
+	res, err := q.s.Layer.DeleteObject(q.ctx(), q.bucket, q.key, storage.DeleteOptions{VersionID: q.versionID(), BypassGovernance: bypass})
 	if err != nil && !errors.Is(err, storage.ErrObjectNotFound) && !errors.Is(err, storage.ErrVersionNotFound) {
 		return err
 	}
@@ -590,6 +598,9 @@ func (q *request) copyObject() error {
 	}
 	opts.IfMatch = q.r.Header.Get("If-Match")
 	opts.IfNoneMatch = q.r.Header.Get("If-None-Match")
+	if err := q.lockOptions(&opts); err != nil {
+		return err
+	}
 	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, hr, opts)
 	if err != nil {
 		return err

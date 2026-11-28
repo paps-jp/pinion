@@ -73,6 +73,7 @@ func (s *Set) NewMultipartUpload(_ context.Context, bucket, key string, opts sto
 		Initiated: s.now(), ContentType: opts.ContentType,
 		UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm, ChecksumType: opts.ChecksumType, Tags: opts.Tags,
+		Retention: opts.Retention, LegalHold: opts.LegalHold,
 	}
 	dir := s.uploadDir(u.UploadID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -266,6 +267,7 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		ETag:    hex.EncodeToString(sum[:]) + "-" + strconv.Itoa(len(refs)),
 		ModTime: s.now(), ContentType: u.ContentType, UserMeta: u.UserMeta, SysMeta: u.SysMeta,
 		Multipart: true, Parts: refs, Tags: u.Tags,
+		Retention: u.Retention, LegalHold: u.LegalHold,
 	}
 	if algo != "" {
 		typ := u.ChecksumType

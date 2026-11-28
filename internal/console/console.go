@@ -378,7 +378,7 @@ func (h *Handler) listBuckets(ctx context.Context, w http.ResponseWriter, c *cli
 // Templates offered by the setup wizard (docs/design-study.md §5.2).
 var templates = map[string]string{
 	"ci":       "CI artifacts: objects expire after 30 days, stale uploads are cleaned after 7 days",
-	"backup":   "Backups: versioning with a 30-day trash",
+	"backup":   "Backups: versioning, a 30-day trash and Object Lock (governance, 30 days) against ransomware",
 	"static":   "Static website: anyone can read objects",
 	"datalake": "Data lake: versioning with a 7-day trash",
 	"plain":    "Plain bucket",
@@ -415,6 +415,13 @@ func (h *Handler) createBucket(ctx context.Context, w http.ResponseWriter, r *ht
 		}
 		if err := c.SetVersioning(ctx, in.Name, "Enabled"); err != nil {
 			return err
+		}
+		if in.Template == "backup" {
+			// Versions cannot be deleted for 30 days (administrators with
+			// s3:BypassGovernanceRetention can still remove them).
+			if err := c.PutLockConfig(ctx, in.Name, client.LockConfig{Enabled: true, Mode: "GOVERNANCE", Days: 30}); err != nil {
+				return err
+			}
 		}
 		rules = lifecycle.TrashRules(days)
 	case "static":

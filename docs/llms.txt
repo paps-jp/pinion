@@ -9,6 +9,7 @@ Key facts for agents:
 - Destructive commands have safety rails: `rm --recursive` needs `--force`, `--dry-run` previews, the trash keeps deleted data, `pinion restore --at` rewinds.
 - Multiple drives (`pinion server /data{1...4}`) use Reed-Solomon erasure coding with bitrot hashes; `pinion verify ALIAS` scrubs, `pinion admin heal ALIAS` repairs, `pinion chaos` injects faults in dev mode.
 - Clusters: `pinion server http://node{1...4}:9000/data{1...4}` (same list on every node) or `pinion cluster init` / `pinion cluster join TOKEN` (automatic mutual TLS); `pinion dev --nodes 4 --drives 4` runs one in a single process.
+- Object Lock (WORM): `pinion mb --lock governance:30d ALIAS/BUCKET`, `pinion retention`, `pinion legalhold`; locked versions survive deletes, lifecycle and the trash.
 - AI agents should use a scoped key (built-in policies `agent-readonly`, `agent-sandbox`) and `pinion mcp ALIAS` (read-only unless `--allow-write`).
 
 ## Docs

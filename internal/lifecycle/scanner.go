@@ -4,6 +4,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -43,6 +44,8 @@ type Stats struct {
 	RemovedDeleteMarkers int `json:"removedDeleteMarkers"` // expired delete markers removed
 	AbortedUploads       int `json:"abortedUploads"`
 	Errors               int `json:"errors"`
+	// Locked counts versions kept because Object Lock protects them.
+	Locked int `json:"locked"`
 }
 
 // Run scans every Interval until ctx is done.
@@ -108,6 +111,7 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 	s.totals.RemovedDeleteMarkers += st.RemovedDeleteMarkers
 	s.totals.AbortedUploads += st.AbortedUploads
 	s.totals.Errors += st.Errors
+	s.totals.Locked += st.Locked
 	s.totalsMu.Unlock()
 	return st
 }
@@ -175,6 +179,10 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 	}
 	del := func(vid string) bool {
 		_, err := s.Layer.DeleteObject(ctx, bucket, key, storage.DeleteOptions{VersionID: vid})
+		if errors.Is(err, storage.ErrObjectLocked) {
+			st.Locked++ // Object Lock wins over lifecycle rules
+			return false
+		}
 		if err != nil {
 			st.Errors++
 			return false

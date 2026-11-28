@@ -27,6 +27,9 @@ func (q *request) createMultipartUpload() error {
 	if err != nil {
 		return err
 	}
+	if err := q.lockOptions(&opts); err != nil {
+		return err
+	}
 	algo := strings.ToUpper(q.r.Header.Get("X-Amz-Checksum-Algorithm"))
 	typ := strings.ToUpper(q.r.Header.Get("X-Amz-Checksum-Type"))
 	if algo != "" && !checksum.Valid(algo) {

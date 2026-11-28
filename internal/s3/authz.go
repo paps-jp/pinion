@@ -203,6 +203,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketGetActions[sub], b, q.getBucketCORS}, nil
 		case sub == "notification":
 			return op{bucketGetActions[sub], b, q.getBucketNotification}, nil
+		case sub == "object-lock":
+			return op{bucketGetActions[sub], b, q.getObjectLockConfiguration}, nil
 		case sub != "":
 			action := bucketGetActions[sub]
 			if action == "" {
@@ -229,6 +231,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketPutActions[sub], b, q.putBucketCORS}, nil
 		case "notification":
 			return op{bucketPutActions[sub], b, q.putBucketNotification}, nil
+		case "object-lock":
+			return op{bucketPutActions[sub], b, q.putObjectLockConfiguration}, nil
 		}
 		return op{}, s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
 	case http.MethodDelete:
@@ -279,7 +283,11 @@ func (q *request) resolveObject() (op, error) {
 			return op{pick("s3:GetObjectAcl", "s3:GetObjectVersionAcl"), o, q.getACL}, nil
 		case has(r, "tagging"):
 			return op{pick("s3:GetObjectTagging", "s3:GetObjectVersionTagging"), o, q.getObjectTagging}, nil
-		case has(r, "attributes"), has(r, "retention"), has(r, "legal-hold"), has(r, "torrent"):
+		case has(r, "retention"):
+			return op{"s3:GetObjectRetention", o, q.getObjectRetention}, nil
+		case has(r, "legal-hold"):
+			return op{"s3:GetObjectLegalHold", o, q.getObjectLegalHold}, nil
+		case has(r, "attributes"), has(r, "torrent"):
 			return op{}, s3err.NotImplemented
 		}
 		return op{pick("s3:GetObject", "s3:GetObjectVersion"), o, func() error { return q.getObject(false) }}, nil
@@ -294,7 +302,11 @@ func (q *request) resolveObject() (op, error) {
 			return op{"s3:PutObject", o, q.uploadPart}, nil
 		case has(r, "tagging"):
 			return op{pick("s3:PutObjectTagging", "s3:PutObjectVersionTagging"), o, q.putObjectTagging}, nil
-		case has(r, "acl"), has(r, "retention"), has(r, "legal-hold"):
+		case has(r, "retention"):
+			return op{"s3:PutObjectRetention", o, q.putObjectRetention}, nil
+		case has(r, "legal-hold"):
+			return op{"s3:PutObjectLegalHold", o, q.putObjectLegalHold}, nil
+		case has(r, "acl"):
 			return op{}, s3err.NotImplemented
 		case r.Header.Get("X-Amz-Copy-Source") != "":
 			return op{"s3:PutObject", o, q.copyObject}, nil

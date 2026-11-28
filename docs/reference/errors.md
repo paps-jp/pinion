@@ -48,6 +48,9 @@ S3 errors returned by Pinion. Codes are a stable contract. Each error carries an
 | `NoSuchTagSet` | NotFound | The TagSet does not exist. |  |
 | `NoSuchWebsiteConfiguration` | NotFound | The specified bucket does not have a website configuration. |  |
 | `ServerSideEncryptionConfigurationNotFoundError` | NotFound | The server side encryption configuration was not found. |  |
+| `NoSuchObjectLockConfiguration` | NotFound | The specified object does not have a ObjectLock configuration. |  |
+| `InvalidBucketState` | Conflict | The request is not valid with the current state of the bucket. |  |
+| `AccessDenied` | Forbidden | Access Denied because object protected by object lock. | The version is under Object Lock retention or legal hold. GOVERNANCE retention can be bypassed with x-amz-bypass-governance-retention: true and s3:BypassGovernanceRetention; COMPLIANCE cannot. |
 | `ObjectLockConfigurationNotFoundError` | NotFound | Object Lock configuration does not exist for this bucket. |  |
 | `ReplicationConfigurationNotFoundError` | NotFound | The replication configuration was not found. |  |
 | `MalformedPolicy` | BadRequest | Policy has invalid resource. | Bucket policies need a Principal in every statement and may only reference this bucket. |

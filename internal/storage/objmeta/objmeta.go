@@ -53,6 +53,9 @@ type Version struct {
 	Tags         map[string]string `json:"tags,omitempty"`
 	Parts        []PartRef         `json:"parts,omitempty"`
 	EC           *EC               `json:"ec,omitempty"`
+	// Object Lock.
+	Retention *storage.Retention `json:"retention,omitempty"`
+	LegalHold bool               `json:"legalHold,omitempty"`
 }
 
 // Meta is the content of meta.json (v2).
@@ -122,6 +125,7 @@ func (v *Version) Info(bucket, key string, latest bool) storage.ObjectInfo {
 		ContentType: v.ContentType, UserMeta: v.UserMeta, SysMeta: v.SysMeta,
 		Checksums: v.Checksums, ChecksumType: v.ChecksumType, Multipart: v.Multipart, Tags: v.Tags,
 		VersionID: v.VersionID, DeleteMarker: v.DeleteMarker, IsLatest: latest,
+		Retention: v.Retention, LegalHold: v.LegalHold,
 	}
 	if v.Multipart {
 		for _, p := range v.Parts {
@@ -213,8 +217,18 @@ func ApplyPut(m *Meta, v Version, versioning string, opts storage.PutOptions) (V
 		v.VersionID = storage.NullVersionID
 		removed, m.Versions = m.Versions, nil
 	}
+	for _, r := range removed {
+		if err := storage.CheckDeletable(r.Retention, r.LegalHold, false, v.ModTime); err != nil {
+			return Version{}, nil, err
+		}
+	}
 	m.Versions = append([]Version{v}, m.Versions...)
 	return v, removed, nil
+}
+
+// LockOptions copies the Object Lock settings of a write to a new version.
+func LockOptions(v *Version, opts storage.PutOptions) {
+	v.Retention, v.LegalHold = opts.Retention, opts.LegalHold
 }
 
 // ApplyDelete applies S3 delete semantics to m:
@@ -230,6 +244,9 @@ func ApplyDelete(m *Meta, versioning string, opts storage.DeleteOptions, now tim
 		if err != nil {
 			return storage.DeleteResult{}, nil, err
 		}
+		if err := storage.CheckDeletable(v.Retention, v.LegalHold, opts.BypassGovernance, now); err != nil {
+			return storage.DeleteResult{}, nil, err
+		}
 		res := storage.DeleteResult{VersionID: v.VersionID, DeleteMarker: v.DeleteMarker}
 		var removed []Version
 		m.Versions, removed = Without(m.Versions, opts.VersionID)
@@ -242,12 +259,22 @@ func ApplyDelete(m *Meta, versioning string, opts storage.DeleteOptions, now tim
 		if versioning == storage.VersioningSuspended {
 			dm.VersionID = storage.NullVersionID
 			m.Versions, removed = Without(m.Versions, storage.NullVersionID)
+			for _, r := range removed {
+				if err := storage.CheckDeletable(r.Retention, r.LegalHold, opts.BypassGovernance, now); err != nil {
+					return storage.DeleteResult{}, nil, err
+				}
+			}
 		}
 		m.Versions = append([]Version{dm}, m.Versions...)
 		return storage.DeleteResult{VersionID: dm.VersionID, DeleteMarker: true}, removed, nil
 	}
 	if len(m.Versions) == 0 {
 		return storage.DeleteResult{}, nil, storage.ErrObjectNotFound
+	}
+	for _, r := range m.Versions {
+		if err := storage.CheckDeletable(r.Retention, r.LegalHold, opts.BypassGovernance, now); err != nil {
+			return storage.DeleteResult{}, nil, err
+		}
 	}
 	removed := m.Versions
 	m.Versions = nil

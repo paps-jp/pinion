@@ -72,6 +72,7 @@ type BucketConfig struct {
 	CORS         []byte            `json:"cors,omitempty"`         // CORSConfiguration XML
 	Notification []byte            `json:"notification,omitempty"` // NotificationConfiguration XML
 	Tags         map[string]string `json:"tags,omitempty"`
+	ObjectLock   []byte            `json:"objectLock,omitempty"` // ObjectLockConfiguration XML
 }
 
 // DeleteOptions controls DeleteObject.
@@ -79,6 +80,8 @@ type DeleteOptions struct {
 	// VersionID deletes a specific version permanently. Empty applies the
 	// bucket's versioning semantics (delete marker when versioned).
 	VersionID string
+	// BypassGovernance allows deleting a version under GOVERNANCE retention.
+	BypassGovernance bool
 }
 
 // DeleteResult reports what DeleteObject did.
@@ -126,6 +129,9 @@ type ObjectInfo struct {
 	VersionID    string
 	DeleteMarker bool
 	IsLatest     bool
+	// Object Lock.
+	Retention *Retention
+	LegalHold bool
 }
 
 // PutOptions controls PutObject and NewMultipartUpload.
@@ -144,6 +150,9 @@ type PutOptions struct {
 	ChecksumAlgorithm string
 	ChecksumType      string
 	Tags              map[string]string
+	// Object Lock settings of the new version.
+	Retention *Retention
+	LegalHold bool
 }
 
 // CompletePart is one entry of a CompleteMultipartUpload request.
@@ -165,6 +174,8 @@ type UploadInfo struct {
 	ChecksumAlgorithm string            `json:"checksumAlgorithm,omitempty"`
 	ChecksumType      string            `json:"checksumType,omitempty"`
 	Tags              map[string]string `json:"tags,omitempty"`
+	Retention         *Retention        `json:"retention,omitempty"`
+	LegalHold         bool              `json:"legalHold,omitempty"`
 }
 
 // Object is an opened object snapshot.
@@ -203,6 +214,8 @@ type SetBackend interface {
 	DeleteObject(ctx context.Context, bucket, key string, opts DeleteOptions) (DeleteResult, error)
 	// PutObjectTags replaces the tag set of a version (nil removes it).
 	PutObjectTags(ctx context.Context, bucket, key, versionID string, tags map[string]string) error
+	// PutObjectLock changes the retention or legal hold of a version.
+	PutObjectLock(ctx context.Context, bucket, key, versionID string, u LockUpdate) error
 	// ListKeys returns up to limit keys with the given prefix that are
 	// strictly greater than after, in ascending byte order, with a summary of
 	// the latest version. Keys whose latest version is a delete marker are

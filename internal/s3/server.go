@@ -320,6 +320,8 @@ func mapError(err error) *s3err.Error {
 		return s3err.EntityTooSmall
 	case errors.Is(err, storage.ErrPreconditionFailed):
 		return s3err.PreconditionFailed
+	case errors.Is(err, storage.ErrObjectLocked):
+		return s3err.ObjectLocked.WithMessage("Access Denied because object protected by object lock: %s", strings.TrimPrefix(err.Error(), storage.ErrObjectLocked.Error()+": "))
 	case errors.Is(err, storage.ErrReadQuorum), errors.Is(err, storage.ErrWriteQuorum):
 		return s3err.ServiceUnavailable
 	}

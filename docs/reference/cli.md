@@ -12,10 +12,10 @@ pinion server [flags] [DIR]
 
 ## pinion mb
 
-Make buckets (optionally with the trash enabled).
+Make buckets (optionally with the trash or Object Lock enabled).
 
 ```
-pinion mb [--ignore-existing] [--trash 7d] ALIAS/BUCKET...
+pinion mb [--ignore-existing] [--trash 7d] [--lock governance:30d] ALIAS/BUCKET...
 ```
 
 ## pinion rb
@@ -114,6 +114,30 @@ Keep deleted and overwritten data recoverable for N days.
 
 ```
 pinion trash enable|disable|info ALIAS/BUCKET [--days 7d]
+```
+
+## pinion lock
+
+Object Lock default retention of a bucket (WORM, ransomware protection).
+
+```
+pinion lockUsage
+```
+
+## pinion retention
+
+Object Lock retention of an object version.
+
+```
+pinion retentionUsage
+```
+
+## pinion legalhold
+
+Legal hold of an object version.
+
+```
+pinion legalHoldUsage
 ```
 
 ## pinion restore

@@ -722,3 +722,39 @@ func TestCLIDevCluster(t *testing.T) {
 		t.Fatalf("cluster status: %s %s", out, errs)
 	}
 }
+
+func TestCLIObjectLock(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	url := startDevServer(t, env)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	src := filepath.Join(t.TempDir(), "r.txt")
+	os.WriteFile(src, []byte("record"), 0o644)
+	if code, out, errs := run(t, env, "mb", "t/records", "--lock", "compliance:1d"); code != 0 || !strings.Contains(out, "COMPLIANCE 1d") {
+		t.Fatalf("mb --lock: %s %s", out, errs)
+	}
+	if code, _, errs := run(t, env, "cp", src, "t/records/r.txt"); code != 0 {
+		t.Fatal(errs)
+	}
+	code, out, errs := run(t, env, "retention", "info", "t/records/r.txt", "-o", "json")
+	if code != 0 || jsonLines(t, out)[0]["mode"] != "COMPLIANCE" {
+		t.Fatalf("retention info: %s %s", out, errs)
+	}
+	if code, _, errs := run(t, env, "retention", "clear", "t/records/r.txt", "--bypass"); code != ExitError || !strings.Contains(errs, "AccessDenied") {
+		t.Fatalf("clear compliance retention: %d %s", code, errs)
+	}
+	if code, _, errs := run(t, env, "legalhold", "on", "t/records/r.txt"); code != 0 {
+		t.Fatal(errs)
+	}
+	if code, out, _ := run(t, env, "retention", "info", "t/records/r.txt"); code != 0 || !strings.Contains(out, "legal hold ON") {
+		t.Fatalf("retention info with legal hold: %s", out)
+	}
+	if code, out, _ := run(t, env, "lock", "info", "t/records"); code != 0 || !strings.Contains(out, "COMPLIANCE 1d") {
+		t.Fatalf("lock info: %s", out)
+	}
+	if code, out, _ := run(t, env, "status", "t"); code != 0 || !strings.Contains(out, "COMPLIANCE 1d") {
+		t.Fatalf("status: %s", out)
+	}
+	if code, _, errs := run(t, env, "mb", "t/bad", "--lock", "forever:1d"); code != ExitUsage {
+		t.Fatalf("bad lock spec: %d %s", code, errs)
+	}
+}

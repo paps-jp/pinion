@@ -50,6 +50,7 @@
           "name": {"type": "string"},
           "versioning": {"enum": ["enabled", "suspended"]},
           "trash": {"type": "string", "description": "Keep deleted and overwritten data for this long, e.g. 7d (enables versioning)."},
+          "lock": {"type": "string", "pattern": "^(?i)(governance|compliance):[0-9]+[dy]?$", "description": "Object Lock with a default retention (WORM), e.g. governance:30d or compliance:1y. Enables versioning; cannot be turned off."},
           "lifecycle": {
             "type": "array",
             "items": {

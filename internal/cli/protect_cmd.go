@@ -332,6 +332,7 @@ func runStatus(a *App, args []string) error {
 		Name       string   `json:"name"`
 		Versioning string   `json:"versioning"`
 		TrashDays  int      `json:"trashDays"`
+		Lock       string   `json:"lock"`
 		Public     bool     `json:"public"`
 		Next       []string `json:"next"`
 	}
@@ -340,12 +341,18 @@ func runStatus(a *App, args []string) error {
 		bt := target{Alias: t.Alias, Bucket: b.Name, c: t.c}
 		v, _ := t.c.Versioning(a.Ctx, b.Name)
 		days, _ := a.trashDays(bt)
-		row := bucketStatus{Name: b.Name, Versioning: v, TrashDays: days}
+		row := bucketStatus{Name: b.Name, Versioning: v, TrashDays: days, Lock: "off"}
+		if lc, err := t.c.GetLockConfig(a.Ctx, b.Name); err == nil {
+			row.Lock = describeLock(lc)
+		}
 		if body, found, err := t.c.BucketSubresource(a.Ctx, b.Name, "policyStatus"); err == nil && found {
 			row.Public = strings.Contains(string(body), "<IsPublic>true</IsPublic>")
 		}
 		if days == 0 {
 			row.Next = append(row.Next, fmt.Sprintf("pinion trash enable %s/%s --days 7d", t.Alias, b.Name))
+		}
+		if row.Lock == "off" && v == "Enabled" {
+			row.Next = append(row.Next, fmt.Sprintf("pinion lock set %s/%s governance:30d   (versions cannot be deleted for 30 days: ransomware protection)", t.Alias, b.Name))
 		}
 		rows = append(rows, row)
 	}
@@ -360,7 +367,7 @@ func runStatus(a *App, args []string) error {
 		return nil
 	}
 	fmt.Fprintf(a.Stdout, "Server %s: protection level %v - %v\n\n", t.Alias, level, info["protection"])
-	fmt.Fprintf(a.Stdout, "%-28s %-12s %-10s %-7s\n", "BUCKET", "VERSIONING", "TRASH", "PUBLIC")
+	fmt.Fprintf(a.Stdout, "%-28s %-12s %-10s %-22s %-7s\n", "BUCKET", "VERSIONING", "TRASH", "LOCK", "PUBLIC")
 	for _, r := range rows {
 		trash := "off"
 		if r.TrashDays > 0 {
@@ -370,7 +377,7 @@ func runStatus(a *App, args []string) error {
 		if v == "" {
 			v = "off"
 		}
-		fmt.Fprintf(a.Stdout, "%-28s %-12s %-10s %-7v\n", r.Name, v, trash, r.Public)
+		fmt.Fprintf(a.Stdout, "%-28s %-12s %-10s %-22s %-7v\n", r.Name, v, trash, r.Lock, r.Public)
 	}
 	fmt.Fprintln(a.Stdout, "\nNext steps:")
 	for _, r := range rows {

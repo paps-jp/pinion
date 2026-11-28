@@ -114,6 +114,7 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 		Parts: []objmeta.PartRef{{N: 1, Size: size, ETag: md5hex, File: file}},
 		EC:    &e,
 	}
+	objmeta.LockOptions(&v, opts)
 	if len(sums) > 0 {
 		v.ChecksumType = "FULL_OBJECT"
 	}
@@ -334,6 +335,40 @@ func (s *Set) PutObjectTags(ctx context.Context, bucketName, key, vid string, ta
 		return &storage.DeleteMarkerError{VersionID: v.VersionID}
 	}
 	v.Tags = tags
+	return s.commitMetaLocked(ctx, b, st.m, st.vote)
+}
+
+// PutObjectLock implements storage.SetBackend.
+func (s *Set) PutObjectLock(ctx context.Context, bucketName, key, vid string, u storage.LockUpdate) error {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return err
+	}
+	unlock, err := s.lock(ctx, bucketName, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, ok := b.idx.Get(key); !ok {
+		return storage.ErrObjectNotFound
+	}
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return err
+	}
+	v, _, err := objmeta.FindVersion(st.m, vid)
+	if err != nil {
+		return err
+	}
+	if v.DeleteMarker {
+		return &storage.DeleteMarkerError{VersionID: v.VersionID}
+	}
+	if u.Now.IsZero() {
+		u.Now = s.now()
+	}
+	if err := u.Apply(&v.Retention, &v.LegalHold); err != nil {
+		return err
+	}
 	return s.commitMetaLocked(ctx, b, st.m, st.vote)
 }
 

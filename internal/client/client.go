@@ -857,3 +857,170 @@ func (c *Client) PresignGet(bucket, key string, expires time.Duration) string {
 	u.Path = "/" + bucket + "/" + key
 	return auth.Presign(http.MethodGet, &u, c.AccessKey, c.SecretKey, c.Region, time.Now(), expires)
 }
+
+// ---------------------------------------------------------------- Object Lock
+
+// MakeBucketWithLock creates a bucket with Object Lock enabled (which also
+// enables versioning).
+func (c *Client) MakeBucketWithLock(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodPut, bucket, "", nil, http.Header{"X-Amz-Bucket-Object-Lock-Enabled": {"true"}}, nil, nil)
+}
+
+// LockConfig is a bucket's Object Lock configuration.
+type LockConfig struct {
+	Enabled bool
+	Mode    string // default retention mode ("" = none)
+	Days    int
+	Years   int
+}
+
+type lockConfigXML struct {
+	XMLName           xml.Name `xml:"ObjectLockConfiguration"`
+	Xmlns             string   `xml:"xmlns,attr,omitempty"`
+	ObjectLockEnabled string   `xml:"ObjectLockEnabled"`
+	Rule              *struct {
+		DefaultRetention struct {
+			Mode  string `xml:"Mode"`
+			Days  int    `xml:"Days,omitempty"`
+			Years int    `xml:"Years,omitempty"`
+		} `xml:"DefaultRetention"`
+	} `xml:"Rule,omitempty"`
+}
+
+// GetLockConfig returns the Object Lock configuration (Enabled false when
+// the bucket has none).
+func (c *Client) GetLockConfig(ctx context.Context, bucket string) (LockConfig, error) {
+	body, found, err := c.BucketSubresource(ctx, bucket, "object-lock")
+	if err != nil || !found {
+		return LockConfig{}, err
+	}
+	var x lockConfigXML
+	if err := xml.Unmarshal(body, &x); err != nil {
+		return LockConfig{}, err
+	}
+	lc := LockConfig{Enabled: x.ObjectLockEnabled == "Enabled"}
+	if x.Rule != nil {
+		lc.Mode, lc.Days, lc.Years = x.Rule.DefaultRetention.Mode, x.Rule.DefaultRetention.Days, x.Rule.DefaultRetention.Years
+	}
+	return lc, nil
+}
+
+// PutLockConfig sets the default retention (Mode "" removes the default).
+func (c *Client) PutLockConfig(ctx context.Context, bucket string, lc LockConfig) error {
+	x := lockConfigXML{Xmlns: "http://s3.amazonaws.com/doc/2006-03-01/", ObjectLockEnabled: "Enabled"}
+	if lc.Mode != "" {
+		x.Rule = &struct {
+			DefaultRetention struct {
+				Mode  string `xml:"Mode"`
+				Days  int    `xml:"Days,omitempty"`
+				Years int    `xml:"Years,omitempty"`
+			} `xml:"DefaultRetention"`
+		}{}
+		x.Rule.DefaultRetention.Mode, x.Rule.DefaultRetention.Days, x.Rule.DefaultRetention.Years = lc.Mode, lc.Days, lc.Years
+	}
+	raw, _ := xml.Marshal(x)
+	sum := md5.Sum(raw)
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"object-lock": {""}}, h, raw, nil)
+}
+
+// Retention of an object version.
+type Retention struct {
+	Mode  string    `xml:"Mode,omitempty"`
+	Until time.Time `xml:"-"`
+}
+
+func versionQuery(sub, versionID string) url.Values {
+	q := url.Values{sub: {""}}
+	if versionID != "" {
+		q.Set("versionId", versionID)
+	}
+	return q
+}
+
+// GetRetention returns the retention of a version (nil when none).
+func (c *Client) GetRetention(ctx context.Context, bucket, key, versionID string) (*Retention, error) {
+	var x struct {
+		Mode            string `xml:"Mode"`
+		RetainUntilDate string `xml:"RetainUntilDate"`
+	}
+	err := c.doXML(ctx, http.MethodGet, bucket, key, versionQuery("retention", versionID), nil, nil, &x)
+	if IsCode(err, "NoSuchObjectLockConfiguration") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := time.Parse(time.RFC3339, x.RetainUntilDate)
+	if err != nil {
+		return nil, err
+	}
+	return &Retention{Mode: x.Mode, Until: t}, nil
+}
+
+// PutRetention sets (or, with nil, removes) the retention of a version.
+func (c *Client) PutRetention(ctx context.Context, bucket, key, versionID string, r *Retention, bypass bool) error {
+	body := `<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></Retention>`
+	if r != nil {
+		body = `<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Mode>` + r.Mode + `</Mode><RetainUntilDate>` +
+			r.Until.UTC().Format(time.RFC3339) + `</RetainUntilDate></Retention>`
+	}
+	sum := md5.Sum([]byte(body))
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+	if bypass {
+		h.Set("X-Amz-Bypass-Governance-Retention", "true")
+	}
+	return c.doXML(ctx, http.MethodPut, bucket, key, versionQuery("retention", versionID), h, []byte(body), nil)
+}
+
+// GetLegalHold reports whether a legal hold is set on a version.
+func (c *Client) GetLegalHold(ctx context.Context, bucket, key, versionID string) (bool, error) {
+	var x struct {
+		Status string `xml:"Status"`
+	}
+	err := c.doXML(ctx, http.MethodGet, bucket, key, versionQuery("legal-hold", versionID), nil, nil, &x)
+	if IsCode(err, "NoSuchObjectLockConfiguration") {
+		return false, nil
+	}
+	return x.Status == "ON", err
+}
+
+// PutLegalHold sets or clears the legal hold of a version.
+func (c *Client) PutLegalHold(ctx context.Context, bucket, key, versionID string, on bool) error {
+	status := "OFF"
+	if on {
+		status = "ON"
+	}
+	body := `<LegalHold xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>` + status + `</Status></LegalHold>`
+	sum := md5.Sum([]byte(body))
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+	return c.doXML(ctx, http.MethodPut, bucket, key, versionQuery("legal-hold", versionID), h, []byte(body), nil)
+}
+
+// ParseLockSpec parses a default retention such as "governance:30d",
+// "compliance:1y" or "compliance:90" (days).
+func ParseLockSpec(v string) (LockConfig, error) {
+	mode, dur, ok := strings.Cut(strings.TrimSpace(v), ":")
+	lc := LockConfig{Enabled: true, Mode: strings.ToUpper(mode)}
+	if lc.Mode != "GOVERNANCE" && lc.Mode != "COMPLIANCE" {
+		return lc, fmt.Errorf("%q: use governance:DURATION or compliance:DURATION (e.g. governance:30d, compliance:1y)", v)
+	}
+	if !ok || dur == "" {
+		return lc, fmt.Errorf("%q: missing the retention period (e.g. %s:30d)", v, mode)
+	}
+	unit := dur[len(dur)-1]
+	num := dur
+	if unit == 'y' || unit == 'd' {
+		num = dur[:len(dur)-1]
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n <= 0 {
+		return lc, fmt.Errorf("%q is not a positive number of days (30d) or years (1y)", dur)
+	}
+	if unit == 'y' {
+		lc.Years = n
+	} else {
+		lc.Days = n
+	}
+	return lc, nil
+}

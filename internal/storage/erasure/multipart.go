@@ -123,6 +123,7 @@ func (s *Set) NewMultipartUpload(ctx context.Context, bucket, key string, opts s
 		Initiated: s.now(), ContentType: opts.ContentType,
 		UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm, ChecksumType: opts.ChecksumType, Tags: opts.Tags,
+		Retention: opts.Retention, LegalHold: opts.LegalHold,
 	}, EC: s.ecFor(key)}
 	raw, err := json.Marshal(u)
 	if err != nil {
@@ -376,6 +377,7 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 		ETag:    hex.EncodeToString(sum[:]) + "-" + strconv.Itoa(len(refs)),
 		ModTime: s.now(), ContentType: u.ContentType, UserMeta: u.UserMeta, SysMeta: u.SysMeta,
 		Multipart: true, Parts: refs, Tags: u.Tags, EC: &e,
+		Retention: u.Retention, LegalHold: u.LegalHold,
 	}
 	if algo != "" {
 		typ := u.ChecksumType

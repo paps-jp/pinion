@@ -130,6 +130,16 @@ pinion restore local/docs --ago 1h                          # 1 時間前の状�
 pinion status local                          # 保護レベルと、次に取るべき手順を表示
 ```
 
+- **Object Lock（書き換えできないコピー）**：ランサムウェアや認証情報の漏洩で、バックアップまで消されるのを防ぎます。
+
+  ```sh
+  pinion mb --lock governance:30d local/backups     # 30 日間は削除・上書きで消せない（管理者は解除の権限で例外にできる）
+  pinion mb --lock compliance:1y local/ledger       # 1 年間は root を含めて誰も消せない
+  pinion retention info local/ledger/2026.csv       # バージョンごとの保持期限
+  pinion legalhold on local/backups/db.dump         # 期限に関係なく、解除するまで消せなくする
+  ```
+
+  S3 の Put/GetObjectLockConfiguration、Put/GetObjectRetention、Put/GetObjectLegalHold、`x-amz-object-lock-*` ヘッダー、`x-amz-bypass-governance-retention` に対応しています。ライフサイクルやゴミ箱も、保持期間内のバージョンは消しません。Console のウィザードの「バックアップ」テンプレートは、ゴミ箱に加えて Object Lock（governance・30 日）を有効にします。
 - `pinion server --trash-default 7d`（または `PINION_TRASH_DEFAULT`）を付けて起動すると、新しく作るバケットすべてでゴミ箱が有効になります。
 - ライフサイクル：Expiration（Days / Date / ExpiredObjectDeleteMarker）、NoncurrentVersionExpiration（NoncurrentDays / NewerNoncurrentVersions）、AbortIncompleteMultipartUpload、Prefix・タグ・サイズでの絞り込みに対応しています。走査の間隔は `PINION_SCANNER_INTERVAL`（既定は 1 時間）で変えられ、`pinion lifecycle run local` ですぐに実行することもできます。
 - CORS はバケットごとのルール（PutBucketCors）で判定します。開発用に、すべて許可する `PINION_CORS_ALLOW_ALL=1` も用意しています。
@@ -198,12 +208,13 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
 - **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
+- **Object Lock**：CreateBucket（`x-amz-bucket-object-lock-enabled`）、Get・PutObjectLockConfiguration、Get・PutObjectRetention、Get・PutObjectLegalHold、GOVERNANCE と COMPLIANCE、解除の権限（`s3:BypassGovernanceRetention`）
 - **ライフサイクル・CORS**：Get・Put・DeleteBucketLifecycleConfiguration、Get・Put・DeleteBucketCors、ルールに沿った事前確認（preflight）と応答ヘッダー
 - **通知**：Get・PutBucketNotificationConfiguration（Queue・Topic・CloudFunction の各形式、prefix・suffix の絞り込み）
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・レプリケーション（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、SSE・レプリケーション（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

@@ -38,11 +38,14 @@ type File struct {
 
 // Bucket describes a bucket. Nil fields are left unmanaged.
 type Bucket struct {
-	Name       string           `json:"name"`
-	Versioning string           `json:"versioning,omitempty"` // enabled | suspended
-	Trash      string           `json:"trash,omitempty"`      // e.g. 7d
-	Lifecycle  *[]LifecycleRule `json:"lifecycle,omitempty"`
-	CORS       *[]CORSRule      `json:"cors,omitempty"`
+	Name       string `json:"name"`
+	Versioning string `json:"versioning,omitempty"` // enabled | suspended
+	Trash      string `json:"trash,omitempty"`      // e.g. 7d
+	// Lock enables Object Lock with a default retention, e.g.
+	// "governance:30d" or "compliance:1y" (WORM; cannot be turned off).
+	Lock      string           `json:"lock,omitempty"`
+	Lifecycle *[]LifecycleRule `json:"lifecycle,omitempty"`
+	CORS      *[]CORSRule      `json:"cors,omitempty"`
 	// Policy is "private" (no policy), "public-read", or a policy document.
 	Policy json.RawMessage `json:"policy,omitempty"`
 	// PublicRead lists prefixes that anyone may read (adds to Policy presets).
@@ -146,6 +149,11 @@ func (f *File) validate() error {
 		seen["b:"+b.Name] = true
 		if v := strings.ToLower(b.Versioning); v != "" && v != "enabled" && v != "suspended" {
 			return fmt.Errorf("bucket %s: versioning must be enabled or suspended", b.Name)
+		}
+		if b.Lock != "" {
+			if _, err := client.ParseLockSpec(b.Lock); err != nil {
+				return fmt.Errorf("bucket %s: lock: %v", b.Name, err)
+			}
 		}
 		if b.Trash != "" {
 			if _, err := ParseDays(b.Trash); err != nil {
@@ -316,17 +324,41 @@ func planBucket(ctx context.Context, c *client.Client, b Bucket, exists bool) ([
 	var acts []*Action
 	name := b.Name
 	if !exists {
-		acts = append(acts, &Action{Kind: "create", Type: "bucket", Target: name, Detail: "create bucket", run: func(ctx context.Context) (string, error) {
-			err := c.MakeBucket(ctx, name)
+		detail := "create bucket"
+		if b.Lock != "" {
+			detail = "create bucket with Object Lock"
+		}
+		acts = append(acts, &Action{Kind: "create", Type: "bucket", Target: name, Detail: detail, run: func(ctx context.Context) (string, error) {
+			var err error
+			if b.Lock != "" {
+				err = c.MakeBucketWithLock(ctx, name)
+			} else {
+				err = c.MakeBucket(ctx, name)
+			}
 			if client.IsCode(err, "BucketAlreadyOwnedByYou") {
 				err = nil
 			}
 			return "", err
 		}})
 	}
-	// Versioning (the trash needs it).
+	// Object Lock default retention.
+	if b.Lock != "" {
+		want, _ := client.ParseLockSpec(b.Lock)
+		var cur client.LockConfig
+		if exists {
+			var err error
+			if cur, err = c.GetLockConfig(ctx, name); err != nil {
+				return nil, err
+			}
+		}
+		if cur != want {
+			acts = append(acts, &Action{Kind: "update", Type: "lock", Target: name, Detail: lockText(cur) + " -> " + lockText(want),
+				run: func(ctx context.Context) (string, error) { return "", c.PutLockConfig(ctx, name, want) }})
+		}
+	}
+	// Versioning (the trash and Object Lock need it).
 	want := map[string]string{"enabled": "Enabled", "suspended": "Suspended"}[strings.ToLower(b.Versioning)]
-	if b.Trash != "" && want == "" {
+	if (b.Trash != "" || b.Lock != "") && want == "" {
 		want = "Enabled"
 	}
 	if want != "" {
@@ -669,4 +701,16 @@ func normalizeNotification(raw []byte) []byte {
 	}
 	b, _ := xml.Marshal(out)
 	return b
+}
+
+func lockText(lc client.LockConfig) string {
+	switch {
+	case !lc.Enabled:
+		return "none"
+	case lc.Mode == "":
+		return "enabled"
+	case lc.Years > 0:
+		return fmt.Sprintf("%s:%dy", strings.ToLower(lc.Mode), lc.Years)
+	}
+	return fmt.Sprintf("%s:%dd", strings.ToLower(lc.Mode), lc.Days)
 }

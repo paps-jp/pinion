@@ -54,7 +54,7 @@ var commands []command
 func init() {
 	commands = []command{
 		{"server", "server [flags] [DIR]", "Start the S3 server (default data dir ~/.pinion/data)", runServer},
-		{"mb", "mb [--ignore-existing] [--trash 7d] ALIAS/BUCKET...", "Make buckets (optionally with the trash enabled)", runMB},
+		{"mb", "mb [--ignore-existing] [--trash 7d] [--lock governance:30d] ALIAS/BUCKET...", "Make buckets (optionally with the trash or Object Lock enabled)", runMB},
 		{"rb", "rb [--force] [--dry-run] ALIAS/BUCKET...", "Remove buckets", runRB},
 		{"ls", "ls [--recursive] [--versions] ALIAS[/BUCKET[/PREFIX]]", "List buckets, objects or object versions", runLS},
 		{"cp", "cp [--recursive] SOURCE... TARGET", "Copy files and objects (local <-> remote, remote -> remote)", runCP},
@@ -65,6 +65,9 @@ func init() {
 		{"admin", adminUsage, "Manage users, groups, policies, service accounts and configuration backups", runAdmin},
 		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync)", runMigrate},
 		{"trash", "trash enable|disable|info ALIAS/BUCKET [--days 7d]", "Keep deleted and overwritten data recoverable for N days", runTrash},
+		{"lock", lockUsage, "Object Lock default retention of a bucket (WORM, ransomware protection)", runLock},
+		{"retention", retentionUsage, "Object Lock retention of an object version", runRetention},
+		{"legalhold", legalHoldUsage, "Legal hold of an object version", runLegalHold},
 		{"restore", "restore ALIAS/BUCKET[/PREFIX] --at TIME | --ago 1h [--dry-run]", "Rewind objects to their state at a point in time", runRestore},
 		{"lifecycle", "lifecycle get|set|rm ALIAS/BUCKET [FILE] | lifecycle run ALIAS [--at TIME]", "Manage lifecycle rules (expiration)", runLifecycle},
 		{"status", "status ALIAS", "Show the protection level and the next steps to improve it", runStatus},
