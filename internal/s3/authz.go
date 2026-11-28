@@ -10,8 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/storage"
 )
 
 // op is a resolved S3 operation: the IAM action and resource to authorize,
@@ -199,6 +201,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketGetActions[sub], b, q.getBucketLifecycle}, nil
 		case sub == "cors":
 			return op{bucketGetActions[sub], b, q.getBucketCORS}, nil
+		case sub == "notification":
+			return op{bucketGetActions[sub], b, q.getBucketNotification}, nil
 		case sub != "":
 			action := bucketGetActions[sub]
 			if action == "" {
@@ -223,6 +227,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketPutActions[sub], b, q.putBucketLifecycle}, nil
 		case "cors":
 			return op{bucketPutActions[sub], b, q.putBucketCORS}, nil
+		case "notification":
+			return op{bucketPutActions[sub], b, q.putBucketNotification}, nil
 		}
 		return op{}, s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
 	case http.MethodDelete:
@@ -340,3 +346,35 @@ func (q *request) getUnconfigured(sub string) error {
 
 // isAdminPath reports whether the request targets the admin API.
 func isAdminPath(p string) bool { return strings.HasPrefix(p, "/pinion/admin/") }
+
+// runHooks asks the write hooks whether the write may proceed.
+func (q *request) runHooks(operation, key string, size int64, opts storage.PutOptions) error {
+	if len(q.s.Hooks) == 0 {
+		return nil
+	}
+	ip, _, _ := net.SplitHostPort(q.r.RemoteAddr)
+	req := ext.WriteRequest{Operation: operation, Bucket: q.bucket, Key: key, Size: size, ContentType: opts.ContentType,
+		Metadata: opts.UserMeta, Tags: opts.Tags, Principal: q.ident.Username, SourceIP: ip}
+	for _, h := range q.s.Hooks {
+		if !h.Applies(q.bucket, key) {
+			continue
+		}
+		d, err := h.BeforeWrite(q.ctx(), req)
+		if err != nil {
+			q.s.Log.Warn("write hook failed", "hook", h.Name(), "bucket", q.bucket, "key", key, "err", err)
+			if h.FailOpen() {
+				continue
+			}
+			return s3err.AccessDenied.WithMessage("The write was rejected because the policy hook %s is unavailable.", h.Name()).
+				WithHint("The hook is configured fail-closed; check its endpoint or set PINION_HOOK_FAIL=open.")
+		}
+		if !d.Allow {
+			reason := d.Reason
+			if reason == "" {
+				reason = "no reason given"
+			}
+			return s3err.AccessDenied.WithMessage("The write was rejected by the policy hook %s: %s", h.Name(), reason).WithHint(reason)
+		}
+	}
+	return nil
+}

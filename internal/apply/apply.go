@@ -23,6 +23,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/lifecycle"
+	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/yamlite"
 )
 
@@ -46,6 +47,17 @@ type Bucket struct {
 	Policy json.RawMessage `json:"policy,omitempty"`
 	// PublicRead lists prefixes that anyone may read (adds to Policy presets).
 	PublicRead []string `json:"publicRead,omitempty"`
+	// Notifications route bucket events to server-side targets.
+	Notifications *[]Notification `json:"notifications,omitempty"`
+}
+
+// Notification sends matching events to a target (ID or ARN).
+type Notification struct {
+	ID     string   `json:"id"`
+	Target string   `json:"target"`
+	Events []string `json:"events"` // put, delete, tag, lifecycle or full s3: names
+	Prefix string   `json:"prefix,omitempty"`
+	Suffix string   `json:"suffix,omitempty"`
 }
 
 // LifecycleRule is a simplified lifecycle rule.
@@ -392,6 +404,29 @@ func planBucket(ctx context.Context, c *client.Client, b Bucket, exists bool) ([
 			}
 		}
 	}
+	// Notifications.
+	if b.Notifications != nil {
+		desired := notificationXML(*b.Notifications)
+		var current []byte
+		if exists {
+			body, found, err := c.BucketSubresource(ctx, name, "notification")
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				current = normalizeNotification(body)
+			}
+		}
+		if !bytes.Equal(current, desired) {
+			raw := desired
+			if raw == nil {
+				raw = []byte("<NotificationConfiguration></NotificationConfiguration>")
+			}
+			acts = append(acts, &Action{Kind: "update", Type: "notifications", Target: name,
+				Detail: fmt.Sprintf("set %d notification rules", len(*b.Notifications)),
+				run:    func(ctx context.Context) (string, error) { return "", c.PutNotification(ctx, name, raw) }})
+		}
+	}
 	// Bucket policy.
 	if len(b.Policy) > 0 || len(b.PublicRead) > 0 {
 		desired, err := bucketPolicy(name, b.Policy, b.PublicRead)
@@ -582,4 +617,56 @@ func orNone(s string) string {
 		return "unversioned"
 	}
 	return s
+}
+
+var shortcutEvents = map[string]string{
+	"put": "s3:ObjectCreated:*", "delete": "s3:ObjectRemoved:*", "tag": "s3:ObjectTagging:*", "lifecycle": "s3:LifecycleExpiration:*",
+}
+
+func notificationXML(ns []Notification) []byte {
+	if len(ns) == 0 {
+		return nil
+	}
+	c := notify.Configuration{XMLName: xml.Name{Local: "NotificationConfiguration"}}
+	for _, n := range ns {
+		arn := n.Target
+		if !strings.HasPrefix(arn, "arn:") {
+			arn = notify.TargetARN(arn)
+		}
+		var evs []string
+		for _, e := range n.Events {
+			if full, ok := shortcutEvents[strings.ToLower(e)]; ok {
+				e = full
+			}
+			evs = append(evs, e)
+		}
+		r := notify.TargetRule{ID: n.ID, Queue: arn, Events: evs}
+		if n.Prefix != "" || n.Suffix != "" {
+			r.Filter = &struct {
+				Rules []notify.FilterRule `xml:"S3Key>FilterRule"`
+			}{}
+			if n.Prefix != "" {
+				r.Filter.Rules = append(r.Filter.Rules, notify.FilterRule{Name: "prefix", Value: n.Prefix})
+			}
+			if n.Suffix != "" {
+				r.Filter.Rules = append(r.Filter.Rules, notify.FilterRule{Name: "suffix", Value: n.Suffix})
+			}
+		}
+		c.Queues = append(c.Queues, r)
+	}
+	b, _ := xml.Marshal(c)
+	return b
+}
+
+func normalizeNotification(raw []byte) []byte {
+	var c notify.Configuration
+	if xml.Unmarshal(raw, &c) != nil || len(c.Rules()) == 0 {
+		return nil
+	}
+	out := notify.Configuration{XMLName: xml.Name{Local: "NotificationConfiguration"}}
+	for _, r := range c.Rules() {
+		out.Queues = append(out.Queues, notify.TargetRule{ID: r.ID, Queue: r.ARN(), Events: r.Events, Filter: r.Filter})
+	}
+	b, _ := xml.Marshal(out)
+	return b
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -437,5 +438,72 @@ buckets:
 	}
 	if code, _, errs := run(t, env, "--insecure", "apply", "-f", cfg+".missing", "t"); code == 0 {
 		t.Fatalf("missing file accepted: %s", errs)
+	}
+}
+
+func TestCLIEventsAndPlugins(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir(),
+		"PINION_NOTIFY_WEBHOOK_ENABLE_CI": "on", "PINION_NOTIFY_WEBHOOK_ENDPOINT_CI": "http://127.0.0.1:1/never"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pr, pw := io.Pipe()
+	go Main([]string{"server", "--dev", "--address", "127.0.0.1:0", "--output", "json", "--no-alias", "--buckets", "media"},
+		Env{Stdout: pw, Stderr: io.Discard, Getenv: env.getenv, Ctx: ctx, Environ: func() []string {
+			var out []string
+			for k, v := range env.vars {
+				out = append(out, k+"="+v)
+			}
+			return out
+		}})
+	line, _ := bufio.NewReader(pr).ReadString('\n')
+	go io.Copy(io.Discard, pr)
+	var banner struct{ Endpoint string }
+	json.Unmarshal([]byte(line), &banner)
+	env.vars["MC_HOST_t"] = strings.Replace(banner.Endpoint, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+
+	if code, _, errs := run(t, env, "events", "add", "t/media", "ci", "--event", "put", "--suffix", ".jpg", "--id", "jpgs"); code != 0 {
+		t.Fatalf("events add: %s", errs)
+	}
+	if code, _, errs := run(t, env, "events", "add", "t/media", "nope"); code != 1 || !strings.Contains(errs, "does not exist") {
+		t.Fatalf("unknown target: %d %s", code, errs)
+	}
+	code, out, _ := run(t, env, "events", "ls", "t/media", "-o", "json")
+	if code != 0 || len(jsonLines(t, out)) != 1 || !strings.Contains(out, "arn:pinion:sqs::ci:webhook") {
+		t.Fatalf("events ls: %s", out)
+	}
+	if code, out, _ := run(t, env, "events", "targets", "t", "-o", "json"); code != 0 || !strings.Contains(out, `"id":"ci"`) {
+		t.Fatalf("events targets: %s", out)
+	}
+	if code, _, errs := run(t, env, "events", "rm", "t/media", "--id", "jpgs"); code != 0 {
+		t.Fatalf("events rm: %s", errs)
+	}
+
+	// Plugin manifests.
+	dir := t.TempDir()
+	good := filepath.Join(dir, "pinion-plugin.yaml")
+	os.WriteFile(good, []byte("name: thumbnail\nversion: 1.0.0\napi: transform/v1\nruntime: webhook\nentry: https://hooks.example.test/thumb\npermissions:\n  buckets: [\"images/*\"]\nlimits: {memory: 64MiB, timeout: 2s}\non_error: fail-open\n"), 0o644)
+	if code, out, errs := run(t, env, "plugin", "validate", good); code != 0 || !strings.Contains(out, "is valid") {
+		t.Fatalf("validate good: %s %s", out, errs)
+	}
+	bad := filepath.Join(dir, "bad.yaml")
+	os.WriteFile(bad, []byte("name: X\nversion: one\napi: nope/v9\nruntime: wasm\nentry: plugin.wasm\nlimits: {timeout: soon}\n"), 0o644)
+	code, out, _ = run(t, env, "plugin", "validate", bad, "-o", "json")
+	if code != 1 || strings.Count(out, `"severity":"error"`) < 4 || !strings.Contains(out, "planned for P2") {
+		t.Fatalf("validate bad: %d %s", code, out)
+	}
+
+	// CLI plugins: pinion-<name> on PATH.
+	script, content := filepath.Join(dir, "pinion-hello"), "#!/bin/sh\necho \"hello from plugin $1 ($PINION_PLUGIN_API)\"\n"
+	if runtime.GOOS == "windows" {
+		script, content = filepath.Join(dir, "pinion-hello.cmd"), "@echo hello from plugin %1 (%PINION_PLUGIN_API%)\r\n"
+	}
+	os.WriteFile(script, []byte(content), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env.vars["PATH"] = os.Getenv("PATH")
+	if code, out, errs := run(t, env, "hello", "world"); code != 0 || !strings.Contains(out, "hello from plugin world (cli/v1)") {
+		t.Fatalf("external plugin: %d %q %s", code, out, errs)
+	}
+	if code, out, _ := run(t, env, "plugin", "list"); code != 0 || !strings.Contains(out, "pinion hello") {
+		t.Fatalf("plugin list: %s", out)
 	}
 }

@@ -78,6 +78,8 @@ type Event struct {
 	Time      time.Time
 	RequestID string
 	AccessKey string
+	VersionID string
+	SourceIP  string
 }
 
 // EventSink receives bucket events. Implementations must not block the
@@ -99,4 +101,48 @@ type LogSink struct{ Logger *slog.Logger }
 func (s LogSink) Emit(_ context.Context, e Event) {
 	s.Logger.Info("event", "event", e.Name, "bucket", e.Bucket, "key", e.Key,
 		"size", e.Size, "etag", e.ETag, "requestId", e.RequestID)
+}
+
+// ---------------------------------------------------------------- write hooks
+
+// WriteRequest describes a write that a hook may allow or reject.
+type WriteRequest struct {
+	Version     int               `json:"version"`
+	Operation   string            `json:"operation"` // PutObject, CopyObject, CreateMultipartUpload
+	Bucket      string            `json:"bucket"`
+	Key         string            `json:"key"`
+	Size        int64             `json:"size"` // -1 when unknown (multipart)
+	ContentType string            `json:"contentType,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+	Tags        map[string]string `json:"tags,omitempty"`
+	Principal   string            `json:"principal"`
+	SourceIP    string            `json:"sourceIp,omitempty"`
+}
+
+// WriteDecision is a hook's answer.
+type WriteDecision struct {
+	Allow  bool   `json:"allow"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// WriteHook runs before an object is written (extension point "hook/v1").
+type WriteHook interface {
+	Name() string
+	// Applies reports whether the hook is interested in bucket/key.
+	Applies(bucket, key string) bool
+	BeforeWrite(ctx context.Context, r WriteRequest) (WriteDecision, error)
+	// FailOpen reports whether a failing hook lets the write through.
+	FailOpen() bool
+}
+
+// MultiSink fans an event out to several sinks.
+type MultiSink []EventSink
+
+// Emit implements EventSink.
+func (m MultiSink) Emit(ctx context.Context, e Event) {
+	for _, s := range m {
+		if s != nil {
+			s.Emit(ctx, e)
+		}
+	}
 }

@@ -164,6 +164,7 @@ func (q *request) putObjectTagging() error {
 		return err
 	}
 	q.w.WriteHeader(http.StatusOK)
+	q.emit("s3:ObjectTagging:Put", storage.ObjectInfo{Key: q.key, VersionID: q.versionID()})
 	return nil
 }
 
@@ -172,6 +173,7 @@ func (q *request) deleteObjectTagging() error {
 		return err
 	}
 	q.w.WriteHeader(http.StatusNoContent)
+	q.emit("s3:ObjectTagging:Delete", storage.ObjectInfo{Key: q.key, VersionID: q.versionID()})
 	return nil
 }
 
@@ -218,6 +220,9 @@ func (q *request) putObject() error {
 	opts.IfMatch = q.r.Header.Get("If-Match")
 	opts.IfNoneMatch = q.r.Header.Get("If-None-Match")
 	opts.Checksums = q.auth.Body.Checksums
+	if err := q.runHooks("PutObject", q.key, n, opts); err != nil {
+		return err
+	}
 	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, q.auth.Body, opts)
 	if err != nil {
 		return err
@@ -580,6 +585,9 @@ func (q *request) copyObject() error {
 	defer rd.Close()
 	hr := newHashingReader(rd, algo)
 	opts.Checksums = hr.Checksums
+	if err := q.runHooks("CopyObject", q.key, info.Size, opts); err != nil {
+		return err
+	}
 	opts.IfMatch = q.r.Header.Get("If-Match")
 	opts.IfNoneMatch = q.r.Header.Get("If-None-Match")
 	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, hr, opts)

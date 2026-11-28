@@ -845,3 +845,8 @@ func (c *Client) PutCORS(ctx context.Context, bucket string, xmlDoc []byte) erro
 func (c *Client) DeleteCORS(ctx context.Context, bucket string) error {
 	return c.doXML(ctx, http.MethodDelete, bucket, "", url.Values{"cors": {""}}, nil, nil, nil)
 }
+
+// PutNotification stores a bucket notification configuration (XML).
+func (c *Client) PutNotification(ctx context.Context, bucket string, xmlDoc []byte) error {
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"notification": {""}}, http.Header{"Content-Type": {"application/xml"}}, xmlDoc, nil)
+}

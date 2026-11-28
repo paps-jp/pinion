@@ -17,11 +17,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/hooks"
+	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/server"
 	"github.com/paps-jp/pinion/internal/topology"
 	"github.com/paps-jp/pinion/internal/version"
@@ -232,6 +236,10 @@ func runServer(a *App, args []string) error {
 			return usagef("PINION_SCANNER_INTERVAL: %v", err)
 		}
 	}
+	hooks, err := a.writeHooks()
+	if err != nil {
+		return usagef("%v", err)
+	}
 	ctx, stop := signal.NotifyContext(a.Ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	inst, err := server.New(ctx, server.Config{
@@ -239,8 +247,9 @@ func runServer(a *App, args []string) error {
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
-		MetricsAuth:  metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
-		MetricsToken: a.env("PINION_PROMETHEUS_TOKEN"),
+		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
+		MetricsToken:  a.env("PINION_PROMETHEUS_TOKEN"),
+		NotifyTargets: a.notifyTargets(), Hooks: hooks,
 	})
 	if err != nil {
 		return err
@@ -265,7 +274,7 @@ func runServer(a *App, args []string) error {
 	}
 	a.printBanner(inst, url, user, pass, credSource, *dev, aliasSet, tlsInfo)
 
-	go inst.Scanner.Run(ctx)
+	inst.Start(ctx)
 	hs := &http.Server{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	errc := make(chan error, 1)
 	go func() {
@@ -411,4 +420,72 @@ func metricsAuth(typ, token string) string {
 		return "bearer"
 	}
 	return ""
+}
+
+// notifyTargets reads webhook targets from PINION_NOTIFY_WEBHOOK_* (and the
+// MinIO names MINIO_NOTIFY_WEBHOOK_*): ENABLE[_ID]=on, ENDPOINT[_ID],
+// AUTH_TOKEN[_ID]. Without an ID suffix the target ID is "_".
+func (a *App) notifyTargets() []notify.Target {
+	type acc struct{ enabled, endpoint, token string }
+	found := map[string]*acc{}
+	for _, kv := range a.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		for _, prefix := range []string{"PINION_NOTIFY_WEBHOOK_", "MINIO_NOTIFY_WEBHOOK_"} {
+			if !strings.HasPrefix(k, prefix) {
+				continue
+			}
+			rest := strings.TrimPrefix(k, prefix)
+			for _, field := range []string{"ENABLE", "ENDPOINT", "AUTH_TOKEN"} {
+				if rest != field && !strings.HasPrefix(rest, field+"_") {
+					continue
+				}
+				id := strings.TrimPrefix(strings.TrimPrefix(rest, field), "_")
+				if id == "" {
+					id = "_"
+				}
+				id = strings.ToLower(id)
+				if found[id] == nil {
+					found[id] = &acc{}
+				}
+				switch field {
+				case "ENABLE":
+					found[id].enabled = v
+				case "ENDPOINT":
+					found[id].endpoint = v
+				case "AUTH_TOKEN":
+					found[id].token = v
+				}
+			}
+		}
+	}
+	var out []notify.Target
+	for id, t := range found {
+		if (t.enabled == "on" || t.enabled == "true" || t.enabled == "1") && t.endpoint != "" {
+			out = append(out, notify.Target{ID: id, Endpoint: t.endpoint, AuthToken: t.token})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// writeHooks reads the PUT webhook hook from PINION_HOOK_PUT_*.
+func (a *App) writeHooks() ([]ext.WriteHook, error) {
+	ep := a.env("PINION_HOOK_PUT_ENDPOINT")
+	if ep == "" {
+		return nil, nil
+	}
+	to := 2 * time.Second
+	if v := a.env("PINION_HOOK_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("PINION_HOOK_TIMEOUT: %v", err)
+		}
+		to = d
+	}
+	mode := a.env("PINION_HOOK_FAIL")
+	if mode != "" && mode != "open" && mode != "closed" {
+		return nil, fmt.Errorf("PINION_HOOK_FAIL must be open or closed")
+	}
+	return []ext.WriteHook{&hooks.Webhook{ID: "put", Endpoint: ep, AuthToken: a.env("PINION_HOOK_PUT_AUTH_TOKEN"),
+		Buckets: splitList(a.env("PINION_HOOK_PUT_BUCKETS")), Prefix: a.env("PINION_HOOK_PUT_PREFIX"), Timeout: to, Open: mode == "open"}}, nil
 }

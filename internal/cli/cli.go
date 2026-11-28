@@ -31,7 +31,9 @@ type Env struct {
 	Stdout, Stderr io.Writer
 	Stdin          io.Reader
 	Getenv         func(string) string
-	Ctx            context.Context
+	// Environ lists the environment (for prefixed settings); defaults to os.Environ.
+	Environ func() []string
+	Ctx     context.Context
 }
 
 // App is one CLI invocation.
@@ -69,6 +71,8 @@ func init() {
 		{"apply", "apply -f pinion.yaml ALIAS [--plan]", "Apply a declarative configuration (buckets, policies, users, groups)", runApply},
 		{"diff", "diff -f pinion.yaml ALIAS", "Show what `pinion apply` would change", runDiff},
 		{"doctor", "doctor [ALIAS] [--data-dir DIR] [--port 9000]", "Diagnose connectivity, clocks, TLS, protection and local disks", runDoctor},
+		{"events", "events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS", "Bucket event notifications (webhooks), replay and dead-letter retry", runEvents},
+		{"plugin", "plugin list | plugin validate FILE | plugin apis", "CLI plugins (pinion-<name> on PATH) and plugin manifests", runPlugin},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
 		{"version", "version | version enable|suspend|info ALIAS/BUCKET", "Print version information, or manage bucket versioning", runVersion},
 	}
@@ -88,6 +92,9 @@ func Main(args []string, env Env) int {
 	}
 	if env.Getenv == nil {
 		env.Getenv = os.Getenv
+	}
+	if env.Environ == nil {
+		env.Environ = os.Environ
 	}
 	a := &App{Env: env}
 	// Global flags may appear anywhere.
@@ -121,6 +128,9 @@ func Main(args []string, env Env) int {
 			err := c.run(a, rest[1:])
 			return a.finish(c, err)
 		}
+	}
+	if code, ok := a.runExternal(rest[0], rest[1:]); ok {
+		return code
 	}
 	a.reportError(usagef("unknown command %q", rest[0]))
 	a.printUsage(a.Stderr)

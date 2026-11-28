@@ -4,6 +4,7 @@ package s3
 
 import (
 	"encoding/xml"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
+	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -333,4 +335,50 @@ func (s *Server) corsHeaders(q *request) {
 		h.Set("Access-Control-Allow-Credentials", "true")
 	}
 	h.Add("Vary", "Origin")
+}
+
+// ---------------------------------------------------------------- notifications
+
+func (q *request) getBucketNotification() error {
+	cfg, err := q.s.Layer.GetBucketConfig(q.ctx(), q.bucket)
+	if err != nil {
+		return err
+	}
+	if len(cfg.Notification) == 0 {
+		return q.writeRaw(http.StatusOK, `<NotificationConfiguration xmlns="`+xmlns+`"></NotificationConfiguration>`)
+	}
+	return q.writeRaw(http.StatusOK, string(cfg.Notification))
+}
+
+func (q *request) putBucketNotification() error {
+	raw, err := readLimited(q, 256<<10)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	if q.s.NotifyTargets != nil {
+		known = q.s.NotifyTargets()
+	}
+	c, err := notify.Parse(raw, known)
+	if err != nil {
+		var ae *notify.ARNError
+		if errors.As(err, &ae) {
+			return s3err.InvalidArgument.WithMessage("A specified destination ARN does not exist or is not well-formed: %s", ae.ARN).
+				WithHint("Configure the target on the server (PINION_NOTIFY_WEBHOOK_ENABLE_<ID>=on, ..._ENDPOINT_<ID>) and use arn:pinion:sqs::<ID>:webhook.")
+		}
+		return s3err.MalformedXML.WithMessage("%v", err)
+	}
+	var canon []byte
+	if len(c.Rules()) > 0 {
+		c.Xmlns = xmlns
+		canon, _ = xml.Marshal(c)
+	}
+	if err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(bc *storage.BucketConfig) error {
+		bc.Notification = canon
+		return nil
+	}); err != nil {
+		return err
+	}
+	q.w.WriteHeader(http.StatusOK)
+	return nil
 }

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/paps-jp/pinion/docs/schema/pinion-plugin.schema.json",
+  "title": "pinion-plugin.yaml",
+  "description": "Plugin manifest (docs/design-study.md §10.5). Validate with `pinion plugin validate`.",
+  "type": "object",
+  "required": ["name", "version", "api", "runtime", "entry"],
+  "additionalProperties": false,
+  "properties": {
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
+    "version": {"type": "string", "description": "Semantic version"},
+    "api": {"enum": ["hook/v1", "transform/v1", "event-target/v1", "metadata/v1", "auth/v1", "kms/v1", "backend/v1", "cli/v1", "mcp-tool/v1", "console/v1", "job/v1"]},
+    "runtime": {"enum": ["wasm", "grpc", "webhook", "exec", "go"], "description": "wasm and grpc are planned for P2"},
+    "entry": {"type": "string", "description": "Module file, URL (webhook) or executable"},
+    "description": {"type": "string"},
+    "permissions": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "buckets": {"type": "array", "items": {"type": "string"}, "description": "BUCKET or BUCKET/PREFIX* patterns the plugin may access"},
+        "network": {"type": "array", "items": {"type": "string"}, "description": "Allowed outbound hosts (none by default)"},
+        "secrets": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "limits": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "memory": {"type": "string", "pattern": "^[0-9]+(KiB|MiB|GiB)$"},
+        "timeout": {"type": "string", "description": "Go duration, e.g. 2s"}
+      }
+    },
+    "on_error": {"enum": ["fail-open", "fail-closed"], "default": "fail-closed"}
+  }
+}

@@ -81,6 +81,22 @@ pinion apply -f pinion.yaml local                   # 差分を適用（何度�
 - `pinion.yaml` の形式は [docs/schema/pinion.schema.json](docs/schema/pinion.schema.json)（JSON Schema）にあります。管理するのは書いてあるものだけで、書いていないものは削除しません。
 - CLI は自己署名の証明書向けに `--insecure` と、alias ごとの `caFile` に対応しています。
 
+## イベント通知・フック・プラグイン
+
+```sh
+# 通知先はサーバー側で設定します（MinIO と同じ MINIO_NOTIFY_WEBHOOK_* も使えます）
+PINION_NOTIFY_WEBHOOK_ENABLE_CI=on PINION_NOTIFY_WEBHOOK_ENDPOINT_CI=https://ci.example.com/hook pinion server /data
+pinion events add local/media ci --event put --suffix .jpg    # arn:pinion:sqs::ci:webhook に送る
+pinion events targets local                                   # キュー・DLQ・配送数を確認
+pinion events replay local --since 1h                         # 失敗した下流処理をやり直す
+pinion events retry local                                     # DLQ に入ったイベントを送り直す
+```
+
+- イベントは S3 と同じ `Records[]` の形で送ります（MinIO と同じく、先頭に `EventName` と `Key` も付けます）。ディスク上のキューに積み、再送（間隔を倍々に延ばす）、DLQ、送り直しのための 24 時間分のログを持っています。対応する種類は ObjectCreated、ObjectRemoved、ObjectTagging、LifecycleExpiration です。
+- 書き込み前のフック：`PINION_HOOK_PUT_ENDPOINT` を設定すると、PUT・コピー・マルチパートの開始の前に JSON で問い合わせ、`{"allow": false, "reason": "..."}` なら拒否します。`PINION_HOOK_PUT_BUCKETS`、`PINION_HOOK_PUT_PREFIX`、`PINION_HOOK_TIMEOUT`、`PINION_HOOK_FAIL=open|closed`（既定は closed）で動きを調整できます。
+- CLI プラグイン：`pinion foo` と打つと、PATH にある `pinion-foo` を実行します（git や kubectl と同じ方式）。
+- プラグインのマニフェスト（`pinion-plugin.yaml`）は `pinion plugin validate` で検査できます。形式は [docs/schema/pinion-plugin.schema.json](docs/schema/pinion-plugin.schema.json) です。WASM と gRPC での実行は P2 で対応します。
+
 ## データ保護（ゴミ箱・時刻を指定した復元・保護レベル）
 
 ```sh
@@ -121,6 +137,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
 - **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
 - **ライフサイクル・CORS**：Get・Put・DeleteBucketLifecycleConfiguration、Get・Put・DeleteBucketCors、ルールに沿った事前確認（preflight）と応答ヘッダー
+- **通知**：Get・PutBucketNotificationConfiguration（Queue・Topic・CloudFunction の各形式、prefix・suffix の絞り込み）
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 

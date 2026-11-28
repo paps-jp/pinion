@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
@@ -18,6 +19,8 @@ type Scanner struct {
 	Interval time.Duration
 	// Now overrides the clock (tests and `pinion admin lifecycle run --at`).
 	Now func() time.Time
+	// Events receives s3:LifecycleExpiration:* events (optional).
+	Events ext.EventSink
 
 	mu sync.Mutex // one scan at a time
 
@@ -227,6 +230,7 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 					}
 					if del(vid) {
 						st.ExpiredObjects++
+						s.emit(ctx, bucket, key, vid == "")
 						if versioning == "" {
 							vs = nil
 						}
@@ -238,4 +242,15 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 			return
 		}
 	}
+}
+
+func (s *Scanner) emit(ctx context.Context, bucket, key string, marker bool) {
+	if s.Events == nil {
+		return
+	}
+	name := "s3:LifecycleExpiration:Delete"
+	if marker {
+		name = "s3:LifecycleExpiration:DeleteMarkerCreated"
+	}
+	s.Events.Emit(ctx, ext.Event{Name: name, Bucket: bucket, Key: key, Time: time.Now().UTC(), AccessKey: "pinion-lifecycle"})
 }

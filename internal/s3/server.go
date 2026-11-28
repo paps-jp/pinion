@@ -56,6 +56,10 @@ type Server struct {
 	MetricsToken string
 	// ExtraMetrics adds server-level gauges (usage, drives, ...).
 	ExtraMetrics func(ctx context.Context, w *metrics.Writer)
+	// NotifyTargets returns the configured notification target IDs.
+	NotifyTargets func() map[string]bool
+	// Hooks run before writes (webhook hooks, plugins).
+	Hooks []ext.WriteHook
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -353,9 +357,11 @@ func (q *request) emit(name string, oi storage.ObjectInfo) {
 	if q.s.Events == nil {
 		return
 	}
+	ip, _, _ := net.SplitHostPort(q.r.RemoteAddr)
 	q.s.Events.Emit(q.ctx(), ext.Event{
 		Name: name, Bucket: q.bucket, Key: oi.Key, Size: oi.Size, ETag: oi.ETag,
 		Time: time.Now().UTC(), RequestID: q.id, AccessKey: q.auth.AccessKey,
+		VersionID: oi.VersionID, SourceIP: ip,
 	})
 }
 

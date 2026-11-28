@@ -24,6 +24,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
+	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
@@ -43,6 +44,12 @@ type Handler struct {
 	Log   *slog.Logger
 	// Info returns server information for GET /info.
 	Info func(ctx context.Context) map[string]any
+	// Notify manages notification delivery (optional).
+	Notify interface {
+		Status() []notify.TargetStatus
+		Replay(target string, since time.Time) (int, error)
+		RetryDLQ(target string) (int, error)
+	}
 	// Lifecycle runs a lifecycle scan on demand (POST /lifecycle/run).
 	Lifecycle interface {
 		ScanOnce(ctx context.Context, at time.Time) lifecycle.Stats
@@ -157,6 +164,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.policies(w, r, id, name, body)
 	case res == "service-accounts":
 		return h.serviceAccounts(w, r, id, name, body)
+	case res == "notify":
+		return h.notify(w, r, id, name)
 	case res == "lifecycle" && name == "run" && m == http.MethodPost:
 		if err := h.allow(id, "admin:Lifecycle"); err != nil {
 			return err
@@ -588,5 +597,38 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request, id iam.Identit
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "restored", "buckets": len(b.Buckets), "bucketsCreated": created,
 		"users": len(h.IAM.ListUsers()), "backupCreated": b.Created})
+	return nil
+}
+
+func (h *Handler) notify(w http.ResponseWriter, r *http.Request, id iam.Identity, name string) error {
+	if err := h.allow(id, "admin:Notify"); err != nil {
+		return err
+	}
+	if h.Notify == nil {
+		return errf(http.StatusNotFound, "NotFound", "Configure PINION_NOTIFY_WEBHOOK_ENABLE_<ID>=on and ..._ENDPOINT_<ID>.", "no notification targets are configured")
+	}
+	target := r.URL.Query().Get("target")
+	switch {
+	case name == "targets" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"targets": h.Notify.Status()})
+	case name == "replay" && r.Method == http.MethodPost:
+		since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
+		if err != nil {
+			return errf(http.StatusBadRequest, "InvalidRequest", "Use since=RFC3339 time.", "invalid since: %v", err)
+		}
+		n, err := h.Notify.Replay(target, since)
+		if err != nil {
+			return errf(http.StatusBadRequest, "InvalidRequest", "", "%v", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"requeued": n})
+	case name == "retry" && r.Method == http.MethodPost:
+		n, err := h.Notify.RetryDLQ(target)
+		if err != nil {
+			return errf(http.StatusBadRequest, "InvalidRequest", "", "%v", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"requeued": n})
+	default:
+		return errf(http.StatusNotFound, "NotFound", "", "no such notify endpoint")
+	}
 	return nil
 }

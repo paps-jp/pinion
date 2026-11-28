@@ -21,6 +21,7 @@ import (
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/metrics"
+	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
@@ -49,19 +50,28 @@ type Config struct {
 	// "" (signed requests).
 	MetricsAuth  string
 	MetricsToken string
-	Fsync        bool
-	EventLog     bool
-	Log          *slog.Logger
+	// NotifyTargets are webhook destinations for bucket notifications.
+	NotifyTargets []notify.Target
+	// NotifyBackoff is the first retry delay (tests use small values).
+	NotifyBackoff time.Duration
+	// NotifyMaxAttempts before an event goes to the dead-letter queue.
+	NotifyMaxAttempts int
+	// Hooks run before writes.
+	Hooks    []ext.WriteHook
+	Fsync    bool
+	EventLog bool
+	Log      *slog.Logger
 }
 
 // Instance is an assembled server.
 type Instance struct {
-	Layer   *storage.ClusterLayer
-	Handler *s3.Server
-	IAM     *iam.Store
-	Scanner *lifecycle.Scanner
-	Drive   string
-	Started time.Time
+	Layer    *storage.ClusterLayer
+	Handler  *s3.Server
+	IAM      *iam.Store
+	Scanner  *lifecycle.Scanner
+	Notifier *notify.Notifier
+	Drive    string
+	Started  time.Time
 }
 
 // ProtectionLevel describes how well the deployment protects data
@@ -152,9 +162,25 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
 	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Started: time.Now()}
 	h.ExtraMetrics = in.writeMetrics
-	h.Admin = &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {
+	h.Hooks = cfg.Hooks
+	if len(cfg.NotifyTargets) > 0 {
+		n, err := notify.New(notify.Options{Dir: filepath.Join(root, ".pinion.sys", "events"), Targets: cfg.NotifyTargets,
+			Layer: layer, Region: cfg.Region, Log: cfg.Log, BackoffBase: cfg.NotifyBackoff, MaxAttempts: cfg.NotifyMaxAttempts})
+		if err != nil {
+			return nil, err
+		}
+		in.Notifier = n
+		h.Events = ext.MultiSink{h.Events, n}
+		h.NotifyTargets = n.Known
+	}
+	scanner.Events = h.Events
+	adm := &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {
 		return in.Info(ctx, cfg.Region)
 	}}
+	if in.Notifier != nil {
+		adm.Notify = in.Notifier
+	}
+	h.Admin = adm
 	for _, b := range cfg.Buckets {
 		if err := in.ensureBucket(ctx, b); err != nil {
 			return nil, err
@@ -263,4 +289,13 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 	w.Counter("pinion_lifecycle_delete_markers_removed_total", "Expired delete markers removed.", float64(t.RemovedDeleteMarkers))
 	w.Counter("pinion_lifecycle_aborted_uploads_total", "Incomplete multipart uploads aborted.", float64(t.AbortedUploads))
 	w.Counter("pinion_lifecycle_errors_total", "Lifecycle scan errors.", float64(t.Errors))
+}
+
+// Start runs the background workers (lifecycle scanner, notification
+// delivery) until ctx is done.
+func (in *Instance) Start(ctx context.Context) {
+	go in.Scanner.Run(ctx)
+	if in.Notifier != nil {
+		in.Notifier.Start(ctx)
+	}
 }

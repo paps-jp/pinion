@@ -44,6 +44,9 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/apply` | `pinion apply` / `diff` (declarative config) |
 | `internal/yamlite` | YAML subset parser for pinion.yaml (stdlib only) |
 | `internal/metrics` | Prometheus text exposition, disk usage per OS |
+| `internal/notify` | bucket notifications: webhook targets, persistent queue, retries, DLQ, replay |
+| `internal/hooks` | built-in write hooks (webhook) |
+| `internal/plugin` | plugin manifest validation |
 | `internal/ext` | extension points (backend registry, event sinks) — experimental |
 | `internal/s3err` | S3 error codes with machine-readable hints |
 | `internal/client` | minimal S3 client used by the CLI |

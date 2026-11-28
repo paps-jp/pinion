@@ -46,6 +46,9 @@ func (q *request) createMultipartUpload() error {
 		typ = checksum.DefaultType(algo)
 	}
 	opts.ChecksumAlgorithm, opts.ChecksumType = algo, typ
+	if err := q.runHooks("CreateMultipartUpload", q.key, -1, opts); err != nil {
+		return err
+	}
 	u, err := q.s.Layer.NewMultipartUpload(q.ctx(), q.bucket, q.key, opts)
 	if err != nil {
 		return err
