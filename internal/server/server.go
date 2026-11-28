@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/auth"
-	"github.com/paps/pinion/internal/ext"
-	"github.com/paps/pinion/internal/s3"
-	"github.com/paps/pinion/internal/storage"
-	"github.com/paps/pinion/internal/storage/disk" // registers the "disk" backend
-	"github.com/paps/pinion/internal/topology"
+	"github.com/paps-jp/pinion/internal/auth"
+	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/s3"
+	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
+	"github.com/paps-jp/pinion/internal/topology"
 )
 
 // Config is the resolved server configuration.

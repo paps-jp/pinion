@@ -6,7 +6,7 @@ package main
 import (
 	"os"
 
-	"github.com/paps/pinion/internal/cli"
+	"github.com/paps-jp/pinion/internal/cli"
 )
 
 func main() {

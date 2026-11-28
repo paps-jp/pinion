@@ -9,7 +9,7 @@ COPY . .
 ARG VERSION=v0.1.0-dev
 ARG COMMIT=unknown
 RUN CGO_ENABLED=0 go build -trimpath \
-      -ldflags "-s -w -X github.com/paps/pinion/internal/version.Version=${VERSION} -X github.com/paps/pinion/internal/version.Commit=${COMMIT}" \
+      -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version.Version=${VERSION} -X github.com/paps-jp/pinion/internal/version.Commit=${COMMIT}" \
       -o /out/pinion ./cmd/pinion \
  && mkdir -p /out/data /out/config
 

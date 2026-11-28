@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/paps/pinion/internal/topology"
+	"github.com/paps-jp/pinion/internal/topology"
 )
 
 // ClusterLayer is the object layer used by the S3 API. It routes each object

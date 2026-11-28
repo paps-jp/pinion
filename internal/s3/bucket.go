@@ -13,9 +13,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/paps/pinion/internal/auth"
-	"github.com/paps/pinion/internal/s3err"
-	"github.com/paps/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/auth"
+	"github.com/paps-jp/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/storage"
 )
 
 var pinionOwner = owner{ID: "02d6176db174dc93cb1b899f7c6078f08654445fe8cf1b6ce98d8855f66bdbf4", DisplayName: "pinion"}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paps/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/s3err"
 )
 
 // Test vectors from the public Amazon S3 API Reference

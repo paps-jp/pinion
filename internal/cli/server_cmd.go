@@ -20,9 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/paps/pinion/internal/server"
-	"github.com/paps/pinion/internal/topology"
-	"github.com/paps/pinion/internal/version"
+	"github.com/paps-jp/pinion/internal/server"
+	"github.com/paps-jp/pinion/internal/topology"
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 // Dev-mode defaults (documented; never used outside --dev).

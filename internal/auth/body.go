@@ -14,8 +14,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/paps/pinion/internal/checksum"
-	"github.com/paps/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/s3err"
 )
 
 // BodyChecker wraps a request body and verifies, at EOF, the declared

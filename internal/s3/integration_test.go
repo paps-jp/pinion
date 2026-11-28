@@ -27,7 +27,7 @@ import (
 	minio "github.com/minio/minio-go/v7"
 	miniocreds "github.com/minio/minio-go/v7/pkg/credentials"
 
-	"github.com/paps/pinion/internal/server"
+	"github.com/paps-jp/pinion/internal/server"
 )
 
 const (

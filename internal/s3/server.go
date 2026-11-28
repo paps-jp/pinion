@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/auth"
-	"github.com/paps/pinion/internal/ext"
-	"github.com/paps/pinion/internal/s3err"
-	"github.com/paps/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/auth"
+	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/storage"
 )
 
 // Server serves the S3 API.

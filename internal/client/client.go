@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/auth"
-	"github.com/paps/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/auth"
+	"github.com/paps-jp/pinion/internal/checksum"
 )
 
 // Client talks to one S3 endpoint.

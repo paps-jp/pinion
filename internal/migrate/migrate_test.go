@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paps/pinion/internal/client"
-	"github.com/paps/pinion/internal/server"
+	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/server"
 )
 
 func newServer(t *testing.T) *client.Client {

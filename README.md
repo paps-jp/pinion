@@ -38,7 +38,7 @@ pinion wait http://127.0.0.1:9000                                   # 起動完�
 - GitHub Actions では、このリポジトリの `action.yml` を使えます。`AWS_ENDPOINT_URL` などの環境変数も自動で設定されます。
 
 ```yaml
-- uses: paps/pinion@main        # 公開後のリポジトリ名に合わせて変更してください
+- uses: paps-jp/pinion@main
   with:
     buckets: artifacts
 - run: aws s3 cp build.zip s3://artifacts/

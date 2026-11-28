@@ -5,9 +5,9 @@ package disk
 import (
 	"fmt"
 
-	"github.com/paps/pinion/internal/ext"
-	"github.com/paps/pinion/internal/storage"
-	"github.com/paps/pinion/internal/topology"
+	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/topology"
 )
 
 func init() {

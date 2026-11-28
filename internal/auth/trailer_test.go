@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paps/pinion/internal/checksum"
-	"github.com/paps/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/s3err"
 )
 
 func TestSignedTrailer(t *testing.T) {

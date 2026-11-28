@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/client"
-	"github.com/paps/pinion/internal/migrate"
+	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/migrate"
 )
 
 const migrateUsage = `migrate plan SOURCE TARGET [--buckets a,b] [--sample 50]

@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/paps/pinion/internal/checksum"
-	"github.com/paps/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/client"
 )
 
 // Event types reported during a run.

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/s3err"
 )
 
 // Credentials is an access key pair.

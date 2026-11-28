@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/client"
-	"github.com/paps/pinion/internal/version"
+	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 // Exit codes are part of the CLI contract.

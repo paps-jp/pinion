@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/paps/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/client"
 )
 
 // Alias is a named server.

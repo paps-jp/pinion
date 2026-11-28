@@ -33,7 +33,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/minio/minio-go/v7/pkg/lifecycle"
 
-	"github.com/paps/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/client"
 )
 
 // e2eSource resolves the MinIO endpoint from an alias or from variables.

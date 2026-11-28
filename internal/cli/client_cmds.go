@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paps/pinion/internal/client"
-	"github.com/paps/pinion/internal/topology"
-	"github.com/paps/pinion/internal/version"
+	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/topology"
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 func (a *App) remoteTargets(args []string) ([]target, error) {

@@ -1,4 +1,4 @@
-module github.com/paps/pinion
+module github.com/paps-jp/pinion
 
 go 1.27.0
 

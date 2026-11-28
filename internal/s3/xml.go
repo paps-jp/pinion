@@ -6,7 +6,7 @@ import (
 	"encoding/xml"
 	"time"
 
-	"github.com/paps/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/checksum"
 )
 
 const xmlns = "http://s3.amazonaws.com/doc/2006-03-01/"

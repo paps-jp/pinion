@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/paps/pinion/internal/checksum"
-	"github.com/paps/pinion/internal/s3err"
-	"github.com/paps/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/storage"
 )
 
 func (q *request) uploadID() string { return q.r.URL.Query().Get("uploadId") }

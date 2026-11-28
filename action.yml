@@ -7,7 +7,7 @@ branding:
 inputs:
   image:
     description: Container image to run.
-    default: ghcr.io/paps/pinion
+    default: ghcr.io/paps-jp/pinion
   version:
     description: Image tag.
     default: latest

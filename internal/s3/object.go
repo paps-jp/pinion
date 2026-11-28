@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/paps/pinion/internal/checksum"
-	"github.com/paps/pinion/internal/s3err"
-	"github.com/paps/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/storage"
 )
 
 // System metadata headers stored with the object and returned on GET/HEAD.

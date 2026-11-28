@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/paps/pinion/internal/client"
-	"github.com/paps/pinion/internal/s3"
+	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/s3"
 )
 
 // Impact values for a Feature.
