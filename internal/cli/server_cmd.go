@@ -351,6 +351,7 @@ func runServer(a *App, args []string) error {
 	}()
 	inst, err := server.New(ctx, server.Config{
 		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
+		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,

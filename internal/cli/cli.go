@@ -65,6 +65,7 @@ func init() {
 		{"admin", adminUsage, "Manage users, groups, policies, service accounts and configuration backups", runAdmin},
 		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync)", runMigrate},
 		{"trash", "trash enable|disable|info ALIAS/BUCKET [--days 7d]", "Keep deleted and overwritten data recoverable for N days", runTrash},
+		{"encrypt", encryptUsage, "Default server-side encryption of a bucket (SSE-S3 or SSE-KMS)", runEncrypt},
 		{"lock", lockUsage, "Object Lock default retention of a bucket (WORM, ransomware protection)", runLock},
 		{"retention", retentionUsage, "Object Lock retention of an object version", runRetention},
 		{"legalhold", legalHoldUsage, "Legal hold of an object version", runLegalHold},

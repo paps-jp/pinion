@@ -3,6 +3,8 @@
 package s3
 
 import (
+	"encoding/hex"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,10 +54,21 @@ func (q *request) createMultipartUpload() error {
 	if err := q.runHooks("CreateMultipartUpload", q.key, -1, opts); err != nil {
 		return err
 	}
+	sr, err := q.writeEncryption()
+	if err != nil {
+		return err
+	}
+	if sr != nil {
+		// The data key is sealed into the upload; every part uses it.
+		if opts.Encryption, _, _, err = q.newEncryption(sr, q.bucket, q.key); err != nil {
+			return err
+		}
+	}
 	u, err := q.s.Layer.NewMultipartUpload(q.ctx(), q.bucket, q.key, opts)
 	if err != nil {
 		return err
 	}
+	setSSEHeaders(q.w.Header(), u.Encryption)
 	if algo != "" {
 		q.w.Header().Set("X-Amz-Checksum-Algorithm", algo)
 		q.w.Header().Set("X-Amz-Checksum-Type", typ)
@@ -86,10 +99,16 @@ func (q *request) uploadPart() error {
 				strings.ToLower(u.ChecksumAlgorithm), strings.ToLower(a))
 		}
 	}
-	p, err := q.s.Layer.PutObjectPart(q.ctx(), q.bucket, q.key, q.uploadID(), n, q.auth.Body, q.auth.Body.Checksums)
+	po := storage.PartOptions{Checksums: q.auth.Body.Checksums}
+	body, err := q.partBody(u, n, q.auth.Body, &po)
 	if err != nil {
 		return err
 	}
+	p, err := q.s.Layer.PutObjectPart(q.ctx(), q.bucket, q.key, q.uploadID(), n, body, po)
+	if err != nil {
+		return err
+	}
+	setSSEHeaders(q.w.Header(), u.Encryption)
 	q.w.Header().Set("ETag", `"`+p.ETag+`"`)
 	if u.ChecksumAlgorithm != "" {
 		setChecksumHeaders(q.w.Header(), p.Checksums, "")
@@ -134,7 +153,7 @@ func (q *request) uploadPartCopy() error {
 	if length > storage.MaxPutSize {
 		return s3err.EntityTooLarge.WithHint("Each part is limited to 5 GiB.")
 	}
-	rd, err := src.Reader(start, length)
+	rd, err := q.sourceReader(src, sb, sk, start, length)
 	if err != nil {
 		return err
 	}
@@ -144,7 +163,12 @@ func (q *request) uploadPartCopy() error {
 		algo = checksum.CRC64NVME
 	}
 	hr := newHashingReader(rd, algo)
-	p, err := q.s.Layer.PutObjectPart(q.ctx(), q.bucket, q.key, q.uploadID(), n, hr, hr.Checksums)
+	po := storage.PartOptions{Checksums: hr.Checksums}
+	body, err := q.partBody(u, n, hr, &po)
+	if err != nil {
+		return err
+	}
+	p, err := q.s.Layer.PutObjectPart(q.ctx(), q.bucket, q.key, q.uploadID(), n, body, po)
 	if err != nil {
 		return err
 	}
@@ -177,6 +201,7 @@ func (q *request) completeMultipartUpload() error {
 		scheme = "https"
 	}
 	q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", oi.VersionID)
+	setSSEHeaders(q.w.Header(), oi.Encryption)
 	q.emit("s3:ObjectCreated:CompleteMultipartUpload", oi)
 	return q.writeXML(http.StatusOK, completeMultipartUploadResult{
 		Xmlns: xmlns, Location: scheme + "://" + q.r.Host + "/" + q.bucket + "/" + q.key,
@@ -296,4 +321,25 @@ func (q *request) listMultipartUploads() error {
 		res.NextKeyMarker, res.NextUploadIDMarker = enc(u.Key), u.UploadID
 	}
 	return q.writeXML(http.StatusOK, res)
+}
+
+// partBody encrypts a part of an encrypted upload with the upload's data
+// key (SSE-C uploads need the customer key on every part).
+func (q *request) partBody(u storage.UploadInfo, n int, r io.Reader, po *storage.PartOptions) (io.Reader, error) {
+	if u.Encryption == nil {
+		return r, nil
+	}
+	dk, base, err := q.openEncryption(u.Encryption, q.bucket, q.key, prefixSSEC)
+	if err != nil {
+		return nil, err
+	}
+	sr, err := newSealingReader(r, nil, dk, base, n)
+	if err != nil {
+		return nil, err
+	}
+	po.PlainSize = sr.er.PlainSize
+	if u.Encryption.Algorithm == algS3 {
+		po.ETag = func() string { return hex.EncodeToString(sr.er.PlainMD5()) }
+	}
+	return sr, nil
 }

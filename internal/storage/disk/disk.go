@@ -429,6 +429,7 @@ func (s *Set) PutObject(_ context.Context, bucketName, key string, r io.Reader, 
 		Parts: []partRef{{N: 1, Size: size, ETag: md5hex, File: "d-" + topology.NewID()}},
 	}
 	objmeta.LockOptions(&v, opts)
+	objmeta.EncryptionOptions(&v, opts)
 	if len(sums) > 0 {
 		v.ChecksumType = "FULL_OBJECT"
 	}
@@ -598,8 +599,8 @@ func (o *diskObject) Info() storage.ObjectInfo { return o.info }
 func (o *diskObject) Close() error             { return nil }
 
 func (o *diskObject) Reader(offset, length int64) (io.ReadCloser, error) {
-	if offset < 0 || length < 0 || offset+length > o.info.Size {
-		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Size)
+	if offset < 0 || length < 0 || offset+length > o.info.Stored() {
+		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Stored())
 	}
 	return &multiFileReader{dir: o.dir, parts: o.parts, offset: offset, remaining: length}, nil
 }

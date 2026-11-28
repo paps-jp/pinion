@@ -140,6 +140,17 @@ pinion status local                          # 保護レベルと、次に取る
   ```
 
   S3 の Put/GetObjectLockConfiguration、Put/GetObjectRetention、Put/GetObjectLegalHold、`x-amz-object-lock-*` ヘッダー、`x-amz-bypass-governance-retention` に対応しています。ライフサイクルやゴミ箱も、保持期間内のバージョンは消しません。Console のウィザードの「バックアップ」テンプレートは、ゴミ箱に加えて Object Lock（governance・30 日）を有効にします。
+- **サーバー側の暗号化（SSE）**：オブジェクトごとに別の鍵を作り、AES-256-GCM で 64 KiB ずつ暗号化して保存します（範囲を指定した読み出しにも対応します）。
+
+  ```sh
+  export PINION_KMS_SECRET_KEY="my-key:$(openssl rand -base64 32)"   # MINIO_KMS_SECRET_KEY も同じ形式で使えます
+  pinion server
+  pinion encrypt set local/secrets s3                 # バケットの既定を SSE-S3 にする
+  pinion admin kms key create local team-a            # SSE-KMS 用の鍵を追加する
+  pinion encrypt set local/finance kms:team-a
+  ```
+
+  SSE-S3（`AES256`）、SSE-KMS（`aws:kms` と鍵 ID）、SSE-C（利用者が渡す鍵。HTTPS が必須）と、Put・Get・DeleteBucketEncryption に対応しています。鍵の情報は暗号化したままメタデータに保存し、平文の鍵はディスクに書きません。KMS の鍵は、マスター鍵から HKDF で導出します。外部の KMS（Vault など）は、gRPC プラグインで接続できるようにする予定です。
 - `pinion server --trash-default 7d`（または `PINION_TRASH_DEFAULT`）を付けて起動すると、新しく作るバケットすべてでゴミ箱が有効になります。
 - ライフサイクル：Expiration（Days / Date / ExpiredObjectDeleteMarker）、NoncurrentVersionExpiration（NoncurrentDays / NewerNoncurrentVersions）、AbortIncompleteMultipartUpload、Prefix・タグ・サイズでの絞り込みに対応しています。走査の間隔は `PINION_SCANNER_INTERVAL`（既定は 1 時間）で変えられ、`pinion lifecycle run local` ですぐに実行することもできます。
 - CORS はバケットごとのルール（PutBucketCors）で判定します。開発用に、すべて許可する `PINION_CORS_ALLOW_ALL=1` も用意しています。
@@ -209,12 +220,13 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
 - **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
 - **Object Lock**：CreateBucket（`x-amz-bucket-object-lock-enabled`）、Get・PutObjectLockConfiguration、Get・PutObjectRetention、Get・PutObjectLegalHold、GOVERNANCE と COMPLIANCE、解除の権限（`s3:BypassGovernanceRetention`）
+- **サーバー側の暗号化**：SSE-S3、SSE-KMS、SSE-C（Put・Get・Head・Copy・Multipart・範囲指定）、Get・Put・DeleteBucketEncryption
 - **ライフサイクル・CORS**：Get・Put・DeleteBucketLifecycleConfiguration、Get・Put・DeleteBucketCors、ルールに沿った事前確認（preflight）と応答ヘッダー
 - **通知**：Get・PutBucketNotificationConfiguration（Queue・Topic・CloudFunction の各形式、prefix・suffix の絞り込み）
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、SSE・レプリケーション（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、レプリケーション（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

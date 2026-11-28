@@ -226,11 +226,27 @@ func (q *request) putObject() error {
 	if err := q.runHooks("PutObject", q.key, n, opts); err != nil {
 		return err
 	}
-	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, q.auth.Body, opts)
+	var body io.Reader = q.auth.Body
+	sr, err := q.writeEncryption()
+	if err != nil {
+		return err
+	}
+	if sr != nil {
+		e, dk, base, err := q.newEncryption(sr, q.bucket, q.key)
+		if err != nil {
+			return err
+		}
+		if body, err = newSealingReader(q.auth.Body, e, dk, base, 1); err != nil {
+			return err
+		}
+		opts.Encryption = e
+	}
+	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, body, opts)
 	if err != nil {
 		return err
 	}
 	h := q.w.Header()
+	setSSEHeaders(h, oi.Encryption)
 	h.Set("ETag", `"`+oi.ETag+`"`)
 	setChecksumHeaders(h, oi.Checksums, oi.ChecksumType)
 	q.setVersionHeader(h, "X-Amz-Version-Id", oi.VersionID)
@@ -371,6 +387,13 @@ func (q *request) getObject(head bool) error {
 	info := obj.Info()
 	h := q.w.Header()
 	q.setVersionHeader(h, "X-Amz-Version-Id", info.VersionID)
+	var dk [32]byte
+	var base [12]byte
+	if info.Encryption != nil {
+		if dk, base, err = q.openEncryption(info.Encryption, q.bucket, q.key, prefixSSEC); err != nil {
+			return err
+		}
+	}
 	notModified, err := checkReadPreconditions(q.r.Header, "", info)
 	if err != nil {
 		return err
@@ -411,6 +434,7 @@ func (q *request) getObject(head bool) error {
 		}
 	}
 	setObjectHeaders(h, info)
+	setSSEHeaders(h, info.Encryption)
 	for qp, hdr := range responseOverrides {
 		if v := q.r.URL.Query().Get(qp); v != "" {
 			h.Set(hdr, v)
@@ -429,8 +453,10 @@ func (q *request) getObject(head bool) error {
 		q.w.WriteHeader(status)
 		return nil
 	}
-	rd, err := obj.Reader(start, length)
-	if err != nil {
+	var rd io.ReadCloser
+	if info.Encryption != nil {
+		rd = plainReader(obj, dk, base, start, length)
+	} else if rd, err = obj.Reader(start, length); err != nil {
 		return err
 	}
 	defer rd.Close()
@@ -536,7 +562,7 @@ func (q *request) copyObject() error {
 	if directive != "COPY" && directive != "REPLACE" {
 		return s3err.InvalidArgument.WithMessage("Unknown metadata directive.")
 	}
-	if sb == q.bucket && sk == q.key && svid == "" && directive == "COPY" {
+	if sb == q.bucket && sk == q.key && svid == "" && directive == "COPY" && q.r.Header.Get(hdrSSE) == "" && q.r.Header.Get(prefixSSEC+"Algorithm") == "" {
 		return s3err.InvalidRequest.WithMessage("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.")
 	}
 	if err := q.authorizeCopySource(sb, sk, svid); err != nil {
@@ -586,7 +612,7 @@ func (q *request) copyObject() error {
 	if err != nil {
 		return err
 	}
-	rd, err := src.Reader(0, info.Size)
+	rd, err := q.sourceReader(src, sb, sk, 0, info.Size)
 	if err != nil {
 		return err
 	}
@@ -601,13 +627,44 @@ func (q *request) copyObject() error {
 	if err := q.lockOptions(&opts); err != nil {
 		return err
 	}
-	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, hr, opts)
+	var body io.Reader = hr
+	sr, err := q.writeEncryption()
 	if err != nil {
 		return err
 	}
+	if sr != nil {
+		e, dk, base, err := q.newEncryption(sr, q.bucket, q.key)
+		if err != nil {
+			return err
+		}
+		if body, err = newSealingReader(hr, e, dk, base, 1); err != nil {
+			return err
+		}
+		opts.Encryption = e
+	}
+	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, body, opts)
+	if err != nil {
+		return err
+	}
+	setSSEHeaders(q.w.Header(), oi.Encryption)
 	q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", oi.VersionID)
 	q.emit("s3:ObjectCreated:Copy", oi)
 	return q.writeXML(http.StatusOK, copyObjectResult{
 		Xmlns: xmlns, LastModified: isoTime(oi.ModTime), ETag: `"` + oi.ETag + `"`, checksumXML: newChecksumXML(oi.Checksums),
 	})
+}
+
+// sourceReader reads a plaintext range of a copy source, decrypting it
+// with the x-amz-copy-source-server-side-encryption-customer-* headers or
+// the KMS when it is encrypted.
+func (q *request) sourceReader(src storage.Object, bucket, key string, off, length int64) (io.ReadCloser, error) {
+	info := src.Info()
+	if info.Encryption == nil {
+		return src.Reader(off, length)
+	}
+	dk, base, err := q.openEncryption(info.Encryption, bucket, key, prefixCopySSEC)
+	if err != nil {
+		return nil, err
+	}
+	return plainReader(src, dk, base, off, length), nil
 }

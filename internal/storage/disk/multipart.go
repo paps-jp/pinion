@@ -73,7 +73,7 @@ func (s *Set) NewMultipartUpload(_ context.Context, bucket, key string, opts sto
 		Initiated: s.now(), ContentType: opts.ContentType,
 		UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
 		ChecksumAlgorithm: opts.ChecksumAlgorithm, ChecksumType: opts.ChecksumType, Tags: opts.Tags,
-		Retention: opts.Retention, LegalHold: opts.LegalHold,
+		Retention: opts.Retention, LegalHold: opts.LegalHold, Encryption: opts.Encryption,
 	}
 	dir := s.uploadDir(u.UploadID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -96,7 +96,7 @@ func (s *Set) GetUpload(_ context.Context, bucket, key, id string) (storage.Uplo
 	return *u, nil
 }
 
-func (s *Set) PutObjectPart(_ context.Context, bucket, key, id string, n int, r io.Reader, sums func() map[string]string) (storage.PartInfo, error) {
+func (s *Set) PutObjectPart(_ context.Context, bucket, key, id string, n int, r io.Reader, popts storage.PartOptions) (storage.PartInfo, error) {
 	if _, err := s.upload(bucket, key, id); err != nil {
 		return storage.PartInfo{}, err
 	}
@@ -105,10 +105,7 @@ func (s *Set) PutObjectPart(_ context.Context, bucket, key, id string, n int, r 
 		return storage.PartInfo{}, err
 	}
 	defer os.Remove(tmp)
-	pi := storage.PartInfo{Number: n, Size: size, ETag: md5hex, ModTime: s.now()}
-	if sums != nil {
-		pi.Checksums = sums()
-	}
+	pi := objmeta.PartResult(storage.PartInfo{Number: n, Size: size, ETag: md5hex, ModTime: s.now()}, popts)
 	l := s.lockFor(bucket, key)
 	l.Lock()
 	defer l.Unlock()
@@ -256,7 +253,7 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		raw, _ := hex.DecodeString(p.ETag)
 		md5s = append(md5s, raw...)
 		size += p.Size
-		refs = append(refs, partRef{N: p.Number, Size: p.Size, ETag: p.ETag, File: p.File, Checksums: p.Checksums})
+		refs = append(refs, objmeta.PartRefOf(p.PartInfo, p.File))
 		if algo != "" {
 			partSums = append(partSums, p.Checksums[algo])
 		}
@@ -269,6 +266,7 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		Multipart: true, Parts: refs, Tags: u.Tags,
 		Retention: u.Retention, LegalHold: u.LegalHold,
 	}
+	encryptedParts(&v, u.Encryption)
 	if algo != "" {
 		typ := u.ChecksumType
 		if typ == "" {
@@ -276,7 +274,9 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		}
 		var sumv string
 		ok := true
-		if typ == checksum.TypeFullObject {
+		if typ == checksum.TypeFullObject && u.Encryption != nil {
+			ok = false // the stored data is ciphertext; no full-object checksum
+		} else if typ == checksum.TypeFullObject {
 			sumv, err = s.fullObjectChecksum(dir, algo, refs)
 			if err != nil {
 				return storage.ObjectInfo{}, err
@@ -321,4 +321,19 @@ func (s *Set) fullObjectChecksum(dir, algo string, parts []partRef) (string, err
 		}
 	}
 	return checksum.Encode(h), nil
+}
+
+// encryptedParts sets the stored and plaintext sizes of an encrypted
+// multipart version.
+func encryptedParts(v *version, e *storage.Encryption) {
+	if e == nil {
+		return
+	}
+	c := *e
+	v.Encryption = &c
+	var stored int64
+	for _, p := range v.Parts {
+		stored += p.Size
+	}
+	v.StoredSize = stored
 }

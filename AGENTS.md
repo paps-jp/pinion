@@ -46,6 +46,8 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/raft` | Raft consensus (PreVote, CheckQuorum, single-server membership changes, snapshots) as a deterministic core plus a node with file storage |
 | `internal/clusterdir` | `pinion cluster init/join`: cluster CA, join tokens, node certificates (mutual TLS) |
 | `internal/server` (cluster.go, meta.go) | distributed nodes: endpoints, RPC gate, peers, the metadata key-value store replicated with Raft |
+| `internal/sse` | encrypted object format (AES-256-GCM packages, sealed data keys) |
+| `internal/kms` | built-in KMS: master key from PINION_KMS_SECRET_KEY, HKDF-derived named keys |
 | `internal/erasure` | Reed–Solomon codec over GF(2^8) and the bitrot-protected shard stream format |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
 | `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |

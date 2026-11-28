@@ -115,6 +115,7 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 		EC:    &e,
 	}
 	objmeta.LockOptions(&v, opts)
+	objmeta.EncryptionOptions(&v, opts)
 	if len(sums) > 0 {
 		v.ChecksumType = "FULL_OBJECT"
 	}
@@ -401,8 +402,8 @@ func (o *object) Info() storage.ObjectInfo { return o.info }
 func (o *object) Close() error             { return nil }
 
 func (o *object) Reader(offset, length int64) (io.ReadCloser, error) {
-	if offset < 0 || length < 0 || offset+length > o.info.Size {
-		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Size)
+	if offset < 0 || length < 0 || offset+length > o.info.Stored() {
+		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Stored())
 	}
 	return o.s.newPartsReader(context.Background(), o.bucket, o.key, o.dir, o.parts, o.ec, offset, length)
 }

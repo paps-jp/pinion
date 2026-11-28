@@ -56,6 +56,11 @@ type Handler struct {
 	}
 	// Chaos enables fault injection (nil when disabled).
 	Chaos Chaos
+	// KMS reports and manages the server-side encryption keys.
+	KMS interface {
+		Status() map[string]any
+		CreateKey(name string) error
+	}
 	// Cluster manages the nodes of a distributed pool (nil on one node).
 	Cluster interface {
 		Status(ctx context.Context) map[string]any
@@ -220,6 +225,26 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 			return nil
 		}
 		return errf(http.StatusNotFound, "NotFound", "", "no such cluster endpoint")
+	case res == "kms":
+		if err := h.allow(id, "admin:KMS"); err != nil {
+			return err
+		}
+		if h.KMS == nil {
+			return errf(http.StatusNotFound, "NotFound", "", "no KMS")
+		}
+		switch {
+		case name == "" && m == http.MethodGet:
+			writeJSON(w, http.StatusOK, h.KMS.Status())
+			return nil
+		case name == "keys" && m == http.MethodPost:
+			key := r.URL.Query().Get("name")
+			if err := h.KMS.CreateKey(key); err != nil {
+				return errf(http.StatusBadRequest, "InvalidRequest", "Set PINION_KMS_SECRET_KEY on the server; key names use letters, digits, '.', '_' and '-'.", "%v", err)
+			}
+			writeJSON(w, http.StatusCreated, map[string]any{"name": key})
+			return nil
+		}
+		return errf(http.StatusNotFound, "NotFound", "", "no such kms endpoint")
 	case res == "chaos" && name == "":
 		return h.chaos(w, r, id, body)
 	case res == "config" && name == "backup" && m == http.MethodGet:

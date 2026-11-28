@@ -21,8 +21,10 @@ const MetaVersion = 2
 
 // PartRef is one data file of a version.
 type PartRef struct {
-	N         int               `json:"n"`
-	Size      int64             `json:"size"`
+	N    int   `json:"n"`
+	Size int64 `json:"size"` // stored size of File
+	// PlainSize is the plaintext size of an encrypted part (0 = Size).
+	PlainSize int64             `json:"plain,omitempty"`
 	ETag      string            `json:"etag"`
 	File      string            `json:"file"`
 	Checksums map[string]string `json:"checksums,omitempty"`
@@ -56,6 +58,10 @@ type Version struct {
 	// Object Lock.
 	Retention *storage.Retention `json:"retention,omitempty"`
 	LegalHold bool               `json:"legalHold,omitempty"`
+	// Server-side encryption: Size is the plaintext size, StoredSize the
+	// sum of the stored part sizes.
+	Encryption *storage.Encryption `json:"enc,omitempty"`
+	StoredSize int64               `json:"stored,omitempty"`
 }
 
 // Meta is the content of meta.json (v2).
@@ -125,11 +131,15 @@ func (v *Version) Info(bucket, key string, latest bool) storage.ObjectInfo {
 		ContentType: v.ContentType, UserMeta: v.UserMeta, SysMeta: v.SysMeta,
 		Checksums: v.Checksums, ChecksumType: v.ChecksumType, Multipart: v.Multipart, Tags: v.Tags,
 		VersionID: v.VersionID, DeleteMarker: v.DeleteMarker, IsLatest: latest,
-		Retention: v.Retention, LegalHold: v.LegalHold,
+		Retention: v.Retention, LegalHold: v.LegalHold, Encryption: v.Encryption, StoredSize: v.StoredSize,
 	}
-	if v.Multipart {
+	if v.Multipart || v.Encryption != nil {
 		for _, p := range v.Parts {
-			oi.Parts = append(oi.Parts, storage.PartInfo{Number: p.N, Size: p.Size, ETag: p.ETag, Checksums: p.Checksums})
+			pi := storage.PartInfo{Number: p.N, Size: p.Size, ETag: p.ETag, Checksums: p.Checksums}
+			if p.PlainSize > 0 || v.Encryption != nil {
+				pi.Size, pi.StoredSize = p.PlainSize, p.Size
+			}
+			oi.Parts = append(oi.Parts, pi)
 		}
 	}
 	return oi
@@ -229,6 +239,52 @@ func ApplyPut(m *Meta, v Version, versioning string, opts storage.PutOptions) (V
 // LockOptions copies the Object Lock settings of a write to a new version.
 func LockOptions(v *Version, opts storage.PutOptions) {
 	v.Retention, v.LegalHold = opts.Retention, opts.LegalHold
+}
+
+// EncryptionOptions records the encryption of a single-part write once its
+// body was read: Size becomes the plaintext size, the stored size is kept.
+func EncryptionOptions(v *Version, opts storage.PutOptions) {
+	e := opts.Encryption
+	if e == nil {
+		return
+	}
+	c := *e
+	c.PlainSize, c.PlainETag = 0, ""
+	v.Encryption = &c
+	v.StoredSize = v.Size
+	v.Size = e.PlainSize
+	if e.PlainETag != "" {
+		v.ETag = e.PlainETag
+	}
+	for i := range v.Parts {
+		v.Parts[i].PlainSize = e.PlainSize
+	}
+}
+
+// PartResult builds the PartInfo of an uploaded part (plaintext sizes for
+// encrypted parts).
+func PartResult(pi storage.PartInfo, opts storage.PartOptions) storage.PartInfo {
+	if opts.Checksums != nil {
+		pi.Checksums = opts.Checksums()
+	}
+	if opts.PlainSize != nil {
+		pi.StoredSize, pi.Size = pi.Size, opts.PlainSize()
+	}
+	if opts.ETag != nil {
+		if e := opts.ETag(); e != "" {
+			pi.ETag = e
+		}
+	}
+	return pi
+}
+
+// PartRefOf returns the reference of an uploaded part in a version.
+func PartRefOf(p storage.PartInfo, file string) PartRef {
+	r := PartRef{N: p.Number, Size: p.Size, ETag: p.ETag, File: file, Checksums: p.Checksums}
+	if p.StoredSize > 0 {
+		r.Size, r.PlainSize = p.StoredSize, p.Size
+	}
+	return r
 }
 
 // ApplyDelete applies S3 delete semantics to m:

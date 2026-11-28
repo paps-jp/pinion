@@ -20,6 +20,7 @@ import (
 	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/kms"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/notify"
@@ -52,6 +53,11 @@ type Config struct {
 	// membership (empty for joined nodes).
 	ClusterDir string
 	Bootstrap  []string
+	// KMSSecretKey enables SSE-S3 and SSE-KMS ("name:base64 of 32 bytes",
+	// PINION_KMS_SECRET_KEY / MINIO_KMS_SECRET_KEY).
+	KMSSecretKey string
+	// AllowInsecureSSEC accepts SSE-C over plain HTTP (development).
+	AllowInsecureSSEC bool
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -115,6 +121,7 @@ type Instance struct {
 	// localDrives maps pool-wide drive indexes owned by this node to the
 	// index in chaos.
 	localDrives map[int]int
+	kms         *kms.KMS
 }
 
 // ErasureInfo describes an erasure-coded pool.
@@ -228,14 +235,32 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("load IAM data: %w", err)
 	}
+	var keys *kms.KMS
+	if cfg.KMSSecretKey != "" {
+		var reg kms.Registry
+		if cl != nil {
+			reg = raftKeyRegistry{cl}
+		} else {
+			var paths []string
+			for _, r := range lay.roots {
+				paths = append(paths, filepath.Join(r, ".pinion.sys", "config", "kms.json"))
+			}
+			reg = &fileKeyRegistry{paths: paths}
+		}
+		if keys, err = kms.Parse(cfg.KMSSecretKey, reg); err != nil {
+			return nil, err
+		}
+	}
 	h := &s3.Server{
-		Layer:   layer,
-		Auth:    &auth.Verifier{Creds: store},
-		Region:  cfg.Region,
-		Domains: cfg.Domains,
-		Log:     cfg.Log,
-		Events:  events,
-		IAM:     store,
+		KMS:               keys,
+		AllowInsecureSSEC: cfg.AllowInsecureSSEC,
+		Layer:             layer,
+		Auth:              &auth.Verifier{Creds: store},
+		Region:            cfg.Region,
+		Domains:           cfg.Domains,
+		Log:               cfg.Log,
+		Events:            events,
+		IAM:               store,
 
 		CORSAllowAll:     cfg.CORSAllowAll,
 		TrashDefaultDays: cfg.TrashDefaultDays,
@@ -276,6 +301,8 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	if cl != nil {
 		adm.Cluster = clusterAdmin{cl}
 	}
+	adm.KMS = kmsAdmin{keys}
+	in.kms = keys
 	h.Admin = adm
 	for _, b := range cfg.Buckets {
 		if err := in.ensureBucket(ctx, b); err != nil {
@@ -495,6 +522,7 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 	if in.cluster != nil {
 		m["nodes"] = in.cluster.status()
 	}
+	m["kms"] = kmsAdmin{in.kms}.Status()
 	return m
 }
 

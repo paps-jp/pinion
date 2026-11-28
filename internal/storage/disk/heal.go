@@ -79,7 +79,8 @@ func (s *Set) verifyKey(bucketName, key string, deep bool) storage.HealItem {
 				problems = append(problems, fmt.Sprintf("version %s part %d: size %d, expected %d", v.VersionID, p.N, fi.Size(), p.Size))
 				continue
 			}
-			if !deep {
+			if !deep || v.Encryption != nil {
+				// Encrypted data is authenticated (AES-GCM) when it is read.
 				continue
 			}
 			f, err := os.Open(path)

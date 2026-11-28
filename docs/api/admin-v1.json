@@ -98,6 +98,15 @@
           "count": {"type": "integer", "description": "corrupt: number of shard files (default 10)"}}}}}},
         "responses": {"200": {"description": "Result"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}}}
     },
+    "/kms": {"get": {"summary": "KMS status: whether a master key is configured, the default key and the created keys", "x-iam-action": "admin:KMS", "responses": {"200": {"description": "Status"}}}},
+    "/kms/keys": {"post": {"summary": "Create a named KMS key for SSE-KMS (derived from the master key)", "x-iam-action": "admin:KMS",
+      "parameters": [{"name": "name", "in": "query", "required": true, "schema": {"type": "string"}}],
+      "responses": {"201": {"description": "Created"}, "400": {"$ref": "#/components/responses/Error"}}}},
+    "/cluster": {"get": {"summary": "Nodes of a distributed pool, their state and the metadata (Raft) log", "x-iam-action": "admin:Cluster",
+      "responses": {"200": {"description": "Cluster status"}, "404": {"$ref": "#/components/responses/Error"}}}},
+    "/cluster/remove": {"post": {"summary": "Remove a node from the metadata membership", "x-iam-action": "admin:Cluster",
+      "parameters": [{"name": "node", "in": "query", "required": true, "schema": {"type": "string"}}],
+      "responses": {"204": {"description": "Removed"}, "409": {"$ref": "#/components/responses/Error"}}}},
     "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
   },
   "components": {

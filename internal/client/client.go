@@ -1024,3 +1024,43 @@ func ParseLockSpec(v string) (LockConfig, error) {
 	}
 	return lc, nil
 }
+
+// ---------------------------------------------------------------- encryption
+
+// GetEncryption returns the bucket default encryption: "" (none), "AES256"
+// or "aws:kms" and the KMS key.
+func (c *Client) GetEncryption(ctx context.Context, bucket string) (alg, keyID string, err error) {
+	body, found, err := c.BucketSubresource(ctx, bucket, "encryption")
+	if err != nil || !found {
+		return "", "", err
+	}
+	var x struct {
+		Rules []struct {
+			Alg string `xml:"ApplyServerSideEncryptionByDefault>SSEAlgorithm"`
+			Key string `xml:"ApplyServerSideEncryptionByDefault>KMSMasterKeyID"`
+		} `xml:"Rule"`
+	}
+	if err := xml.Unmarshal(body, &x); err != nil || len(x.Rules) == 0 {
+		return "", "", err
+	}
+	return x.Rules[0].Alg, x.Rules[0].Key, nil
+}
+
+// PutEncryption sets the bucket default encryption ("AES256", or "aws:kms"
+// with an optional key).
+func (c *Client) PutEncryption(ctx context.Context, bucket, alg, keyID string) error {
+	body := `<ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>` +
+		alg + `</SSEAlgorithm>`
+	if keyID != "" {
+		body += `<KMSMasterKeyID>` + keyID + `</KMSMasterKeyID>`
+	}
+	body += `</ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>`
+	sum := md5.Sum([]byte(body))
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"encryption": {""}}, h, []byte(body), nil)
+}
+
+// DeleteEncryption removes the bucket default encryption.
+func (c *Client) DeleteEncryption(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodDelete, bucket, "", url.Values{"encryption": {""}}, nil, nil, nil)
+}

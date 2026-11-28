@@ -140,8 +140,8 @@ func (c *ClusterLayer) NewMultipartUpload(ctx context.Context, bucket, key strin
 	return c.setFor(bucket, key).NewMultipartUpload(ctx, bucket, key, opts)
 }
 
-func (c *ClusterLayer) PutObjectPart(ctx context.Context, bucket, key, uploadID string, part int, r io.Reader, checksums func() map[string]string) (PartInfo, error) {
-	return c.setFor(bucket, key).PutObjectPart(ctx, bucket, key, uploadID, part, r, checksums)
+func (c *ClusterLayer) PutObjectPart(ctx context.Context, bucket, key, uploadID string, part int, r io.Reader, opts PartOptions) (PartInfo, error) {
+	return c.setFor(bucket, key).PutObjectPart(ctx, bucket, key, uploadID, part, r, opts)
 }
 
 func (c *ClusterLayer) GetUpload(ctx context.Context, bucket, key, uploadID string) (UploadInfo, error) {

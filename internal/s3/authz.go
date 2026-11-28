@@ -205,6 +205,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketGetActions[sub], b, q.getBucketNotification}, nil
 		case sub == "object-lock":
 			return op{bucketGetActions[sub], b, q.getObjectLockConfiguration}, nil
+		case sub == "encryption":
+			return op{bucketGetActions[sub], b, q.getBucketEncryption}, nil
 		case sub != "":
 			action := bucketGetActions[sub]
 			if action == "" {
@@ -233,6 +235,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketPutActions[sub], b, q.putBucketNotification}, nil
 		case "object-lock":
 			return op{bucketPutActions[sub], b, q.putObjectLockConfiguration}, nil
+		case "encryption":
+			return op{bucketPutActions[sub], b, q.putBucketEncryption}, nil
 		}
 		return op{}, s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
 	case http.MethodDelete:
@@ -245,6 +249,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketDeleteActions[sub], b, q.deleteBucketLifecycle}, nil
 		case "cors":
 			return op{bucketDeleteActions[sub], b, q.deleteBucketCORS}, nil
+		case "encryption":
+			return op{"s3:PutEncryptionConfiguration", b, q.deleteBucketEncryption}, nil
 		}
 		if action, ok := bucketDeleteActions[sub]; ok {
 			return op{action, b, func() error {

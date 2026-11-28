@@ -299,7 +299,7 @@ func TestMultipart(t *testing.T) {
 	p2 := random(1234)
 	var req []storage.CompletePart
 	for i, data := range [][]byte{p1, p2} {
-		pi, err := r.set.PutObjectPart(ctx, "b", "big", u.UploadID, i+1, bytes.NewReader(data), nil)
+		pi, err := r.set.PutObjectPart(ctx, "b", "big", u.UploadID, i+1, bytes.NewReader(data), storage.PartOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

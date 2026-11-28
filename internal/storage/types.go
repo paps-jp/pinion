@@ -73,6 +73,22 @@ type BucketConfig struct {
 	Notification []byte            `json:"notification,omitempty"` // NotificationConfiguration XML
 	Tags         map[string]string `json:"tags,omitempty"`
 	ObjectLock   []byte            `json:"objectLock,omitempty"` // ObjectLockConfiguration XML
+	Encryption   []byte            `json:"encryption,omitempty"` // ServerSideEncryptionConfiguration XML
+}
+
+// Encryption describes how a version is encrypted at rest (server-side
+// encryption, internal/sse). The data key is stored sealed only.
+type Encryption struct {
+	Algorithm string `json:"alg"`             // AES256 (SSE-S3), aws:kms (SSE-KMS) or SSE-C
+	KeyID     string `json:"keyId,omitempty"` // KMS key (SSE-S3, SSE-KMS)
+	Context   string `json:"ctx,omitempty"`   // SSE-KMS encryption context (JSON)
+	SealedKey []byte `json:"sealed"`
+	// CustomerKeyMD5 is the MD5 of the SSE-C customer key (base64).
+	CustomerKeyMD5 string `json:"ckeyMd5,omitempty"`
+
+	// Set by the encrypting reader once the body was read (not stored).
+	PlainSize int64  `json:"-"`
+	PlainETag string `json:"-"`
 }
 
 // DeleteOptions controls DeleteObject.
@@ -98,11 +114,14 @@ type BucketInfo struct {
 
 // PartInfo describes one part of a multipart object or upload.
 type PartInfo struct {
-	Number    int               `json:"n"`
-	Size      int64             `json:"size"`
-	ETag      string            `json:"etag"`
-	ModTime   time.Time         `json:"mtime,omitempty"`
-	Checksums map[string]string `json:"checksums,omitempty"`
+	Number int   `json:"n"`
+	Size   int64 `json:"size"`
+	// StoredSize is the size at rest when it differs from Size (encrypted
+	// parts); 0 means equal.
+	StoredSize int64             `json:"stored,omitempty"`
+	ETag       string            `json:"etag"`
+	ModTime    time.Time         `json:"mtime,omitempty"`
+	Checksums  map[string]string `json:"checksums,omitempty"`
 }
 
 // ObjectInfo describes an object.
@@ -132,6 +151,18 @@ type ObjectInfo struct {
 	// Object Lock.
 	Retention *Retention
 	LegalHold bool
+	// Server-side encryption: Size is the plaintext size, StoredSize the
+	// encrypted size that Object.Reader addresses.
+	Encryption *Encryption
+	StoredSize int64
+}
+
+// Stored returns the number of bytes at rest (what Object.Reader reads).
+func (o ObjectInfo) Stored() int64 {
+	if o.StoredSize > 0 {
+		return o.StoredSize
+	}
+	return o.Size
 }
 
 // PutOptions controls PutObject and NewMultipartUpload.
@@ -153,6 +184,18 @@ type PutOptions struct {
 	// Object Lock settings of the new version.
 	Retention *Retention
 	LegalHold bool
+	// Encryption is set when the body is encrypted (its PlainSize and
+	// PlainETag are filled in when the body reaches EOF).
+	Encryption *Encryption
+}
+
+// PartOptions controls PutObjectPart.
+type PartOptions struct {
+	// Checksums is called after the body has been fully read (may be nil).
+	Checksums func() map[string]string
+	// For encrypted parts: the plaintext size and ETag, called after EOF.
+	PlainSize func() int64
+	ETag      func() string
 }
 
 // CompletePart is one entry of a CompleteMultipartUpload request.
@@ -176,12 +219,15 @@ type UploadInfo struct {
 	Tags              map[string]string `json:"tags,omitempty"`
 	Retention         *Retention        `json:"retention,omitempty"`
 	LegalHold         bool              `json:"legalHold,omitempty"`
+	Encryption        *Encryption       `json:"encryption,omitempty"`
 }
 
 // Object is an opened object snapshot.
 type Object interface {
 	Info() ObjectInfo
-	// Reader returns a reader for [offset, offset+length).
+	// Reader returns a reader for [offset, offset+length) of the stored
+	// bytes (Info().Stored() of them; encrypted objects are decrypted above
+	// the storage layer).
 	Reader(offset, length int64) (io.ReadCloser, error)
 	Close() error
 }
@@ -225,7 +271,7 @@ type SetBackend interface {
 	ListVersions(ctx context.Context, bucket, key string) ([]ObjectInfo, error)
 
 	NewMultipartUpload(ctx context.Context, bucket, key string, opts PutOptions) (UploadInfo, error)
-	PutObjectPart(ctx context.Context, bucket, key, uploadID string, part int, r io.Reader, checksums func() map[string]string) (PartInfo, error)
+	PutObjectPart(ctx context.Context, bucket, key, uploadID string, part int, r io.Reader, opts PartOptions) (PartInfo, error)
 	GetUpload(ctx context.Context, bucket, key, uploadID string) (UploadInfo, error)
 	ListParts(ctx context.Context, bucket, key, uploadID string) ([]PartInfo, error)
 	ListUploads(ctx context.Context, bucket, prefix string) ([]UploadInfo, error)

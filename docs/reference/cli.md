@@ -91,6 +91,7 @@ pinion admin info ALIAS
        pinion admin backup-config  ALIAS --out FILE --passphrase-env VAR
        pinion admin restore-config ALIAS FILE --passphrase-env VAR
        pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status
+       pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS
 ```
 
 ## pinion migrate
@@ -114,6 +115,14 @@ Keep deleted and overwritten data recoverable for N days.
 
 ```
 pinion trash enable|disable|info ALIAS/BUCKET [--days 7d]
+```
+
+## pinion encrypt
+
+Default server-side encryption of a bucket (SSE-S3 or SSE-KMS).
+
+```
+pinion encryptUsage
 ```
 
 ## pinion lock

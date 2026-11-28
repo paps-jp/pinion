@@ -758,3 +758,34 @@ func TestCLIObjectLock(t *testing.T) {
 		t.Fatalf("bad lock spec: %d %s", code, errs)
 	}
 }
+
+func TestCLIEncryption(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir(),
+		"MINIO_KMS_SECRET_KEY": "cli-key:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}}
+	url := startDevServer(t, env)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	if code, out, errs := run(t, env, "admin", "kms", "status", "t"); code != 0 || !strings.Contains(out, "default key cli-key") {
+		t.Fatalf("kms status: %s %s", out, errs)
+	}
+	src := filepath.Join(t.TempDir(), "s.txt")
+	os.WriteFile(src, []byte("encrypted at rest"), 0o644)
+	for _, s := range [][]string{
+		{"admin", "kms", "key", "create", "t", "team-a"},
+		{"mb", "t/enc"},
+		{"encrypt", "set", "t/enc", "kms:team-a"},
+		{"cp", src, "t/enc/s.txt"},
+	} {
+		if code, _, errs := run(t, env, s...); code != 0 {
+			t.Fatalf("%v: %s", s, errs)
+		}
+	}
+	if code, out, _ := run(t, env, "encrypt", "info", "t/enc"); code != 0 || !strings.Contains(out, "SSE-KMS (key team-a)") {
+		t.Fatalf("encrypt info: %s", out)
+	}
+	if code, out, _ := run(t, env, "cat", "t/enc/s.txt"); code != 0 || out != "encrypted at rest" {
+		t.Fatalf("cat: %q", out)
+	}
+	if code, _, errs := run(t, env, "encrypt", "set", "t/enc", "kms:nope"); code != ExitError || !strings.Contains(errs, "InvalidArgument") {
+		t.Fatalf("unknown key: %s", errs)
+	}
+}

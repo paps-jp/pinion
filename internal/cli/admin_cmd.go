@@ -26,7 +26,8 @@ const adminUsage = `admin info ALIAS
                             | info ALIAS AK | rm ALIAS AK | enable|disable ALIAS AK
        pinion admin backup-config  ALIAS --out FILE --passphrase-env VAR
        pinion admin restore-config ALIAS FILE --passphrase-env VAR
-       pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status`
+       pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status
+       pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS`
 
 func (a *App) adminClient(alias string) (*client.Client, error) {
 	t, err := a.parseTarget(alias, true)
@@ -60,6 +61,8 @@ func runAdmin(a *App, args []string) error {
 		return a.adminRestore(args[1:])
 	case "heal":
 		return a.adminHeal(args[1:])
+	case "kms":
+		return a.adminKMS(args[1:])
 	}
 	return usagef("unknown admin subcommand %q", args[0])
 }

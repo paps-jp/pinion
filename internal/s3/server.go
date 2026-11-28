@@ -19,6 +19,7 @@ import (
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/kms"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
@@ -60,6 +61,11 @@ type Server struct {
 	NotifyTargets func() map[string]bool
 	// Hooks run before writes (webhook hooks, plugins).
 	Hooks []ext.WriteHook
+	// KMS seals the data keys of SSE-S3 and SSE-KMS objects (nil: only
+	// SSE-C is available).
+	KMS *kms.KMS
+	// AllowInsecureSSEC accepts SSE-C keys over plain HTTP (tests only).
+	AllowInsecureSSEC bool
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -320,6 +326,8 @@ func mapError(err error) *s3err.Error {
 		return s3err.EntityTooSmall
 	case errors.Is(err, storage.ErrPreconditionFailed):
 		return s3err.PreconditionFailed
+	case errors.Is(err, kms.ErrNotConfigured):
+		return errKMSNotConfigured
 	case errors.Is(err, storage.ErrObjectLocked):
 		return s3err.ObjectLocked.WithMessage("Access Denied because object protected by object lock: %s", strings.TrimPrefix(err.Error(), storage.ErrObjectLocked.Error()+": "))
 	case errors.Is(err, storage.ErrReadQuorum), errors.Is(err, storage.ErrWriteQuorum):
