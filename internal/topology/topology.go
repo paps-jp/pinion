@@ -22,9 +22,10 @@ import (
 	"strings"
 )
 
-// FormatVersion is the on-disk format version written by this build.
-// Readers must refuse formats newer than this value.
-const FormatVersion = 2
+// FormatVersion is the newest on-disk format version this build reads.
+// Single-drive deployments write v2; erasure-coded pools write v3. Readers
+// must refuse formats newer than this value.
+const FormatVersion = 3
 
 // Drive is one storage location.
 type Drive struct {
@@ -66,6 +67,20 @@ func NewSingleDrive(path, deploymentID string) *Cluster {
 			DataShards: 1,
 		}}}},
 	}
+}
+
+// NewErasure builds the topology of one pool of local or remote drives
+// split into sets of setSize drives with the given parity.
+func NewErasure(endpoints []string, setSize, parity int, deploymentID string) *Cluster {
+	p := Pool{Index: 0}
+	for s := 0; s*setSize < len(endpoints); s++ {
+		set := Set{Index: s, DataShards: setSize - parity, ParityShards: parity}
+		for i := 0; i < setSize; i++ {
+			set.Drives = append(set.Drives, Drive{Pool: 0, Set: s, Index: i, Endpoint: endpoints[s*setSize+i]})
+		}
+		p.Sets = append(p.Sets, set)
+	}
+	return &Cluster{DeploymentID: deploymentID, Pools: []Pool{p}}
 }
 
 // SetCount returns the total number of sets across pools.

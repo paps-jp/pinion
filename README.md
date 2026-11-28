@@ -76,7 +76,7 @@ addr, _ := ctr.ConnectionString(ctx) // minio-go の minio.New(addr, ...) にそ
 | `minio server /data --console-address :9001` | そのまま動きます | `--console-address` で Web Console の待ち受け先を指定できます（既定は `:9001`） |
 | `/minio/health/live`、`/minio/health/ready` | 同じ URL | `/pinion/health/*` でも応答します |
 | `MC_HOST_<alias>` | そのまま使えます | `PINION_HOST_<alias>` も使えます |
-| `server /data{1...4}` の書き方 | 書き方は受け付けます | 複数ドライブのイレイジャーコーディングは P2 で実装予定です |
+| `server /data{1...4}`（複数ドライブ） | そのまま動きます | Reed–Solomon のイレイジャーコーディングで保存します。パリティは `MINIO_STORAGE_CLASS_STANDARD=EC:N`（`PINION_` も可）で変えられます。複数ノードの分散構成は P2 で対応予定です |
 | ディスク上のデータ形式（`xl.meta`） | 互換なし | 移行は `mc mirror` や rclone で S3 API 経由のコピーを行います |
 
 ## MinIO からの移行
@@ -164,7 +164,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・レプリケーション（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・レプリケーション（P2）、複数ノードの分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

@@ -42,11 +42,11 @@ func TestOpenP0Drive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Format().Version != topology.FormatVersion {
+	if s.Format().Version != formatVersion {
 		t.Fatalf("format not upgraded: %d", s.Format().Version)
 	}
 	f, _, _ := ReadFormat(root)
-	if f.Version != topology.FormatVersion {
+	if f.Version != formatVersion {
 		t.Fatalf("format.json on disk is v%d", f.Version)
 	}
 	ctx := context.Background()

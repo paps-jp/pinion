@@ -27,7 +27,14 @@ type Format struct {
 	Set          int       `json:"set"`
 	Drive        int       `json:"drive"`
 	Created      time.Time `json:"created"`
+	// Erasure is set on drives of an erasure-coded pool (format v3); the
+	// single-drive backend refuses them.
+	Erasure json.RawMessage `json:"erasure,omitempty"`
 }
+
+// formatVersion is the format written by the single-drive backend. Erasure
+// pools use v3 (internal/storage/erasure).
+const formatVersion = 2
 
 // ErrMinIOData is returned when a drive contains MinIO data.
 var ErrMinIOData = errors.New("this directory contains MinIO data (.minio.sys); Pinion cannot read the MinIO on-disk format directly. " +
@@ -58,17 +65,21 @@ func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (F
 		if f.Format != "pinion" {
 			return Format{}, fmt.Errorf("%w: unknown format %q", storage.ErrUnsupportedFormat, f.Format)
 		}
-		if f.Version > topology.FormatVersion {
+		if len(f.Erasure) > 0 && string(f.Erasure) != "null" {
+			return Format{}, fmt.Errorf("%w: drive %s is part of an erasure-coded pool; start the server with all drives of the pool",
+				storage.ErrUnsupportedFormat, root)
+		}
+		if f.Version > formatVersion {
 			return Format{}, fmt.Errorf("%w: drive %s was written by a newer Pinion (format v%d, this build supports v%d); upgrade Pinion",
-				storage.ErrUnsupportedFormat, root, f.Version, topology.FormatVersion)
+				storage.ErrUnsupportedFormat, root, f.Version, formatVersion)
 		}
 		if deploymentID != "" && f.DeploymentID != deploymentID {
 			return Format{}, fmt.Errorf("drive %s belongs to deployment %s, expected %s", root, f.DeploymentID, deploymentID)
 		}
-		if f.Version < topology.FormatVersion {
+		if f.Version < formatVersion {
 			// One-way upgrade: v1 (P0) object metadata is still readable and
 			// is rewritten as v2 on the next change.
-			f.Version = topology.FormatVersion
+			f.Version = formatVersion
 			if err := writeFormat(root, f); err != nil {
 				return Format{}, err
 			}
@@ -82,7 +93,7 @@ func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (F
 		deploymentID = topology.NewID()
 	}
 	f = Format{
-		Format: "pinion", Version: topology.FormatVersion, DeploymentID: deploymentID,
+		Format: "pinion", Version: formatVersion, DeploymentID: deploymentID,
 		DriveID: topology.NewID(), Pool: drive.Pool, Set: drive.Set, Drive: drive.Index,
 		Created: time.Now().UTC(),
 	}

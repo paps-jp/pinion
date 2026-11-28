@@ -19,6 +19,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/checksum"
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
@@ -240,7 +241,7 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 			return storage.ObjectInfo{}, storage.ErrInvalidPartOrder
 		}
 		p, ok := stored[cp.Number]
-		if !ok || !strings.EqualFold(trimETag(cp.ETag), p.ETag) {
+		if !ok || !strings.EqualFold(objmeta.TrimETag(cp.ETag), p.ETag) {
 			return storage.ObjectInfo{}, storage.ErrInvalidPart
 		}
 		for a, v := range cp.Checksums {

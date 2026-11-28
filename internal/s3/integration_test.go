@@ -14,7 +14,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,11 +38,26 @@ const (
 	testSK = "testsecretkey123"
 )
 
+// testDrives returns the data directories of a test server: one, or the
+// number given by PINION_TEST_DRIVES (CI runs the suite on erasure pools).
+func testDrives(t *testing.T) []string {
+	n, _ := strconv.Atoi(os.Getenv("PINION_TEST_DRIVES"))
+	if n <= 1 {
+		return []string{t.TempDir()}
+	}
+	base := t.TempDir()
+	var ds []string
+	for i := 0; i < n; i++ {
+		ds = append(ds, filepath.Join(base, fmt.Sprintf("d%d", i+1)))
+	}
+	return ds
+}
+
 func startServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	inst, err := server.New(context.Background(), server.Config{
-		Drives: []string{t.TempDir()}, RootUser: testAK, RootPassword: testSK,
+		Drives: testDrives(t), RootUser: testAK, RootPassword: testSK,
 		Region: "us-east-1", Log: log,
 	})
 	if err != nil {

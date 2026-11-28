@@ -28,6 +28,7 @@ import (
 	"github.com/paps-jp/pinion/internal/hooks"
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/server"
+	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/topology"
 	"github.com/paps-jp/pinion/internal/version"
 )
@@ -247,10 +248,16 @@ func runServer(a *App, args []string) error {
 	if err != nil {
 		return usagef("%v", err)
 	}
+	parity := 0
+	if v := a.env("PINION_STORAGE_CLASS_STANDARD", "MINIO_STORAGE_CLASS_STANDARD"); v != "" {
+		if parity, err = erasure.ParseStorageClass(v); err != nil {
+			return usagef("PINION_STORAGE_CLASS_STANDARD: %v", err)
+		}
+	}
 	ctx, stop := signal.NotifyContext(a.Ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	inst, err := server.New(ctx, server.Config{
-		Drives: drives, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
+		Drives: drives, Parity: parity, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
@@ -340,6 +347,10 @@ func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, cr
 			"status": "ready", "version": version.Version, "endpoint": url, "dataDir": inst.Drive,
 			"rootUser": user, "credentials": credSource, "dev": dev,
 			"health": url + "/minio/health/ready", "protectionLevel": prot.Level,
+			"drives": inst.Drives,
+		}
+		if inst.Erasure != nil {
+			v["erasure"] = inst.Erasure
 		}
 		if consoleURL != "" {
 			v["console"] = consoleURL
@@ -365,7 +376,14 @@ func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, cr
 	if consoleURL != "" {
 		fmt.Fprintf(w, "  Console    : %s\n", consoleURL)
 	}
-	fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
+	if e := inst.Erasure; e != nil {
+		fmt.Fprintf(w, "  Data       : %d drives, %d set(s) of %d, EC:%d (%s ...)\n", len(inst.Drives), e.Sets, e.SetSize, e.Parity, inst.Drive)
+		for _, d := range e.FreshDrives {
+			fmt.Fprintf(w, "  New drive  : %s (empty; formatted as a replacement, needs healing)\n", d)
+		}
+	} else {
+		fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
+	}
 	if tlsInfo != "" {
 		fmt.Fprintf(w, "  TLS        : %s\n", tlsInfo)
 	}

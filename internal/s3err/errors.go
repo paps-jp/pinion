@@ -124,6 +124,9 @@ var (
 		"This feature is not available in this Pinion release yet; see docs/design-study.md for the roadmap.")
 	InternalError = def("InternalError", http.StatusInternalServerError,
 		"We encountered an internal error. Please try again.", "Check the server log for details.")
+	ServiceUnavailable = def("ServiceUnavailable", http.StatusServiceUnavailable,
+		"Not enough drives are online to serve the request (quorum lost). Please try again.",
+		"Check drive and node health with `pinion admin info` and bring failed drives back online.")
 
 	NoSuchBucketPolicy                        = def("NoSuchBucketPolicy", http.StatusNotFound, "The bucket policy does not exist.", "")
 	NoSuchCORSConfiguration                   = def("NoSuchCORSConfiguration", http.StatusNotFound, "The CORS configuration does not exist.", "")

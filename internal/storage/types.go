@@ -38,6 +38,10 @@ var (
 	ErrPreconditionFailed = errors.New("precondition failed")
 	ErrUnsupportedFormat  = errors.New("unsupported on-disk format")
 	ErrVersionNotFound    = errors.New("version not found")
+	// ErrReadQuorum and ErrWriteQuorum report that too few drives of an
+	// erasure set are online to read or write consistently.
+	ErrReadQuorum  = errors.New("read quorum not reached: too few drives online")
+	ErrWriteQuorum = errors.New("write quorum not reached: too few drives online")
 )
 
 // Bucket versioning states (S3 semantics). The empty string means the bucket

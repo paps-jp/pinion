@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package erasure
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+
+	ec "github.com/paps-jp/pinion/internal/erasure"
+	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/drive"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
+	"github.com/paps-jp/pinion/internal/topology"
+)
+
+// shardWriters opens one temporary file per drive and returns the writers
+// indexed by shard (Dist maps drive position -> shard).
+type shardWriters struct {
+	files []io.WriteCloser // by drive position
+	errs  []error          // by drive position
+	path  string
+}
+
+func (s *Set) openShardWriters(ctx context.Context, path string) *shardWriters {
+	sw := &shardWriters{files: make([]io.WriteCloser, len(s.drives)), path: path}
+	sw.errs = s.each(ctx, func(p int, d drive.Drive) error {
+		f, err := d.Create(ctx, path)
+		if err != nil {
+			return err
+		}
+		sw.files[p] = f
+		return nil
+	})
+	return sw
+}
+
+func (sw *shardWriters) byShard(e objmeta.EC) []io.Writer {
+	ws := make([]io.Writer, len(sw.files))
+	for p, f := range sw.files {
+		if f != nil && sw.errs[p] == nil {
+			ws[e.Dist[p]] = f
+		}
+	}
+	return ws
+}
+
+// close closes every writer and merges the encoder errors (by shard).
+func (sw *shardWriters) close(e objmeta.EC, shardErrs []error) {
+	for p, f := range sw.files {
+		if f == nil {
+			continue
+		}
+		if shardErrs != nil && shardErrs[e.Dist[p]] != nil && sw.errs[p] == nil {
+			sw.errs[p] = shardErrs[e.Dist[p]]
+		}
+		if err := f.Close(); err != nil && sw.errs[p] == nil {
+			sw.errs[p] = err
+		}
+	}
+}
+
+func (s *Set) removeAll(ctx context.Context, path string) {
+	s.each(ctx, func(_ int, d drive.Drive) error { return d.Remove(ctx, path) })
+}
+
+// encodeTo streams r into a temporary shard file on every drive. It returns
+// the size, MD5 and the per-drive errors.
+func (s *Set) encodeTo(ctx context.Context, r io.Reader, e objmeta.EC, path string) (int64, string, []error, error) {
+	c, err := s.coder(e.K, e.M)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	_, wq := quorums(e.K, e.M)
+	sw := s.openShardWriters(ctx, path)
+	res, err := c.EncodeStream(r, sw.byShard(e), int(e.BlockSize), wq)
+	sw.close(e, res.Errs)
+	if err == nil && countNil(sw.errs) < wq {
+		err = storage.ErrWriteQuorum
+	}
+	if err != nil {
+		s.removeAll(ctx, path)
+		if errors.Is(err, ec.ErrTooFewShards) {
+			err = storage.ErrWriteQuorum
+		}
+		return 0, "", nil, err
+	}
+	return res.Size, hex.EncodeToString(res.MD5), sw.errs, nil
+}
+
+func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader, opts storage.PutOptions) (storage.ObjectInfo, error) {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	e := s.ecFor(key)
+	tmp := tmpDir + "/up-" + topology.NewID()
+	size, md5hex, dataErrs, err := s.encodeTo(ctx, r, e, tmp)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	defer s.removeAll(ctx, tmp) // no-op once moved
+	var sums map[string]string
+	if opts.Checksums != nil {
+		sums = opts.Checksums()
+	}
+	file := "d-" + topology.NewID()
+	v := objmeta.Version{
+		Size: size, ETag: md5hex, ModTime: s.now(),
+		ContentType: opts.ContentType, UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
+		Checksums: sums, Tags: opts.Tags,
+		Parts: []objmeta.PartRef{{N: 1, Size: size, ETag: md5hex, File: file}},
+		EC:    &e,
+	}
+	if len(sums) > 0 {
+		v.ChecksumType = "FULL_OBJECT"
+	}
+	l := s.lockFor(bucketName, key)
+	l.Lock()
+	defer l.Unlock()
+	return s.commitLocked(ctx, b, key, v, opts, []move{{src: tmp, dst: file}}, dataErrs)
+}
+
+// move renames a temporary file into the object directory.
+type move struct{ src, dst string }
+
+// commitLocked installs v as the newest version of key. moves are applied on
+// every drive whose data write succeeded (dataErrs[p] == nil) before the new
+// metadata is written. The caller holds the key lock.
+func (s *Set) commitLocked(ctx context.Context, b *bucket, key string, v objmeta.Version, opts storage.PutOptions, moves []move, dataErrs []error) (storage.ObjectInfo, error) {
+	st, err := s.readMeta(ctx, b.info.Name, key)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	m := st.m
+	v, removed, err := objmeta.ApplyPut(m, v, b.versioning(), opts)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	dir := objDir(b.info.Name, key)
+	errs, _, err := s.writeMeta(ctx, b.info.Name, m, func(p int, d drive.Drive) error {
+		if dataErrs != nil && dataErrs[p] != nil {
+			return nil // metadata only; the shard is rebuilt by healing
+		}
+		for _, mv := range moves {
+			if err := d.Rename(ctx, mv.src, dir+"/"+mv.dst); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	// Count drives that hold both the data and the metadata.
+	good := 0
+	for p, e := range errs {
+		if e == nil && (dataErrs == nil || dataErrs[p] == nil) {
+			good++
+		}
+	}
+	_, wq := quorums(v.EC.K, v.EC.M)
+	if good < wq {
+		s.restoreMeta(ctx, b.info.Name, key, st.vote, errs)
+		for p, e := range errs {
+			if e == nil {
+				for _, mv := range moves {
+					_ = s.drives[p].Remove(ctx, dir+"/"+mv.dst)
+				}
+			}
+		}
+		return storage.ObjectInfo{}, storage.ErrWriteQuorum
+	}
+	if good < len(s.drives) {
+		s.partial(b.info.Name, key)
+	}
+	b.idx.Put(objmeta.EntryOf(m))
+	s.removeData(ctx, dir, objmeta.UnreferencedFiles(removed, m.Versions))
+	return v.Info(b.info.Name, key, true), nil
+}
+
+func (s *Set) removeData(ctx context.Context, dir string, files []string) {
+	if len(files) == 0 {
+		return
+	}
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		for _, f := range files {
+			_ = d.Remove(ctx, dir+"/"+f)
+		}
+		return nil
+	})
+}
+
+// commitMetaLocked writes m (already modified) and checks the quorum.
+func (s *Set) commitMetaLocked(ctx context.Context, b *bucket, m *objmeta.Meta, prev fileVote) error {
+	errs, _, err := s.writeMeta(ctx, b.info.Name, m, nil)
+	if err != nil {
+		return err
+	}
+	if countNil(errs) < s.writeQuorum() {
+		s.restoreMeta(ctx, b.info.Name, m.Key, prev, errs)
+		return storage.ErrWriteQuorum
+	}
+	if countNil(errs) < len(s.drives) {
+		s.partial(b.info.Name, m.Key)
+	}
+	if len(m.Versions) == 0 {
+		b.idx.Del(m.Key)
+	} else {
+		b.idx.Put(objmeta.EntryOf(m))
+	}
+	return nil
+}
+
+func (s *Set) statVersion(ctx context.Context, bucketName, key, vid string) (*objmeta.Meta, *objmeta.Version, bool, error) {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if _, ok := b.idx.Get(key); !ok {
+		if vid != "" {
+			return nil, nil, false, storage.ErrVersionNotFound
+		}
+		return nil, nil, false, storage.ErrObjectNotFound
+	}
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	v, latest, err := objmeta.FindVersion(st.m, vid)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if v.DeleteMarker {
+		return st.m, v, latest, &storage.DeleteMarkerError{VersionID: v.VersionID}
+	}
+	return st.m, v, latest, nil
+}
+
+func (s *Set) StatObject(ctx context.Context, bucketName, key, vid string) (storage.ObjectInfo, error) {
+	_, v, latest, err := s.statVersion(ctx, bucketName, key, vid)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	return v.Info(bucketName, key, latest), nil
+}
+
+func (s *Set) OpenObject(ctx context.Context, bucketName, key, vid string) (storage.Object, error) {
+	_, v, latest, err := s.statVersion(ctx, bucketName, key, vid)
+	if err != nil {
+		return nil, err
+	}
+	if v.EC == nil {
+		return nil, fmt.Errorf("object %s/%s version %s has no erasure information", bucketName, key, v.VersionID)
+	}
+	return &object{s: s, info: v.Info(bucketName, key, latest), bucket: bucketName, key: key,
+		dir: objDir(bucketName, key), parts: v.Parts, ec: *v.EC}, nil
+}
+
+func (s *Set) ListVersions(ctx context.Context, bucketName, key string) ([]storage.ObjectInfo, error) {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := b.idx.Get(key); !ok {
+		return nil, nil
+	}
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]storage.ObjectInfo, len(st.m.Versions))
+	for i := range st.m.Versions {
+		out[i] = st.m.Versions[i].Info(bucketName, key, i == 0)
+	}
+	return out, nil
+}
+
+func (s *Set) DeleteObject(ctx context.Context, bucketName, key string, opts storage.DeleteOptions) (storage.DeleteResult, error) {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return storage.DeleteResult{}, err
+	}
+	l := s.lockFor(bucketName, key)
+	l.Lock()
+	defer l.Unlock()
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return storage.DeleteResult{}, err
+	}
+	res, removed, err := objmeta.ApplyDelete(st.m, b.versioning(), opts, s.now())
+	if err != nil {
+		return storage.DeleteResult{}, err
+	}
+	if err := s.commitMetaLocked(ctx, b, st.m, st.vote); err != nil {
+		return storage.DeleteResult{}, err
+	}
+	if len(st.m.Versions) > 0 {
+		s.removeData(ctx, objDir(bucketName, key), objmeta.UnreferencedFiles(removed, st.m.Versions))
+	}
+	return res, nil
+}
+
+func (s *Set) PutObjectTags(ctx context.Context, bucketName, key, vid string, tags map[string]string) error {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return err
+	}
+	l := s.lockFor(bucketName, key)
+	l.Lock()
+	defer l.Unlock()
+	if _, ok := b.idx.Get(key); !ok {
+		return storage.ErrObjectNotFound
+	}
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return err
+	}
+	v, _, err := objmeta.FindVersion(st.m, vid)
+	if err != nil {
+		return err
+	}
+	if v.DeleteMarker {
+		return &storage.DeleteMarkerError{VersionID: v.VersionID}
+	}
+	v.Tags = tags
+	return s.commitMetaLocked(ctx, b, st.m, st.vote)
+}
+
+func (s *Set) ListKeys(_ context.Context, bucketName, prefix, after string, limit int, includeDeleted bool) ([]storage.ObjectInfo, error) {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return nil, err
+	}
+	es := b.idx.List(prefix, after, limit, includeDeleted)
+	out := make([]storage.ObjectInfo, len(es))
+	for i, e := range es {
+		out[i] = e.Info(bucketName)
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------- reading
+
+type object struct {
+	s      *Set
+	info   storage.ObjectInfo
+	bucket string
+	key    string
+	dir    string
+	parts  []objmeta.PartRef
+	ec     objmeta.EC
+}
+
+func (o *object) Info() storage.ObjectInfo { return o.info }
+func (o *object) Close() error             { return nil }
+
+func (o *object) Reader(offset, length int64) (io.ReadCloser, error) {
+	if offset < 0 || length < 0 || offset+length > o.info.Size {
+		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Size)
+	}
+	return o.s.newPartsReader(context.Background(), o.bucket, o.key, o.dir, o.parts, o.ec, offset, length)
+}
+
+// newPartsReader reads a range across the erasure-coded part files in dir.
+func (s *Set) newPartsReader(ctx context.Context, bucketName, key, dir string, parts []objmeta.PartRef, e objmeta.EC, offset, length int64) (io.ReadCloser, error) {
+	c, err := s.coder(e.K, e.M)
+	if err != nil {
+		return nil, err
+	}
+	return &partsReader{s: s, ctx: ctx, c: c, bucket: bucketName, key: key, dir: dir, parts: parts, ec: e,
+		offset: offset, remaining: length}, nil
+}
+
+type partsReader struct {
+	s         *Set
+	ctx       context.Context
+	c         *ec.Coder
+	bucket    string
+	key       string
+	dir       string
+	parts     []objmeta.PartRef
+	ec        objmeta.EC
+	idx       int
+	offset    int64 // within the remaining parts
+	remaining int64
+	cur       io.ReadCloser
+	curLeft   int64
+	reported  bool
+}
+
+func (r *partsReader) Read(p []byte) (int, error) {
+	for {
+		if r.remaining <= 0 {
+			return 0, io.EOF
+		}
+		if r.cur != nil && r.curLeft > 0 {
+			if int64(len(p)) > r.curLeft {
+				p = p[:r.curLeft]
+			}
+			n, err := r.cur.Read(p)
+			r.curLeft -= int64(n)
+			r.remaining -= int64(n)
+			if err == io.EOF {
+				if r.curLeft > 0 {
+					return n, io.ErrUnexpectedEOF
+				}
+				err = nil
+			}
+			if errors.Is(err, ec.ErrTooFewShards) {
+				err = fmt.Errorf("%w: %v", storage.ErrReadQuorum, err)
+			}
+			return n, err
+		}
+		if r.cur != nil {
+			r.cur.Close()
+			r.cur = nil
+		}
+		if r.idx >= len(r.parts) {
+			return 0, io.ErrUnexpectedEOF
+		}
+		part := r.parts[r.idx]
+		r.idx++
+		if r.offset >= part.Size {
+			r.offset -= part.Size
+			continue
+		}
+		n := min(part.Size-r.offset, r.remaining)
+		rd, err := r.openPart(part, r.offset, n)
+		if err != nil {
+			return 0, err
+		}
+		r.cur, r.curLeft = rd, n
+		r.offset = 0
+	}
+}
+
+func (r *partsReader) openPart(part objmeta.PartRef, off, n int64) (io.ReadCloser, error) {
+	pos := make([]int, len(r.ec.Dist)) // shard -> drive position
+	for p, sh := range r.ec.Dist {
+		pos[sh] = p
+	}
+	path := r.dir + "/" + part.File
+	return r.c.NewReader(ec.ReadOptions{
+		Layout: ec.Layout{Size: part.Size, K: r.ec.K, BlockSize: r.ec.BlockSize},
+		Offset: off, Length: n,
+		Open: func(shard int, off, n int64) (io.ReadCloser, error) {
+			return r.s.drives[pos[shard]].Open(r.ctx, path, off, n)
+		},
+		OnBad: func(int, error) {
+			if !r.reported {
+				r.reported = true
+				r.s.partial(r.bucket, r.key)
+			}
+		},
+	})
+}
+
+func (r *partsReader) Close() error {
+	if r.cur != nil {
+		return r.cur.Close()
+	}
+	return nil
+}

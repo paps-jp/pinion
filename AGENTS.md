@@ -18,7 +18,7 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 4. **Contracts are stable:** S3 error codes (`internal/s3err`), CLI exit codes
    (0 ok, 1 error, 2 usage), `--output json` field names, environment
    variables, and the on-disk format. Add fields; never rename or remove them.
-5. **On-disk format is versioned** (`topology.FormatVersion` = 2, object `metaVersion` = 2; v1 drives are upgraded in place and v1 metadata stays readable).
+5. **On-disk format is versioned** (single drives write format v2, erasure pools v3 — `topology.FormatVersion` = 3 is the newest readable; object `metaVersion` = 2; v1 drives are upgraded in place and v1 metadata stays readable).
    Readers refuse newer versions. Any format change needs a version bump and a
    migration plan.
 6. **Never commit data on a failed body.** Storage backends read the body to
@@ -35,7 +35,11 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/auth` | SigV4 verification and signing, aws-chunked decoding, body integrity |
 | `internal/checksum` | CRC32/CRC32C/CRC64NVME/SHA1/SHA256 flexible checksums |
 | `internal/storage` | object layer interfaces; `ClusterLayer` routes to sets and merges listings |
-| `internal/storage/disk` | single-drive set backend (format v1) |
+| `internal/storage/disk` | single-drive set backend (format v2) |
+| `internal/storage/erasure` | erasure-coded set backend on N drives (format v3): quorum metadata, shard files, multipart |
+| `internal/storage/objmeta` | meta.json model, versioning rules and the listing index shared by the backends |
+| `internal/storage/drive` | `Drive` interface (file operations) and the local implementation |
+| `internal/erasure` | Reed–Solomon codec over GF(2^8) and the bitrot-protected shard stream format |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
 | `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |
 | `internal/admin` | admin API `/pinion/admin/v1` (JSON, OpenAPI in `openapi.json`, copy in `docs/api/`) |

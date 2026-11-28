@@ -25,13 +25,18 @@ import (
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
+	"github.com/paps-jp/pinion/internal/storage/drive"
+	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/topology"
 	"github.com/paps-jp/pinion/internal/version"
 )
 
 // Config is the resolved server configuration.
 type Config struct {
-	Drives       []string
+	Drives []string
+	// Parity is the erasure parity for new objects (0 = default for the
+	// set size, or the parity the pool was formatted with).
+	Parity       int
 	RootUser     string
 	RootPassword string
 	// RootPasswordOld re-encrypts IAM data after a root password change.
@@ -70,8 +75,23 @@ type Instance struct {
 	IAM      *iam.Store
 	Scanner  *lifecycle.Scanner
 	Notifier *notify.Notifier
-	Drive    string
-	Started  time.Time
+	// Drive is the first drive (the data directory of a single-drive
+	// server); Drives lists all of them.
+	Drive   string
+	Drives  []string
+	Started time.Time
+	// Erasure is set when the server runs an erasure-coded pool.
+	Erasure *ErasureInfo
+	sets    []*erasure.Set
+}
+
+// ErasureInfo describes an erasure-coded pool.
+type ErasureInfo struct {
+	Sets    int `json:"sets"`
+	SetSize int `json:"setSize"`
+	Parity  int `json:"parity"`
+	// FreshDrives were empty at startup (replaced disks) and need healing.
+	FreshDrives []string `json:"freshDrives,omitempty"`
 }
 
 // ProtectionLevel describes how well the deployment protects data
@@ -83,62 +103,41 @@ type ProtectionLevel struct {
 
 // Protection returns the protection level of the topology.
 func (in *Instance) Protection() ProtectionLevel {
-	t := in.Layer.Topology()
-	drives := 0
-	for _, p := range t.Pools {
-		for _, s := range p.Sets {
-			drives += len(s.Drives)
-		}
-	}
-	if drives <= 1 {
+	if in.Erasure == nil {
 		return ProtectionLevel{0, "single drive, no redundancy: a disk failure loses data. Back up important buckets."}
 	}
-	return ProtectionLevel{1, "multiple drives"}
+	e := in.Erasure
+	return ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
+}
+
+// DriveStatus reports the health of every drive of an erasure pool (nil for
+// a single drive).
+func (in *Instance) DriveStatus(ctx context.Context) []erasure.DriveStatus {
+	var out []erasure.DriveStatus
+	for _, s := range in.sets {
+		out = append(out, s.DriveStatus(ctx)...)
+	}
+	return out
 }
 
 // New builds a server instance.
 func New(ctx context.Context, cfg Config) (*Instance, error) {
-	if len(cfg.Drives) == 0 {
-		return nil, errors.New("no data directory given")
-	}
-	if len(cfg.Drives) > 1 {
-		return nil, fmt.Errorf("%d drives were given, but this release supports a single drive; "+
-			"erasure coding across drives and nodes is planned for P2 (the data model is already cluster-ready)", len(cfg.Drives))
-	}
-	if strings.HasPrefix(cfg.Drives[0], "http://") || strings.HasPrefix(cfg.Drives[0], "https://") {
-		return nil, errors.New("distributed (multi-node) mode is planned for P2; give a local directory")
-	}
-	root, err := filepath.Abs(cfg.Drives[0])
+	lay, err := openLayout(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return nil, fmt.Errorf("create data directory: %w", err)
+	layer, root := lay.layer, lay.roots[0]
+	mirrors := []string{}
+	for _, r := range lay.roots[1:] {
+		mirrors = append(mirrors, filepath.Join(r, ".pinion.sys", "config", "iam.json"))
 	}
-	f, ok, err := disk.ReadFormat(root)
-	if err != nil {
-		return nil, err
-	}
-	depID := topology.NewID()
-	if ok {
-		depID = f.DeploymentID
-	}
-	topo := topology.NewSingleDrive(root, depID)
-	factory, err := ext.Backend("disk")
-	if err != nil {
-		return nil, err
-	}
-	set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync})
-	if err != nil {
-		return nil, err
-	}
-	layer := storage.NewClusterLayer(topo, []storage.SetBackend{set})
 	var events ext.EventSink = ext.NopSink{}
 	if cfg.EventLog {
 		events = ext.LogSink{Logger: cfg.Log}
 	}
 	store, err := iam.Open(iam.Options{
 		Path:          filepath.Join(root, ".pinion.sys", "config", "iam.json"),
+		Mirrors:       mirrors,
 		RootAccessKey: cfg.RootUser, RootSecretKey: cfg.RootPassword, OldRootSecret: cfg.RootPasswordOld,
 	})
 	if err != nil {
@@ -160,7 +159,8 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		MetricsToken:     cfg.MetricsToken,
 	}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
-	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Started: time.Now()}
+	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.roots,
+		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets}
 	h.ExtraMetrics = in.writeMetrics
 	h.Hooks = cfg.Hooks
 	if len(cfg.NotifyTargets) > 0 {
@@ -192,6 +192,102 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		}
 	}
 	return in, nil
+}
+
+// layout is the opened storage.
+type layout struct {
+	layer   *storage.ClusterLayer
+	roots   []string // local drive directories
+	erasure *ErasureInfo
+	sets    []*erasure.Set
+}
+
+func openLayout(ctx context.Context, cfg Config) (*layout, error) {
+	if len(cfg.Drives) == 0 {
+		return nil, errors.New("no data directory given")
+	}
+	var roots []string
+	for _, d := range cfg.Drives {
+		if strings.HasPrefix(d, "http://") || strings.HasPrefix(d, "https://") {
+			return nil, errors.New("distributed (multi-node) mode is not available yet; give local directories")
+		}
+		root, err := filepath.Abs(d)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return nil, fmt.Errorf("create data directory: %w", err)
+		}
+		roots = append(roots, root)
+	}
+	if len(roots) == 1 {
+		root := roots[0]
+		f, ok, err := disk.ReadFormat(root)
+		if err != nil {
+			return nil, err
+		}
+		depID := topology.NewID()
+		if ok {
+			depID = f.DeploymentID
+		}
+		topo := topology.NewSingleDrive(root, depID)
+		factory, err := ext.Backend("disk")
+		if err != nil {
+			return nil, err
+		}
+		set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync})
+		if err != nil {
+			return nil, err
+		}
+		return &layout{layer: storage.NewClusterLayer(topo, []storage.SetBackend{set}), roots: roots}, nil
+	}
+	setSize, err := erasure.SetSize(len(roots))
+	if err != nil {
+		return nil, err
+	}
+	parity := cfg.Parity
+	if parity == 0 {
+		parity = erasure.DefaultParity(setSize)
+	}
+	drives := make([]drive.Drive, len(roots))
+	for i, r := range roots {
+		d, err := drive.NewLocal(r, cfg.Fsync)
+		if err != nil {
+			return nil, err
+		}
+		drives[i] = d
+	}
+	pf, err := erasure.LoadPool(ctx, drives, setSize, parity)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Parity == 0 {
+		parity = pf.Layout.Parity
+	}
+	if parity < 1 || parity > setSize/2 {
+		return nil, fmt.Errorf("parity EC:%d is invalid for sets of %d drives (1 to %d)", parity, setSize, setSize/2)
+	}
+	topo := topology.NewErasure(roots, setSize, parity, pf.DeploymentID)
+	info := &ErasureInfo{Sets: len(roots) / setSize, SetSize: setSize, Parity: parity}
+	for _, i := range pf.Fresh {
+		info.FreshDrives = append(info.FreshDrives, roots[i])
+	}
+	if cfg.Log != nil {
+		for _, i := range pf.Offline {
+			cfg.Log.Warn("drive offline at startup", "drive", roots[i])
+		}
+	}
+	var backends []storage.SetBackend
+	var sets []*erasure.Set
+	for si := 0; si < info.Sets; si++ {
+		s, err := erasure.Open(ctx, si, drives[si*setSize:(si+1)*setSize], erasure.Options{Parity: parity, Log: cfg.Log})
+		if err != nil {
+			return nil, fmt.Errorf("open erasure set %d: %w", si+1, err)
+		}
+		sets = append(sets, s)
+		backends = append(backends, s)
+	}
+	return &layout{layer: storage.NewClusterLayer(topo, backends), roots: roots, erasure: info, sets: sets}, nil
 }
 
 func (in *Instance) ensureBucket(ctx context.Context, b string) error {
@@ -249,12 +345,17 @@ func (in *Instance) seed(ctx context.Context, dir string) error {
 func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 	bs, _ := in.Layer.ListBuckets(ctx)
 	prot := in.Protection()
-	return map[string]any{
+	m := map[string]any{
 		"version": version.Version, "commit": version.Commit, "deploymentId": in.Layer.Topology().DeploymentID,
 		"formatVersion": topology.FormatVersion, "region": region, "uptimeSeconds": int64(time.Since(in.Started).Seconds()),
-		"drives": []string{in.Drive}, "buckets": len(bs), "users": len(in.IAM.ListUsers()),
+		"drives": in.Drives, "buckets": len(bs), "users": len(in.IAM.ListUsers()),
 		"protectionLevel": prot.Level, "protection": prot.Summary,
 	}
+	if in.Erasure != nil {
+		m["erasure"] = in.Erasure
+		m["driveStatus"] = in.DriveStatus(ctx)
+	}
+	return m
 }
 
 // ShutdownTimeout bounds graceful shutdown.
@@ -265,11 +366,24 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 	w.Gauge("pinion_build_info", "Build information.", 1, "version", version.Version, "commit", version.Commit)
 	w.Gauge("pinion_protection_level", "Data protection level 0-4 (docs/design-study.md 7.4).", float64(in.Protection().Level))
 	w.Gauge("pinion_iam_users", "Number of IAM users.", float64(len(in.IAM.ListUsers())))
-	if total, free, err := metrics.DiskUsage(in.Drive); err == nil {
-		w.Gauge("pinion_drive_total_bytes", "Drive capacity.", float64(total), "drive", in.Drive)
-		w.Gauge("pinion_drive_free_bytes", "Free bytes on the drive.", float64(free), "drive", in.Drive)
-		w.Gauge("minio_node_drive_total_bytes", "Drive capacity (MinIO-compatible name).", float64(total), "drive", in.Drive)
-		w.Gauge("minio_node_drive_free_bytes", "Free bytes (MinIO-compatible name).", float64(free), "drive", in.Drive)
+	online := map[string]bool{}
+	for _, ds := range in.DriveStatus(ctx) {
+		online[ds.Endpoint] = ds.Online
+	}
+	for _, d := range in.Drives {
+		if total, free, err := metrics.DiskUsage(d); err == nil {
+			w.Gauge("pinion_drive_total_bytes", "Drive capacity.", float64(total), "drive", d)
+			w.Gauge("pinion_drive_free_bytes", "Free bytes on the drive.", float64(free), "drive", d)
+			w.Gauge("minio_node_drive_total_bytes", "Drive capacity (MinIO-compatible name).", float64(total), "drive", d)
+			w.Gauge("minio_node_drive_free_bytes", "Free bytes (MinIO-compatible name).", float64(free), "drive", d)
+		}
+		if in.Erasure != nil {
+			up := 0.0
+			if online[d] {
+				up = 1
+			}
+			w.Gauge("pinion_drive_online", "1 when the drive is online.", up, "drive", d)
+		}
 	}
 	bs, _ := in.Layer.ListBuckets(ctx)
 	w.Gauge("pinion_buckets", "Number of buckets.", float64(len(bs)))

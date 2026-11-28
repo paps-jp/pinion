@@ -27,6 +27,11 @@ jobs:
       - name: race
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./...
+      - name: S3 suite on erasure pools (4 and 8 drives)
+        if: runner.os == 'Linux'
+        run: |
+          PINION_TEST_DRIVES=4 go test -race -count=1 ./internal/s3/
+          PINION_TEST_DRIVES=8 go test -count=1 ./internal/s3/
 
   docker-and-action:
     runs-on: ubuntu-latest

@@ -1,0 +1,658 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Package erasure implements a storage.SetBackend that stores every object
+// across the N drives of an erasure set with Reed–Solomon coding (k data +
+// m parity shards), so the set survives the loss of up to m drives.
+//
+// Layout on every drive of the set (format v3):
+//
+//	.pinion.sys/format.json                                 drive identity and pool layout
+//	.pinion.sys/tmp/                                        in-flight writes
+//	.pinion.sys/multipart/<id>/upload.json, part-NNNNN.json multipart uploads
+//	buckets/bkt-<name>/bucket.json                          bucket metadata (replicated)
+//	buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json all versions of a key (replicated)
+//	buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>    one shard file per drive
+//
+// meta.json is the same v2 document as on single drives (internal/storage/
+// objmeta) with an "ec" section per version, and it is byte-identical on
+// every drive. Reads pick the copy that at least k drives agree on; writes
+// succeed when the data and metadata reached the write quorum (k drives, or
+// k+1 when k == m) and are rolled back otherwise.
+package erasure
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"hash/crc32"
+	"hash/fnv"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	ec "github.com/paps-jp/pinion/internal/erasure"
+	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/drive"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
+	"github.com/paps-jp/pinion/internal/topology"
+)
+
+const (
+	sysDir        = ".pinion.sys"
+	tmpDir        = sysDir + "/tmp"
+	mpDir         = sysDir + "/multipart"
+	bucketsDir    = "buckets"
+	bucketPrefix  = "bkt-"
+	metaFile      = "meta.json"
+	bucketVersion = 2
+)
+
+// Options configures a set.
+type Options struct {
+	// Parity is the number of parity shards for new objects.
+	Parity int
+	// BlockSize overrides the erasure block size (tests).
+	BlockSize int
+	// Now overrides the clock (tests).
+	Now func() time.Time
+	Log *slog.Logger
+	// OnPartial is called when a write reached the quorum but missed some
+	// drives, or a read found a damaged shard; the key needs healing.
+	OnPartial func(bucket, key string)
+}
+
+// Set is an erasure-coded storage.SetBackend.
+type Set struct {
+	index  int
+	drives []drive.Drive
+	opts   Options
+	coders sync.Map // "k+m" -> *ec.Coder
+
+	mu      sync.RWMutex
+	buckets map[string]*bucket
+
+	locks [256]sync.Mutex
+
+	upMu    sync.Mutex
+	uploads map[string]*upload
+}
+
+type bucket struct {
+	info storage.BucketInfo
+	idx  *objmeta.Index
+
+	cfgMu sync.RWMutex
+	cfg   storage.BucketConfig
+}
+
+func (b *bucket) versioning() string {
+	b.cfgMu.RLock()
+	defer b.cfgMu.RUnlock()
+	return b.cfg.Versioning
+}
+
+var _ storage.SetBackend = (*Set)(nil)
+
+// Open opens the erasure set made of drives (already formatted by LoadPool).
+func Open(ctx context.Context, index int, drives []drive.Drive, opts Options) (*Set, error) {
+	n := len(drives)
+	if n < 2 {
+		return nil, fmt.Errorf("an erasure set needs at least 2 drives, got %d", n)
+	}
+	if opts.Parity < 1 || opts.Parity > n/2 {
+		return nil, fmt.Errorf("parity EC:%d is invalid for a set of %d drives (1 to %d)", opts.Parity, n, n/2)
+	}
+	if opts.BlockSize <= 0 {
+		opts.BlockSize = ec.BlockSize
+	}
+	if opts.Log == nil {
+		opts.Log = slog.New(slog.DiscardHandler)
+	}
+	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{}}
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		if err := d.Remove(ctx, tmpDir); err != nil {
+			return err
+		}
+		if err := d.WriteFile(ctx, tmpDir+"/.keep", nil); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err := s.loadBuckets(ctx); err != nil {
+		return nil, err
+	}
+	if err := s.loadUploads(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Drives returns the drives of the set in order.
+func (s *Set) Drives() []drive.Drive { return s.drives }
+
+// Parity returns the parity used for new objects.
+func (s *Set) Parity() int { return s.opts.Parity }
+
+func (s *Set) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Set) coder(k, m int) (*ec.Coder, error) {
+	key := fmt.Sprintf("%d+%d", k, m)
+	if c, ok := s.coders.Load(key); ok {
+		return c.(*ec.Coder), nil
+	}
+	c, err := ec.New(k, m)
+	if err != nil {
+		return nil, err
+	}
+	s.coders.Store(key, c)
+	return c, nil
+}
+
+// quorums returns the read and write quorum for k+m.
+func quorums(k, m int) (read, write int) {
+	write = k
+	if k == m {
+		write = k + 1
+	}
+	return k, write
+}
+
+func (s *Set) writeQuorum() int {
+	_, w := quorums(len(s.drives)-s.opts.Parity, s.opts.Parity)
+	return w
+}
+
+func (s *Set) readQuorum() int {
+	r, _ := quorums(len(s.drives)-s.opts.Parity, s.opts.Parity)
+	return r
+}
+
+// ecFor returns the coding parameters of a new object. The shards are
+// rotated by a hash of the key so parity is spread over all drives.
+func (s *Set) ecFor(key string) objmeta.EC {
+	n := len(s.drives)
+	rot := int(crc32.ChecksumIEEE([]byte(key)) % uint32(n))
+	dist := make([]int, n)
+	for p := range dist {
+		dist[p] = (p + rot) % n
+	}
+	return objmeta.EC{K: n - s.opts.Parity, M: s.opts.Parity, BlockSize: int64(s.opts.BlockSize), Dist: dist}
+}
+
+// each runs fn on every drive in parallel and returns the errors by position.
+func (s *Set) each(ctx context.Context, fn func(p int, d drive.Drive) error) []error {
+	errs := make([]error, len(s.drives))
+	var wg sync.WaitGroup
+	for p, d := range s.drives {
+		wg.Add(1)
+		go func(p int, d drive.Drive) {
+			defer wg.Done()
+			errs[p] = fn(p, d)
+		}(p, d)
+	}
+	wg.Wait()
+	return errs
+}
+
+func countNil(errs []error) int {
+	n := 0
+	for _, e := range errs {
+		if e == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func bucketDir(b string) string { return bucketsDir + "/" + bucketPrefix + b }
+
+func objDir(b, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	h := hex.EncodeToString(sum[:])
+	return bucketDir(b) + "/objects/" + h[:2] + "/" + h
+}
+
+func (s *Set) lockFor(b, key string) *sync.Mutex {
+	h := fnv.New32a()
+	h.Write([]byte(b))
+	h.Write([]byte{0})
+	h.Write([]byte(key))
+	return &s.locks[h.Sum32()%uint32(len(s.locks))]
+}
+
+func (s *Set) getBucket(name string) (*bucket, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	b, ok := s.buckets[name]
+	if !ok {
+		return nil, storage.ErrBucketNotFound
+	}
+	return b, nil
+}
+
+func (s *Set) partial(bucket, key string) {
+	if s.opts.OnPartial != nil {
+		s.opts.OnPartial(bucket, key)
+	}
+}
+
+// ---------------------------------------------------------------- quorum reads
+
+// fileVote reads a small file from every drive and returns the content that
+// at least readQuorum drives agree on. found reports drives that have the
+// file (with any content); missing counts drives where it does not exist.
+type fileVote struct {
+	raw     []byte
+	have    []bool // drive holds the winning content
+	present []bool // drive holds some content
+	raws    [][]byte
+	missing int
+	failed  int
+}
+
+func (s *Set) vote(ctx context.Context, path string) fileVote {
+	n := len(s.drives)
+	v := fileVote{have: make([]bool, n), present: make([]bool, n), raws: make([][]byte, n)}
+	errs := s.each(ctx, func(p int, d drive.Drive) error {
+		raw, err := d.ReadFile(ctx, path)
+		if err == nil {
+			v.raws[p] = raw
+		}
+		return err
+	})
+	counts := map[string]int{}
+	for p, err := range errs {
+		switch {
+		case err == nil:
+			v.present[p] = true
+			counts[string(v.raws[p])]++
+		case drive.IsNotFound(err):
+			v.missing++
+		default:
+			v.failed++
+		}
+	}
+	best, bestN := "", 0
+	for c, k := range counts {
+		if k > bestN || k == bestN && c > best {
+			best, bestN = c, k
+		}
+	}
+	if bestN > 0 {
+		v.raw = []byte(best)
+		for p := range v.raws {
+			v.have[p] = v.present[p] && string(v.raws[p]) == best
+		}
+	}
+	return v
+}
+
+func (v fileVote) votes() int {
+	n := 0
+	for _, h := range v.have {
+		if h {
+			n++
+		}
+	}
+	return n
+}
+
+// metaState is the resolved metadata of a key.
+type metaState struct {
+	m    *objmeta.Meta
+	vote fileVote
+}
+
+// readMeta resolves the metadata of a key. A key that no quorum of drives
+// holds is reported as not found (empty meta); disagreeing drives without a
+// quorum yield ErrReadQuorum.
+func (s *Set) readMeta(ctx context.Context, bucketName, key string) (metaState, error) {
+	dir := objDir(bucketName, key)
+	v := s.vote(ctx, dir+"/"+metaFile)
+	n := len(s.drives)
+	rq := s.readQuorum()
+	if v.votes() >= rq {
+		m, err := objmeta.Parse(v.raw, dir)
+		if err != nil {
+			return metaState{}, err
+		}
+		if v.votes() < n {
+			s.partial(bucketName, key)
+		}
+		return metaState{m: m, vote: v}, nil
+	}
+	if n-v.missing < rq {
+		if v.missing < n {
+			s.partial(bucketName, key)
+		}
+		return metaState{m: &objmeta.Meta{V: objmeta.MetaVersion, Key: key}, vote: v}, nil
+	}
+	return metaState{}, storage.ErrReadQuorum
+}
+
+// writeMeta stores m on every drive (removing the object directory when no
+// versions remain) after running pre on each drive, and returns per-drive
+// errors. pre may be nil.
+func (s *Set) writeMeta(ctx context.Context, bucketName string, m *objmeta.Meta, pre func(p int, d drive.Drive) error) ([]error, []byte, error) {
+	dir := objDir(bucketName, m.Key)
+	if len(m.Versions) == 0 {
+		errs := s.each(ctx, func(p int, d drive.Drive) error {
+			if pre != nil {
+				if err := pre(p, d); err != nil {
+					return err
+				}
+			}
+			return d.Remove(ctx, dir)
+		})
+		return errs, nil, nil
+	}
+	raw, err := objmeta.Marshal(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	errs := s.each(ctx, func(p int, d drive.Drive) error {
+		if pre != nil {
+			if err := pre(p, d); err != nil {
+				return err
+			}
+		}
+		return d.WriteFile(ctx, dir+"/"+metaFile, raw)
+	})
+	return errs, raw, nil
+}
+
+// restoreMeta puts back the previous metadata on the drives listed in ok.
+func (s *Set) restoreMeta(ctx context.Context, bucketName, key string, prev fileVote, ok []error) {
+	dir := objDir(bucketName, key)
+	for p, err := range ok {
+		if err != nil {
+			continue
+		}
+		d := s.drives[p]
+		if prev.present[p] {
+			_ = d.WriteFile(ctx, dir+"/"+metaFile, prev.raws[p])
+		} else {
+			_ = d.Remove(ctx, dir+"/"+metaFile)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- buckets
+
+type bucketFile struct {
+	V       int                  `json:"v"`
+	Name    string               `json:"name"`
+	Created time.Time            `json:"created"`
+	Config  storage.BucketConfig `json:"config"`
+}
+
+func (s *Set) loadBuckets(ctx context.Context) error {
+	var mu sync.Mutex
+	names := map[string]bool{}
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		ents, err := d.List(ctx, bucketsDir)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range ents {
+			if e.Dir && strings.HasPrefix(e.Name, bucketPrefix) {
+				names[strings.TrimPrefix(e.Name, bucketPrefix)] = true
+			}
+		}
+		return nil
+	})
+	rq := s.readQuorum()
+	for name := range names {
+		v := s.vote(ctx, bucketDir(name)+"/bucket.json")
+		if v.votes() < rq {
+			present := 0
+			for _, p := range v.present {
+				if p {
+					present++
+				}
+			}
+			if present < rq {
+				s.opts.Log.Warn("bucket exists on too few drives; ignoring it until healed", "bucket", name, "drives", present)
+				continue
+			}
+		}
+		var bf bucketFile
+		if err := json.Unmarshal(v.raw, &bf); err != nil {
+			return fmt.Errorf("parse bucket metadata of %s: %w", name, err)
+		}
+		if bf.V > bucketVersion {
+			return fmt.Errorf("%w: bucket %s uses version %d", storage.ErrUnsupportedFormat, bf.Name, bf.V)
+		}
+		b := &bucket{info: storage.BucketInfo{Name: bf.Name, Created: bf.Created}, idx: &objmeta.Index{}, cfg: bf.Config}
+		es, err := s.scanObjects(ctx, bf.Name)
+		if err != nil {
+			return err
+		}
+		b.idx.Load(es)
+		s.buckets[bf.Name] = b
+	}
+	return nil
+}
+
+// scanObjects rebuilds the index of a bucket from the metadata on the drives.
+func (s *Set) scanObjects(ctx context.Context, name string) ([]objmeta.Entry, error) {
+	root := bucketDir(name) + "/objects"
+	var mu sync.Mutex
+	dirs := map[string]bool{}
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		shards, err := d.List(ctx, root)
+		if err != nil {
+			return err
+		}
+		for _, sh := range shards {
+			if !sh.Dir {
+				continue
+			}
+			objs, err := d.List(ctx, root+"/"+sh.Name)
+			if err != nil {
+				continue
+			}
+			mu.Lock()
+			for _, o := range objs {
+				if o.Dir {
+					dirs[sh.Name+"/"+o.Name] = true
+				}
+			}
+			mu.Unlock()
+		}
+		return nil
+	})
+	rq := s.readQuorum()
+	var es []objmeta.Entry
+	for rel := range dirs {
+		dir := root + "/" + rel
+		v := s.vote(ctx, dir+"/"+metaFile)
+		if v.votes() < rq {
+			continue // partial write or delete; healing resolves it
+		}
+		m, err := objmeta.Parse(v.raw, dir)
+		if err != nil {
+			return nil, err
+		}
+		if len(m.Versions) == 0 {
+			continue
+		}
+		if v.votes() < len(s.drives) {
+			s.partial(name, m.Key)
+		}
+		es = append(es, objmeta.EntryOf(m))
+	}
+	return es, nil
+}
+
+func (s *Set) writeBucketFile(ctx context.Context, b *bucket) error {
+	b.cfgMu.RLock()
+	raw, err := json.Marshal(bucketFile{V: bucketVersion, Name: b.info.Name, Created: b.info.Created, Config: b.cfg})
+	b.cfgMu.RUnlock()
+	if err != nil {
+		return err
+	}
+	errs := s.each(ctx, func(_ int, d drive.Drive) error {
+		return d.WriteFile(ctx, bucketDir(b.info.Name)+"/bucket.json", raw)
+	})
+	if countNil(errs) < s.writeQuorum() {
+		return storage.ErrWriteQuorum
+	}
+	return nil
+}
+
+func (s *Set) MakeBucket(ctx context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.buckets[name]; ok {
+		return storage.ErrBucketExists
+	}
+	b := &bucket{info: storage.BucketInfo{Name: name, Created: s.now()}, idx: &objmeta.Index{}}
+	if err := s.writeBucketFile(ctx, b); err != nil {
+		s.each(ctx, func(_ int, d drive.Drive) error { return d.Remove(ctx, bucketDir(name)) })
+		return err
+	}
+	s.buckets[name] = b
+	return nil
+}
+
+func (s *Set) DeleteBucket(ctx context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.buckets[name]
+	if !ok {
+		return storage.ErrBucketNotFound
+	}
+	if b.idx.Len() > 0 {
+		return storage.ErrBucketNotEmpty
+	}
+	s.upMu.Lock()
+	for id, u := range s.uploads {
+		if u.Bucket == name {
+			s.each(ctx, func(_ int, d drive.Drive) error { return d.Remove(ctx, mpDir+"/"+id) })
+			delete(s.uploads, id)
+		}
+	}
+	s.upMu.Unlock()
+	// Rename first so a half-deleted bucket is never visible after a crash.
+	trash := tmpDir + "/rb-" + topology.NewID()
+	errs := s.each(ctx, func(_ int, d drive.Drive) error {
+		if err := d.Rename(ctx, bucketDir(name), trash); err != nil && !drive.IsNotFound(err) {
+			return err
+		}
+		return d.Remove(ctx, trash)
+	})
+	if countNil(errs) < s.writeQuorum() {
+		return storage.ErrWriteQuorum
+	}
+	delete(s.buckets, name)
+	return nil
+}
+
+func (s *Set) BucketInfo(_ context.Context, name string) (storage.BucketInfo, error) {
+	b, err := s.getBucket(name)
+	if err != nil {
+		return storage.BucketInfo{}, err
+	}
+	return b.info, nil
+}
+
+func (s *Set) ListBuckets(context.Context) ([]storage.BucketInfo, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]storage.BucketInfo, 0, len(s.buckets))
+	for _, b := range s.buckets {
+		out = append(out, b.info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (s *Set) BucketEmpty(_ context.Context, name string) (bool, error) {
+	b, err := s.getBucket(name)
+	if err != nil {
+		return false, err
+	}
+	return b.idx.Len() == 0, nil
+}
+
+func (s *Set) GetBucketConfig(_ context.Context, name string) (storage.BucketConfig, error) {
+	b, err := s.getBucket(name)
+	if err != nil {
+		return storage.BucketConfig{}, err
+	}
+	b.cfgMu.RLock()
+	defer b.cfgMu.RUnlock()
+	return b.cfg, nil
+}
+
+func (s *Set) PutBucketConfig(ctx context.Context, name string, cfg storage.BucketConfig) error {
+	b, err := s.getBucket(name)
+	if err != nil {
+		return err
+	}
+	b.cfgMu.Lock()
+	old := b.cfg
+	b.cfg = cfg
+	b.cfgMu.Unlock()
+	if err := s.writeBucketFile(ctx, b); err != nil {
+		b.cfgMu.Lock()
+		b.cfg = old
+		b.cfgMu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// BucketUsage implements storage.UsageReporter.
+func (s *Set) BucketUsage(bucket string) (objects, bytes int64, err error) {
+	b, err := s.getBucket(bucket)
+	if err != nil {
+		return 0, 0, err
+	}
+	o, n := b.idx.Usage()
+	return o, n, nil
+}
+
+// DriveStatus describes one drive of the set.
+type DriveStatus struct {
+	Set      int    `json:"set"`
+	Index    int    `json:"index"`
+	Endpoint string `json:"endpoint"`
+	Online   bool   `json:"online"`
+	Total    uint64 `json:"total"`
+	Free     uint64 `json:"free"`
+	Error    string `json:"error,omitempty"`
+}
+
+// DriveStatus reports the health of every drive.
+func (s *Set) DriveStatus(ctx context.Context) []DriveStatus {
+	out := make([]DriveStatus, len(s.drives))
+	s.each(ctx, func(p int, d drive.Drive) error {
+		ds := DriveStatus{Set: s.index, Index: p, Endpoint: d.String()}
+		info, err := d.Info(ctx)
+		if err == nil {
+			// A drive is online when it answers and its format is readable.
+			if _, err = d.Stat(ctx, formatPath); err == nil {
+				ds.Online, ds.Total, ds.Free = true, info.Total, info.Free
+			}
+		}
+		if err != nil {
+			ds.Error = err.Error()
+		}
+		out[p] = ds
+		return nil
+	})
+	return out
+}

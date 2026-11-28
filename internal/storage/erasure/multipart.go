@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package erasure
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/paps-jp/pinion/internal/checksum"
+	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/drive"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
+	"github.com/paps-jp/pinion/internal/topology"
+)
+
+// upload is the content of upload.json: the upload and its coding, fixed at
+// creation so every part uses the same shard distribution.
+type upload struct {
+	storage.UploadInfo
+	EC objmeta.EC `json:"ec"`
+}
+
+type partFile struct {
+	storage.PartInfo
+	File string `json:"file"`
+}
+
+func uploadDir(id string) string { return mpDir + "/" + id }
+
+func partJSON(n int) string { return fmt.Sprintf("part-%05d.json", n) }
+
+func (s *Set) loadUploads(ctx context.Context) error {
+	var mu sync.Mutex
+	ids := map[string]bool{}
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		ents, err := d.List(ctx, mpDir)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		for _, e := range ents {
+			if e.Dir {
+				ids[e.Name] = true
+			}
+		}
+		mu.Unlock()
+		return nil
+	})
+	rq := s.readQuorum()
+	for id := range ids {
+		v := s.vote(ctx, uploadDir(id)+"/upload.json")
+		if v.votes() < rq {
+			s.removeAll(ctx, uploadDir(id))
+			continue
+		}
+		var u upload
+		if err := json.Unmarshal(v.raw, &u); err != nil {
+			return fmt.Errorf("corrupt upload %s: %w", id, err)
+		}
+		if _, ok := s.buckets[u.Bucket]; !ok {
+			s.removeAll(ctx, uploadDir(id))
+			continue
+		}
+		s.uploads[u.UploadID] = &u
+	}
+	return nil
+}
+
+func (s *Set) upload(bucket, key, id string) (*upload, error) {
+	s.upMu.Lock()
+	defer s.upMu.Unlock()
+	u, ok := s.uploads[id]
+	if !ok || u.Bucket != bucket || u.Key != key {
+		return nil, storage.ErrUploadNotFound
+	}
+	return u, nil
+}
+
+func (s *Set) NewMultipartUpload(ctx context.Context, bucket, key string, opts storage.PutOptions) (storage.UploadInfo, error) {
+	if _, err := s.getBucket(bucket); err != nil {
+		return storage.UploadInfo{}, err
+	}
+	u := &upload{UploadInfo: storage.UploadInfo{
+		Bucket: bucket, Key: key, UploadID: topology.NewID() + topology.NewID()[:16],
+		Initiated: s.now(), ContentType: opts.ContentType,
+		UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
+		ChecksumAlgorithm: opts.ChecksumAlgorithm, ChecksumType: opts.ChecksumType, Tags: opts.Tags,
+	}, EC: s.ecFor(key)}
+	raw, err := json.Marshal(u)
+	if err != nil {
+		return storage.UploadInfo{}, err
+	}
+	errs := s.each(ctx, func(_ int, d drive.Drive) error {
+		return d.WriteFile(ctx, uploadDir(u.UploadID)+"/upload.json", raw)
+	})
+	if countNil(errs) < s.writeQuorum() {
+		s.removeAll(ctx, uploadDir(u.UploadID))
+		return storage.UploadInfo{}, storage.ErrWriteQuorum
+	}
+	s.upMu.Lock()
+	s.uploads[u.UploadID] = u
+	s.upMu.Unlock()
+	return u.UploadInfo, nil
+}
+
+func (s *Set) GetUpload(_ context.Context, bucket, key, id string) (storage.UploadInfo, error) {
+	u, err := s.upload(bucket, key, id)
+	if err != nil {
+		return storage.UploadInfo{}, err
+	}
+	return u.UploadInfo, nil
+}
+
+func (s *Set) PutObjectPart(ctx context.Context, bucket, key, id string, n int, r io.Reader, sums func() map[string]string) (storage.PartInfo, error) {
+	u, err := s.upload(bucket, key, id)
+	if err != nil {
+		return storage.PartInfo{}, err
+	}
+	tmp := tmpDir + "/part-" + topology.NewID()
+	size, md5hex, dataErrs, err := s.encodeTo(ctx, r, u.EC, tmp)
+	if err != nil {
+		return storage.PartInfo{}, err
+	}
+	defer s.removeAll(ctx, tmp)
+	pi := storage.PartInfo{Number: n, Size: size, ETag: md5hex, ModTime: s.now()}
+	if sums != nil {
+		pi.Checksums = sums()
+	}
+	l := s.lockFor(bucket, key)
+	l.Lock()
+	defer l.Unlock()
+	if _, err := s.upload(bucket, key, id); err != nil { // completed or aborted meanwhile
+		return storage.PartInfo{}, err
+	}
+	dir := uploadDir(id)
+	old, _ := s.readParts(ctx, dir)
+	pf := partFile{PartInfo: pi, File: fmt.Sprintf("part-%05d-%s", n, topology.NewID())}
+	raw, err := json.Marshal(pf)
+	if err != nil {
+		return storage.PartInfo{}, err
+	}
+	errs := s.each(ctx, func(p int, d drive.Drive) error {
+		if dataErrs[p] != nil {
+			return dataErrs[p]
+		}
+		if err := d.Rename(ctx, tmp, dir+"/"+pf.File); err != nil {
+			return err
+		}
+		return d.WriteFile(ctx, dir+"/"+partJSON(n), raw)
+	})
+	_, wq := quorums(u.EC.K, u.EC.M)
+	if countNil(errs) < wq {
+		return storage.PartInfo{}, storage.ErrWriteQuorum
+	}
+	if o, ok := old[n]; ok && o.File != pf.File {
+		s.removeAll(ctx, dir+"/"+o.File)
+	}
+	return pi, nil
+}
+
+// readParts resolves the part list of an upload by quorum.
+func (s *Set) readParts(ctx context.Context, dir string) (map[int]*partFile, error) {
+	var mu sync.Mutex
+	nums := map[int]bool{}
+	errs := s.each(ctx, func(_ int, d drive.Drive) error {
+		ents, err := d.List(ctx, dir)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range ents {
+			name := e.Name
+			if !strings.HasPrefix(name, "part-") || !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			if n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "part-"), ".json")); err == nil {
+				nums[n] = true
+			}
+		}
+		return nil
+	})
+	if countNil(errs) < s.readQuorum() {
+		allMissing := true
+		for _, e := range errs {
+			if e == nil || !drive.IsNotFound(e) {
+				allMissing = false
+			}
+		}
+		if allMissing {
+			return nil, storage.ErrUploadNotFound
+		}
+		return nil, storage.ErrReadQuorum
+	}
+	out := map[int]*partFile{}
+	for n := range nums {
+		v := s.vote(ctx, dir+"/"+partJSON(n))
+		if v.votes() < s.readQuorum() {
+			continue
+		}
+		var p partFile
+		if err := json.Unmarshal(v.raw, &p); err != nil {
+			return nil, err
+		}
+		out[n] = &p
+	}
+	return out, nil
+}
+
+func (s *Set) ListParts(ctx context.Context, bucket, key, id string) ([]storage.PartInfo, error) {
+	if _, err := s.upload(bucket, key, id); err != nil {
+		return nil, err
+	}
+	parts, err := s.readParts(ctx, uploadDir(id))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]storage.PartInfo, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, p.PartInfo)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })
+	return out, nil
+}
+
+func (s *Set) ListUploads(_ context.Context, bucket, prefix string) ([]storage.UploadInfo, error) {
+	s.upMu.Lock()
+	defer s.upMu.Unlock()
+	var out []storage.UploadInfo
+	for _, u := range s.uploads {
+		if u.Bucket == bucket && strings.HasPrefix(u.Key, prefix) {
+			out = append(out, u.UploadInfo)
+		}
+	}
+	return out, nil
+}
+
+func (s *Set) AbortMultipartUpload(ctx context.Context, bucket, key, id string) error {
+	l := s.lockFor(bucket, key)
+	l.Lock()
+	defer l.Unlock()
+	if _, err := s.upload(bucket, key, id); err != nil {
+		return err
+	}
+	s.upMu.Lock()
+	delete(s.uploads, id)
+	s.upMu.Unlock()
+	s.removeAll(ctx, uploadDir(id))
+	return nil
+}
+
+func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id string, req []storage.CompletePart, opts storage.PutOptions) (storage.ObjectInfo, error) {
+	b, err := s.getBucket(bucket)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	l := s.lockFor(bucket, key)
+	l.Lock()
+	defer l.Unlock()
+	u, err := s.upload(bucket, key, id)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	dir := uploadDir(id)
+	stored, err := s.readParts(ctx, dir)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	if len(req) == 0 {
+		return storage.ObjectInfo{}, storage.ErrInvalidPart
+	}
+	var (
+		refs     []objmeta.PartRef
+		md5s     []byte
+		size     int64
+		partSums []string
+		algo     = u.ChecksumAlgorithm
+	)
+	for i, cp := range req {
+		if i > 0 && cp.Number <= req[i-1].Number {
+			return storage.ObjectInfo{}, storage.ErrInvalidPartOrder
+		}
+		p, ok := stored[cp.Number]
+		if !ok || !strings.EqualFold(objmeta.TrimETag(cp.ETag), p.ETag) {
+			return storage.ObjectInfo{}, storage.ErrInvalidPart
+		}
+		for a, v := range cp.Checksums {
+			if sv, ok := p.Checksums[a]; ok && sv != v {
+				return storage.ObjectInfo{}, storage.ErrInvalidPart
+			}
+		}
+		if i < len(req)-1 && p.Size < storage.MinPartSize {
+			return storage.ObjectInfo{}, storage.ErrPartTooSmall
+		}
+		raw, _ := hex.DecodeString(p.ETag)
+		md5s = append(md5s, raw...)
+		size += p.Size
+		refs = append(refs, objmeta.PartRef{N: p.Number, Size: p.Size, ETag: p.ETag, File: p.File, Checksums: p.Checksums})
+		if algo != "" {
+			partSums = append(partSums, p.Checksums[algo])
+		}
+	}
+	sum := md5.Sum(md5s)
+	e := u.EC
+	v := objmeta.Version{
+		Size:    size,
+		ETag:    hex.EncodeToString(sum[:]) + "-" + strconv.Itoa(len(refs)),
+		ModTime: s.now(), ContentType: u.ContentType, UserMeta: u.UserMeta, SysMeta: u.SysMeta,
+		Multipart: true, Parts: refs, Tags: u.Tags, EC: &e,
+	}
+	if algo != "" {
+		typ := u.ChecksumType
+		if typ == "" {
+			typ = checksum.DefaultType(algo)
+		}
+		var sumv string
+		ok := true
+		if typ == checksum.TypeFullObject {
+			sumv, err = s.fullObjectChecksum(ctx, bucket, key, dir, algo, refs, e)
+			if err != nil {
+				return storage.ObjectInfo{}, err
+			}
+		} else {
+			sumv, ok = checksum.Composite(algo, partSums)
+		}
+		if ok {
+			v.Checksums = map[string]string{algo: sumv}
+			v.ChecksumType = typ
+		}
+	}
+	// Move part files into the object directory under fresh names. A drive
+	// that misses a part file gets the metadata only and is healed later.
+	var moves []move
+	for i := range v.Parts {
+		newName := "d-" + topology.NewID()
+		moves = append(moves, move{src: dir + "/" + v.Parts[i].File, dst: newName})
+		v.Parts[i].File = newName
+	}
+	dataErrs := s.each(ctx, func(_ int, d drive.Drive) error {
+		for _, mv := range moves {
+			if _, err := d.Stat(ctx, mv.src); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	oi, err := s.commitLocked(ctx, b, key, v, opts, moves, dataErrs)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	s.upMu.Lock()
+	delete(s.uploads, id)
+	s.upMu.Unlock()
+	s.removeAll(ctx, dir)
+	return oi, nil
+}
+
+func (s *Set) fullObjectChecksum(ctx context.Context, bucket, key, dir, algo string, parts []objmeta.PartRef, e objmeta.EC) (string, error) {
+	var total int64
+	for _, p := range parts {
+		total += p.Size
+	}
+	rd, err := s.newPartsReader(ctx, bucket, key, dir, parts, e, 0, total)
+	if err != nil {
+		return "", err
+	}
+	defer rd.Close()
+	h := checksum.New(algo)
+	if _, err := io.Copy(h, rd); err != nil {
+		return "", err
+	}
+	return checksum.Encode(h), nil
+}

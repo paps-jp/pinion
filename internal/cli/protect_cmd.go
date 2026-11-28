@@ -352,7 +352,7 @@ func runStatus(a *App, args []string) error {
 	level, _ := info["protectionLevel"].(float64)
 	next := []string{}
 	if level == 0 {
-		next = append(next, "add drives for erasure coding (planned for P2) or keep an offsite copy: pinion migrate run "+t.Alias+" OTHER --versions all")
+		next = append(next, "run the server on 4 or more drives for erasure coding (pinion server /data{1...4}), or keep an offsite copy: pinion migrate run "+t.Alias+" OTHER --versions all")
 	}
 	next = append(next, "back up IAM and bucket settings: pinion admin backup-config "+t.Alias+" --out backup.json --passphrase-env BACKUP_PASS")
 	if a.JSON {

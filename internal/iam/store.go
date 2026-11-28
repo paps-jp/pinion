@@ -89,6 +89,8 @@ type State struct {
 	Groups          map[string]*Group          `json:"groups"`
 	Policies        map[string]*NamedPolicy    `json:"policies"`
 	ServiceAccounts map[string]*ServiceAccount `json:"serviceAccounts"`
+	// Rev increases on every save; with mirrored copies the highest wins.
+	Rev int64 `json:"rev,omitempty"`
 }
 
 func emptyState() State {
@@ -98,20 +100,24 @@ func emptyState() State {
 
 // Store holds IAM data, persisted encrypted under the root secret.
 type Store struct {
-	mu     sync.RWMutex
-	path   string
-	rootAK string
-	rootSK string
-	st     State
-	parsed map[string]*Policy
-	now    func() time.Time
+	mu      sync.RWMutex
+	path    string
+	mirrors []string
+	rootAK  string
+	rootSK  string
+	st      State
+	parsed  map[string]*Policy
+	now     func() time.Time
 }
 
 var _ auth.CredentialProvider = (*Store)(nil)
 
 // Options configures Open.
 type Options struct {
-	Path          string // file to persist to; empty keeps state in memory
+	Path string // file to persist to; empty keeps state in memory
+	// Mirrors are extra copies (one per drive of an erasure pool). Every
+	// save writes all copies; Open uses the newest readable one.
+	Mirrors       []string
 	RootAccessKey string
 	RootSecretKey string
 	OldRootSecret string // previous root secret, to re-encrypt after a change
@@ -120,31 +126,49 @@ type Options struct {
 
 // Open loads (or creates) the store.
 func Open(o Options) (*Store, error) {
-	s := &Store{path: o.Path, rootAK: o.RootAccessKey, rootSK: o.RootSecretKey, st: emptyState(), now: o.Now}
+	s := &Store{path: o.Path, mirrors: o.Mirrors, rootAK: o.RootAccessKey, rootSK: o.RootSecretKey, st: emptyState(), now: o.Now}
 	if s.now == nil {
 		s.now = time.Now
 	}
 	if o.Path != "" {
-		raw, err := os.ReadFile(o.Path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return nil, err
-		default:
-			st, err := decrypt(raw, o.RootSecretKey)
-			reencrypt := false
-			if errors.Is(err, ErrDecrypt) && o.OldRootSecret != "" {
-				st, err = decrypt(raw, o.OldRootSecret)
-				reencrypt = err == nil
+		found, reencrypt := false, false
+		var firstErr error
+		for _, p := range append([]string{o.Path}, o.Mirrors...) {
+			raw, err := os.ReadFile(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
 			if err != nil {
-				return nil, err
-			}
-			s.st = st
-			if reencrypt {
-				if err := s.saveLocked(); err != nil {
-					return nil, err
+				if firstErr == nil {
+					firstErr = err
 				}
+				continue
+			}
+			st, err := decrypt(raw, o.RootSecretKey)
+			old := false
+			if errors.Is(err, ErrDecrypt) && o.OldRootSecret != "" {
+				st, err = decrypt(raw, o.OldRootSecret)
+				old = err == nil
+			}
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if !found || st.Rev > s.st.Rev {
+				s.st, reencrypt = st, old
+			}
+			found = true
+		}
+		if !found && firstErr != nil {
+			return nil, firstErr
+		}
+		if found && (reencrypt || len(o.Mirrors) > 0) {
+			// Re-encrypt after a root password change, and bring stale
+			// mirrors (e.g. a replaced drive) up to date.
+			if err := s.saveLocked(); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -248,6 +272,7 @@ func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
 	}
+	s.st.Rev++
 	pt, err := json.Marshal(s.st)
 	if err != nil {
 		return err
@@ -256,14 +281,32 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+	var firstErr error
+	ok := 0
+	for _, p := range append([]string{s.path}, s.mirrors...) {
+		if err := writeSealed(p, ct); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		ok++
+	}
+	if ok == 0 || len(s.mirrors) == 0 && firstErr != nil {
+		return firstErr
+	}
+	return nil
+}
+
+func writeSealed(path string, ct []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, ct, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return os.Rename(tmp, path)
 }
 
 func (s *Store) reparseLocked() error {
