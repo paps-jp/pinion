@@ -29,6 +29,7 @@ import (
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/hooks"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/server"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/topology"
@@ -351,6 +352,7 @@ func runServer(a *App, args []string) error {
 	}()
 	inst, err := server.New(ctx, server.Config{
 		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
+		Telemetry:    a.telemetry(log),
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
@@ -577,42 +579,73 @@ func metricsAuth(typ, token string) string {
 // MinIO names MINIO_NOTIFY_WEBHOOK_*): ENABLE[_ID]=on, ENDPOINT[_ID],
 // AUTH_TOKEN[_ID]. Without an ID suffix the target ID is "_".
 func (a *App) notifyTargets() []notify.Target {
-	type acc struct{ enabled, endpoint, token string }
-	found := map[string]*acc{}
+	// <PREFIX>_<FIELD>[_<ID>] for PINION_NOTIFY_* and MINIO_NOTIFY_*.
+	kinds := map[string][]string{
+		"WEBHOOK": {"ENABLE", "ENDPOINT", "AUTH_TOKEN"},
+		"KAFKA": {"ENABLE", "BROKERS", "TOPIC", "SASL_USERNAME", "SASL_PASSWORD", "SASL_MECHANISM", "SASL",
+			"TLS_SKIP_VERIFY", "TLS"},
+		"NATS": {"ENABLE", "ADDRESS", "SUBJECT", "USERNAME", "PASSWORD", "TOKEN", "TLS_SKIP_VERIFY", "TLS", "JETSTREAM"},
+	}
+	found := map[[2]string]map[string]string{} // (kind, id) -> field -> value
 	for _, kv := range a.Environ() {
 		k, v, _ := strings.Cut(kv, "=")
-		for _, prefix := range []string{"PINION_NOTIFY_WEBHOOK_", "MINIO_NOTIFY_WEBHOOK_"} {
-			if !strings.HasPrefix(k, prefix) {
-				continue
-			}
-			rest := strings.TrimPrefix(k, prefix)
-			for _, field := range []string{"ENABLE", "ENDPOINT", "AUTH_TOKEN"} {
-				if rest != field && !strings.HasPrefix(rest, field+"_") {
+		for kind, fields := range kinds {
+			for _, prefix := range []string{"PINION_NOTIFY_" + kind + "_", "MINIO_NOTIFY_" + kind + "_"} {
+				rest, ok := strings.CutPrefix(k, prefix)
+				if !ok {
 					continue
 				}
-				id := strings.TrimPrefix(strings.TrimPrefix(rest, field), "_")
-				if id == "" {
-					id = "_"
-				}
-				id = strings.ToLower(id)
-				if found[id] == nil {
-					found[id] = &acc{}
-				}
-				switch field {
-				case "ENABLE":
-					found[id].enabled = v
-				case "ENDPOINT":
-					found[id].endpoint = v
-				case "AUTH_TOKEN":
-					found[id].token = v
+				// Longest field names first (SASL_USERNAME before SASL).
+				for _, field := range fields {
+					if rest != field && !strings.HasPrefix(rest, field+"_") {
+						continue
+					}
+					id := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(rest, field), "_"))
+					if id == "" {
+						id = "_"
+					}
+					key := [2]string{kind, id}
+					if found[key] == nil {
+						found[key] = map[string]string{}
+					}
+					found[key][field] = v
+					break
 				}
 			}
 		}
 	}
+	on := func(v string) bool { return v == "on" || v == "true" || v == "1" }
 	var out []notify.Target
-	for id, t := range found {
-		if (t.enabled == "on" || t.enabled == "true" || t.enabled == "1") && t.endpoint != "" {
-			out = append(out, notify.Target{ID: id, Endpoint: t.endpoint, AuthToken: t.token})
+	for key, f := range found {
+		if !on(f["ENABLE"]) {
+			continue
+		}
+		id := key[1]
+		switch key[0] {
+		case "WEBHOOK":
+			if f["ENDPOINT"] != "" {
+				out = append(out, notify.Target{ID: id, Endpoint: f["ENDPOINT"], AuthToken: f["AUTH_TOKEN"]})
+			}
+		case "KAFKA":
+			kt := &notify.KafkaTarget{Brokers: splitList(f["BROKERS"]), Topic: f["TOPIC"], TLS: on(f["TLS"]), TLSSkipVerify: on(f["TLS_SKIP_VERIFY"])}
+			if on(f["SASL"]) || f["SASL_USERNAME"] != "" {
+				kt.Username, kt.Password = f["SASL_USERNAME"], f["SASL_PASSWORD"]
+				switch strings.ToLower(f["SASL_MECHANISM"]) {
+				case "", "plain":
+					kt.SASLMechanism = "PLAIN"
+				case "sha256", "scram-sha-256":
+					kt.SASLMechanism = "SCRAM-SHA-256"
+				case "sha512", "scram-sha-512":
+					kt.SASLMechanism = "SCRAM-SHA-512"
+				default:
+					kt.SASLMechanism = strings.ToUpper(f["SASL_MECHANISM"])
+				}
+			}
+			out = append(out, notify.Target{ID: id, Type: notify.TypeKafka, Kafka: kt})
+		case "NATS":
+			out = append(out, notify.Target{ID: id, Type: notify.TypeNATS, NATS: &notify.NATSTarget{
+				Address: f["ADDRESS"], Subject: f["SUBJECT"], Username: f["USERNAME"], Password: f["PASSWORD"], Token: f["TOKEN"],
+				TLS: on(f["TLS"]), TLSSkipVerify: on(f["TLS_SKIP_VERIFY"]), JetStream: on(f["JETSTREAM"])}})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -639,4 +672,13 @@ func (a *App) writeHooks() ([]ext.WriteHook, error) {
 	}
 	return []ext.WriteHook{&hooks.Webhook{ID: "put", Endpoint: ep, AuthToken: a.env("PINION_HOOK_PUT_AUTH_TOKEN"),
 		Buckets: splitList(a.env("PINION_HOOK_PUT_BUCKETS")), Prefix: a.env("PINION_HOOK_PUT_PREFIX"), Timeout: to, Open: mode == "open"}}, nil
+}
+
+// telemetry configures OpenTelemetry export from the OTEL_* variables.
+func (a *App) telemetry(log *slog.Logger) *otel.Telemetry {
+	cfg, ok := otel.FromEnv(a.Getenv, version.Version)
+	if !ok {
+		return nil
+	}
+	return otel.New(cfg, log)
 }

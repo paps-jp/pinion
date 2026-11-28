@@ -29,6 +29,9 @@
 | `PINION_CORS_ALLOW_ALL` | | `1` answers every cross-origin request (development only). |
 | `PINION_PROMETHEUS_TOKEN` | | Bearer token required by the metrics endpoints. |
 | `PINION_PROMETHEUS_AUTH_TYPE` | `MINIO_PROMETHEUS_AUTH_TYPE` | `public` disables metrics authentication. |
+| `PINION_NOTIFY_KAFKA_ENABLE_<ID>` | `MINIO_NOTIFY_KAFKA_ENABLE_<ID>` | `on` enables Kafka target `<ID>` (ARN `arn:pinion:sqs::<id>:kafka`). Also `_BROKERS_<ID>` (comma-separated), `_TOPIC_<ID>`, `_SASL_<ID>` (`on`), `_SASL_USERNAME_<ID>`, `_SASL_PASSWORD_<ID>`, `_SASL_MECHANISM_<ID>` (`plain`, `sha256`, `sha512`), `_TLS_<ID>`, `_TLS_SKIP_VERIFY_<ID>`. |
+| `PINION_NOTIFY_NATS_ENABLE_<ID>` | `MINIO_NOTIFY_NATS_ENABLE_<ID>` | `on` enables NATS target `<ID>` (ARN `arn:pinion:sqs::<id>:nats`). Also `_ADDRESS_<ID>`, `_SUBJECT_<ID>`, `_USERNAME_<ID>`, `_PASSWORD_<ID>`, `_TOKEN_<ID>`, `_TLS_<ID>`, `_TLS_SKIP_VERIFY_<ID>`, `_JETSTREAM_<ID>` (`on`: wait for the stream's acknowledgement). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | OpenTelemetry collector base URL (OTLP/HTTP, e.g. `http://collector:4318`); traces, metrics and the audit log are exported. The standard `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_{TRACES,METRICS,LOGS}_EXPORTER=none`, `OTEL_TRACES_SAMPLER(_ARG)` and `OTEL_METRIC_EXPORT_INTERVAL` apply. |
 | `PINION_NOTIFY_WEBHOOK_ENABLE_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENABLE_<ID>` | `on` enables webhook target `<ID>` (ARN `arn:pinion:sqs::<id>:webhook`). |
 | `PINION_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | Webhook URL. |
 | `PINION_NOTIFY_WEBHOOK_AUTH_TOKEN_<ID>` | `MINIO_NOTIFY_WEBHOOK_AUTH_TOKEN_<ID>` | Sent as `Authorization: Bearer <token>`. |

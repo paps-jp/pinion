@@ -49,6 +49,8 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/sse` | encrypted object format (AES-256-GCM packages, sealed data keys) |
 | `internal/kms` | built-in KMS: master key from PINION_KMS_SECRET_KEY, HKDF-derived named keys |
 | `internal/replication` | one-way replication to other S3 servers: targets, rules, persistent ordered queue, resync, replica verification |
+| `internal/kafka`, `internal/nats` | minimal producers for notifications (Kafka protocol with RecordBatch v2 and SASL; NATS with JetStream acks) |
+| `internal/otel` | OpenTelemetry export over OTLP/HTTP protobuf: traces (W3C traceparent), metrics, audit logs |
 | `internal/erasure` | Reed–Solomon codec over GF(2^8) and the bitrot-protected shard stream format |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
 | `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |

@@ -45,6 +45,13 @@ func (e *Encoder) Uint64(num int, v uint64) {
 	e.b = binary.AppendUvarint(e.b, v)
 }
 
+// Uint64Always writes a varint field even when zero (oneof members and
+// fields whose presence matters).
+func (e *Encoder) Uint64Always(num int, v uint64) {
+	e.tag(num, Varint)
+	e.b = binary.AppendUvarint(e.b, v)
+}
+
 // Int64 writes an int64 as a varint (two's complement, like protobuf int64).
 func (e *Encoder) Int64(num int, v int64) { e.Uint64(num, uint64(v)) }
 

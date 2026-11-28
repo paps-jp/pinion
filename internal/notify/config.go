@@ -68,18 +68,25 @@ var supportedEvents = map[string]bool{
 	"s3:LifecycleExpiration:*": true, "s3:LifecycleExpiration:Delete": true, "s3:LifecycleExpiration:DeleteMarkerCreated": true,
 }
 
-// TargetID extracts the target ID from arn:pinion:sqs::<ID>:webhook (or the
-// MinIO form arn:minio:sqs::<ID>:webhook).
+// TargetID extracts the target ID from arn:pinion:sqs::<ID>:<type> (type
+// webhook, kafka or nats; the MinIO form arn:minio:sqs::... is accepted).
 func TargetID(arn string) (string, bool) {
 	parts := strings.Split(arn, ":")
-	if len(parts) != 6 || parts[0] != "arn" || (parts[1] != "pinion" && parts[1] != "minio") || parts[5] != "webhook" || parts[4] == "" {
+	if len(parts) != 6 || parts[0] != "arn" || (parts[1] != "pinion" && parts[1] != "minio") || parts[4] == "" {
 		return "", false
 	}
-	return parts[4], true
+	switch parts[5] {
+	case "webhook", "kafka", "nats":
+		return parts[4], true
+	}
+	return "", false
 }
 
 // TargetARN returns the ARN of a webhook target ID.
-func TargetARN(id string) string { return "arn:pinion:sqs::" + id + ":webhook" }
+func TargetARN(id string) string { return ARNFor(id, "webhook") }
+
+// ARNFor returns the ARN of a target of the given type.
+func ARNFor(id, typ string) string { return "arn:pinion:sqs::" + id + ":" + typ }
 
 // Parse parses and validates a configuration against the known targets.
 func Parse(raw []byte, known map[string]bool) (*Configuration, error) {

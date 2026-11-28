@@ -4,6 +4,7 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/kms"
 	"github.com/paps-jp/pinion/internal/metrics"
+	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -68,6 +70,8 @@ type Server struct {
 	AllowInsecureSSEC bool
 	// Replication marks new versions for replication (optional).
 	Replication Replicator
+	// Telemetry exports traces and the audit log (optional).
+	Telemetry *otel.Telemetry
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -133,8 +137,47 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	h.Set("X-Amz-Request-Id", id)
 	h.Set("X-Amz-Id-2", id)
 	h.Set("Accept-Ranges", "bytes")
+	span := s.Telemetry.Start(r.Context(), "S3", otel.KindServer, r)
+	if span != nil {
+		r = r.WithContext(otel.ContextWithSpan(r.Context(), span))
+	}
 	var q *request
 	defer func() {
+		if span != nil {
+			api, bucket, key, user := "", "", "", ""
+			if q != nil {
+				api, bucket, key = q.api, q.bucket, q.key
+				if q.auth != nil {
+					user = q.auth.AccessKey
+				}
+			}
+			if api == "" {
+				api = "unknown"
+			}
+			span.Name = "S3 " + api
+			span.SetAttr("http.request.method", r.Method)
+			span.SetAttr("url.path", r.URL.Path)
+			span.SetAttr("http.response.status_code", w.status)
+			span.SetAttr("s3.bucket", bucket)
+			span.SetAttr("s3.key", key)
+			span.SetAttr("pinion.request_id", id)
+			if w.status >= 500 {
+				span.SetError(http.StatusText(w.status))
+			}
+			span.End()
+			sev := otel.SeverityInfo
+			if w.status >= 500 {
+				sev = otel.SeverityError
+			} else if w.status >= 400 {
+				sev = otel.SeverityWarn
+			}
+			s.Telemetry.Log(sev, "S3 "+api, span,
+				"event.name", "pinion.s3.request", "s3.api", api, "s3.bucket", bucket, "s3.key", key,
+				"http.request.method", r.Method, "http.response.status_code", w.status, "user.id", user,
+				"client.address", r.RemoteAddr, "user_agent.original", r.UserAgent(), "pinion.request_id", id,
+				"pinion.agent.session", r.Header.Get("X-Pinion-Agent-Session"),
+				"duration_ms", float64(time.Since(start).Microseconds())/1000)
+		}
 		if q != nil && s.Metrics != nil {
 			api := q.api
 			if api == "" {
@@ -381,6 +424,19 @@ func (q *request) emit(name string, oi storage.ObjectInfo) {
 
 var metricsPaths = map[string]bool{
 	"/pinion/metrics": true, "/minio/v2/metrics/cluster": true, "/minio/v2/metrics/node": true, "/minio/v2/metrics/bucket": true,
+}
+
+// RenderMetrics returns the Prometheus text of the S3 and server metrics.
+func (s *Server) RenderMetrics(ctx context.Context) []byte {
+	var b bytes.Buffer
+	mw := metrics.NewWriter(&b)
+	if s.Metrics != nil {
+		s.Metrics.Write(mw)
+	}
+	if s.ExtraMetrics != nil {
+		s.ExtraMetrics(ctx, mw)
+	}
+	return b.Bytes()
 }
 
 // serveMetrics serves the Prometheus endpoint.

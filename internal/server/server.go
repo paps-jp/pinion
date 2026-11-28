@@ -25,8 +25,10 @@ import (
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/raft"
 	"github.com/paps-jp/pinion/internal/replication"
+	"github.com/paps-jp/pinion/internal/rpc"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
@@ -62,6 +64,8 @@ type Config struct {
 	AllowInsecureSSEC bool
 	// ReplicationBackoff is the first replication retry delay (tests).
 	ReplicationBackoff time.Duration
+	// Telemetry exports OpenTelemetry traces, metrics and logs (optional).
+	Telemetry *otel.Telemetry
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -327,6 +331,11 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	repl := replication.New(replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
 		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff})
 	h.Replication = repl
+	h.Telemetry = cfg.Telemetry
+	if cfg.Telemetry != nil {
+		cfg.Telemetry.Metrics = h.RenderMetrics
+		rpc.Telemetry = cfg.Telemetry
+	}
 	h.Events = ext.MultiSink{h.Events, repl}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
 	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
@@ -684,4 +693,7 @@ func (in *Instance) Start(ctx context.Context) {
 		in.Notifier.Start(ctx)
 	}
 	in.Replication.Start(ctx)
+	if in.Handler.Telemetry != nil {
+		go in.Handler.Telemetry.Run(ctx)
+	}
 }

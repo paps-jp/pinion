@@ -115,10 +115,22 @@ pinion events replay local --since 1h                         # 失敗した下�
 pinion events retry local                                     # DLQ に入ったイベントを送り直す
 ```
 
+- Kafka と NATS にも送れます（`MINIO_NOTIFY_KAFKA_*`・`MINIO_NOTIFY_NATS_*` も同じ意味で使えます）。どちらも自前のクライアントで、Kafka は acks=all・TLS・SASL（PLAIN、SCRAM-SHA-256/512）、NATS は TLS・ユーザーとパスワード・トークン・JetStream の受領確認に対応しています。
+
+  ```sh
+  PINION_NOTIFY_KAFKA_ENABLE_K1=on PINION_NOTIFY_KAFKA_BROKERS_K1=kafka1:9092,kafka2:9092 PINION_NOTIFY_KAFKA_TOPIC_K1=s3-events \
+  PINION_NOTIFY_NATS_ENABLE_N1=on PINION_NOTIFY_NATS_ADDRESS_N1=nats:4222 PINION_NOTIFY_NATS_SUBJECT_N1=s3.events PINION_NOTIFY_NATS_JETSTREAM_N1=on \
+  pinion server /data
+  pinion events add local/media arn:pinion:sqs::k1:kafka --event put
+  ```
 - イベントは S3 と同じ `Records[]` の形で送ります（MinIO と同じく、先頭に `EventName` と `Key` も付けます）。ディスク上のキューに積み、再送（間隔を倍々に延ばす）、DLQ、送り直しのための 24 時間分のログを持っています。対応する種類は ObjectCreated、ObjectRemoved、ObjectTagging、LifecycleExpiration です。
 - 書き込み前のフック：`PINION_HOOK_PUT_ENDPOINT` を設定すると、PUT・コピー・マルチパートの開始の前に JSON で問い合わせ、`{"allow": false, "reason": "..."}` なら拒否します。`PINION_HOOK_PUT_BUCKETS`、`PINION_HOOK_PUT_PREFIX`、`PINION_HOOK_TIMEOUT`、`PINION_HOOK_FAIL=open|closed`（既定は closed）で動きを調整できます。
 - CLI プラグイン：`pinion foo` と打つと、PATH にある `pinion-foo` を実行します（git や kubectl と同じ方式）。
 - プラグインのマニフェスト（`pinion-plugin.yaml`）は `pinion plugin validate` で検査できます。形式は [docs/schema/pinion-plugin.schema.json](docs/schema/pinion-plugin.schema.json) です。WASM と gRPC での実行は P2 で対応します。
+
+## 観測（OpenTelemetry）
+
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318` を設定すると、トレース・メトリクス・監査ログを OTLP/HTTP（protobuf）で送ります（標準の `OTEL_*` 環境変数に従います）。S3 の操作ごとのスパンは、クライアントの `traceparent` を引き継ぎ、ノード間の内部 RPC にも伝わります。監査ログには、操作・バケット・キー・アクセスキー・送信元・User-Agent・`x-pinion-agent-session`（AI エージェントのセッション）を記録します。Prometheus 形式の `/pinion/metrics` も引き続き使えます。
 
 ## データ保護（ゴミ箱・時刻を指定した復元・保護レベル）
 

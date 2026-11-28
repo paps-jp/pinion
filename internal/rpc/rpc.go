@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/paps-jp/pinion/internal/otel"
 	"io"
 	"net"
 	"net/http"
@@ -45,6 +46,9 @@ const (
 	Unavailable      = 14
 	Unauthenticated  = 16
 )
+
+// Telemetry traces internal calls (set by the server; nil disables).
+var Telemetry *otel.Telemetry
 
 // MaxMessage bounds a single message.
 const MaxMessage = 64 << 20
@@ -231,9 +235,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fl, _ := w.(http.Flusher)
-	st := &Stream{ctx: r.Context(), body: bufio.NewReaderSize(r.Body, 256<<10), w: w, fl: fl}
+	ctx := r.Context()
+	span := Telemetry.Start(ctx, "rpc "+r.URL.Path, otel.KindServer, r)
+	if span != nil {
+		ctx = otel.ContextWithSpan(ctx, span)
+		defer span.End()
+	}
+	st := &Stream{ctx: ctx, body: bufio.NewReaderSize(r.Body, 256<<10), w: w, fl: fl}
 	w.WriteHeader(http.StatusOK)
 	err = h(st)
+	if err != nil {
+		span.SetError(err.Error())
+	}
 	code, msg := OK, ""
 	if err != nil {
 		code, msg = Code(err), err.Error()
@@ -294,6 +307,9 @@ func (c *Client) newRequest(ctx context.Context, method string, body io.Reader) 
 	req.Header.Set("Te", "trailers")
 	req.Header.Set(hdrTime, ts)
 	req.Header.Set(hdrSig, signature(c.key, method, ts))
+	if p := otel.SpanFromContext(ctx); p != nil {
+		req.Header.Set("Traceparent", p.TraceParent())
+	}
 	return req, nil
 }
 

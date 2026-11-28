@@ -12,6 +12,7 @@ Key facts for agents:
 - Object Lock (WORM): `pinion mb --lock governance:30d ALIAS/BUCKET`, `pinion retention`, `pinion legalhold`; locked versions survive deletes, lifecycle and the trash.
 - Server-side encryption: PINION_KMS_SECRET_KEY=name:base64 enables SSE-S3/SSE-KMS (`pinion encrypt set ALIAS/BUCKET s3|kms:KEY`, `pinion admin kms`); SSE-C needs HTTPS.
 - Replication: `pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2`, `pinion replicate resync|status`, `pinion verify --replica`; protection level 3 = trash + replication on every bucket, 4 = + Object Lock.
+- Notifications go to webhooks, Kafka or NATS (PINION_/MINIO_NOTIFY_{WEBHOOK,KAFKA,NATS}_*); OTEL_EXPORTER_OTLP_ENDPOINT exports traces, metrics and an audit log (with x-pinion-agent-session).
 - AI agents should use a scoped key (built-in policies `agent-readonly`, `agent-sandbox`) and `pinion mcp ALIAS` (read-only unless `--allow-write`).
 
 ## Docs

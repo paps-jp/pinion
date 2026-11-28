@@ -4,7 +4,6 @@ package notify
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,12 +22,38 @@ import (
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
-// Target is a webhook destination.
+// Target is a notification destination: a webhook (Endpoint), a Kafka
+// topic or a NATS subject.
 type Target struct {
-	ID        string `json:"id"`
-	Endpoint  string `json:"endpoint"`
-	AuthToken string `json:"-"`
+	ID        string       `json:"id"`
+	Type      string       `json:"type,omitempty"` // webhook (default), kafka, nats
+	Endpoint  string       `json:"endpoint,omitempty"`
+	AuthToken string       `json:"-"`
+	Kafka     *KafkaTarget `json:"kafka,omitempty"`
+	NATS      *NATSTarget  `json:"nats,omitempty"`
 }
+
+func (t Target) kind() string {
+	switch t.Type {
+	case TypeKafka, TypeNATS:
+		return t.Type
+	}
+	return TypeWebhook
+}
+
+// describe returns the destination for status output.
+func (t Target) describe() string {
+	switch t.kind() {
+	case TypeKafka:
+		return "kafka://" + strings.Join(t.Kafka.Brokers, ",") + "/" + t.Kafka.Topic
+	case TypeNATS:
+		return "nats://" + t.NATS.Address + "/" + t.NATS.Subject
+	}
+	return t.Endpoint
+}
+
+// ARN returns the ARN of the target.
+func (t Target) ARN() string { return ARNFor(t.ID, t.kind()) }
 
 // TargetStatus reports the delivery state of a target.
 type TargetStatus struct {
@@ -69,6 +94,7 @@ type Notifier struct {
 
 type worker struct {
 	t        Target
+	snd      sender
 	n        *Notifier
 	dir      string
 	wake     chan struct{}
@@ -94,11 +120,29 @@ func New(o Options) (*Notifier, error) {
 	}
 	n := &Notifier{o: o, targets: map[string]*worker{}, cache: map[string]*Configuration{}}
 	for _, t := range o.Targets {
-		if _, err := url.ParseRequestURI(t.Endpoint); err != nil {
-			return nil, fmt.Errorf("notify target %s: invalid endpoint %q", t.ID, t.Endpoint)
+		switch t.kind() {
+		case TypeWebhook:
+			if _, err := url.ParseRequestURI(t.Endpoint); err != nil {
+				return nil, fmt.Errorf("notify target %s: invalid endpoint %q", t.ID, t.Endpoint)
+			}
+		case TypeKafka:
+			if t.Kafka == nil || len(t.Kafka.Brokers) == 0 || t.Kafka.Topic == "" {
+				return nil, fmt.Errorf("notify target %s: Kafka needs brokers and a topic", t.ID)
+			}
+		case TypeNATS:
+			if t.NATS == nil || t.NATS.Address == "" || t.NATS.Subject == "" {
+				return nil, fmt.Errorf("notify target %s: NATS needs an address and a subject", t.ID)
+			}
 		}
-		w := &worker{t: t, n: n, dir: filepath.Join(o.Dir, t.ID), wake: make(chan struct{}, 1), attempts: map[string]int{},
-			st: TargetStatus{ID: t.ID, ARN: TargetARN(t.ID), Endpoint: t.Endpoint}}
+		if _, dup := n.targets[t.ID]; dup {
+			return nil, fmt.Errorf("notify target ID %q is used twice (IDs must be unique across webhook, Kafka and NATS)", t.ID)
+		}
+		snd, err := newSender(t, o.HTTP)
+		if err != nil {
+			return nil, fmt.Errorf("notify target %s: %w", t.ID, err)
+		}
+		w := &worker{t: t, snd: snd, n: n, dir: filepath.Join(o.Dir, t.ID), wake: make(chan struct{}, 1), attempts: map[string]int{},
+			st: TargetStatus{ID: t.ID, ARN: t.ARN(), Endpoint: t.describe()}}
 		for _, d := range []string{"queue", "dlq", "log"} {
 			if err := os.MkdirAll(filepath.Join(w.dir, d), 0o700); err != nil {
 				return nil, err
@@ -315,25 +359,18 @@ func (w *worker) deliver(ctx context.Context, name string) bool {
 	if err != nil {
 		return true // gone (e.g. moved by RetryDLQ); skip
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, w.t.Endpoint, bytes.NewReader(raw))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Pinion-Notify/1")
-	if w.t.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+w.t.AuthToken)
-	}
-	resp, err := w.n.o.HTTP.Do(req)
+	var m Message
+	_ = json.Unmarshal(raw, &m) // the key (bucket/object) orders Kafka partitions
+	key := m.Key
+	err = w.snd.send(ctx, raw, key)
 	if err == nil {
-		resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			os.Remove(path)
-			w.mu.Lock()
-			delete(w.attempts, name)
-			w.st.Delivered++
-			w.st.LastSuccess = time.Now().UTC()
-			w.mu.Unlock()
-			return true
-		}
-		err = fmt.Errorf("HTTP %d", resp.StatusCode)
+		os.Remove(path)
+		w.mu.Lock()
+		delete(w.attempts, name)
+		w.st.Delivered++
+		w.st.LastSuccess = time.Now().UTC()
+		w.mu.Unlock()
+		return true
 	}
 	w.mu.Lock()
 	w.attempts[name]++
