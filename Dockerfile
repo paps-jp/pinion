@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# syntax=docker/dockerfile:1
+
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG VERSION=v0.1.0-dev
+ARG COMMIT=unknown
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags "-s -w -X github.com/paps/pinion/internal/version.Version=${VERSION} -X github.com/paps/pinion/internal/version.Commit=${COMMIT}" \
+      -o /out/pinion ./cmd/pinion \
+ && mkdir -p /out/data /out/config
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/pinion /usr/bin/pinion
+COPY --from=build --chown=65532:65532 /out/data /data
+COPY --from=build --chown=65532:65532 /out/config /home/nonroot/.pinion
+ENV PINION_CONFIG_DIR=/home/nonroot/.pinion
+VOLUME ["/data"]
+EXPOSE 9000
+HEALTHCHECK --interval=5s --timeout=3s --start-period=2s \
+  CMD ["/usr/bin/pinion", "wait", "--timeout", "2s", "http://127.0.0.1:9000"]
+# Same shape as the MinIO image: `docker run ... server /data`.
+ENTRYPOINT ["/usr/bin/pinion"]
+CMD ["server", "/data"]

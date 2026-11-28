@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Package cli implements the pinion command line. One binary is both the
+// server (pinion server) and the client (pinion mb/ls/cp/rm/...).
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/paps/pinion/internal/client"
+	"github.com/paps/pinion/internal/version"
+)
+
+// Exit codes are part of the CLI contract.
+const (
+	ExitOK    = 0
+	ExitError = 1
+	ExitUsage = 2
+)
+
+// Env abstracts the process environment for testability.
+type Env struct {
+	Stdout, Stderr io.Writer
+	Stdin          io.Reader
+	Getenv         func(string) string
+	Ctx            context.Context
+}
+
+// App is one CLI invocation.
+type App struct {
+	Env
+	JSON bool
+}
+
+type command struct {
+	name, usage, summary string
+	run                  func(a *App, args []string) error
+}
+
+var commands []command
+
+func init() {
+	commands = []command{
+		{"server", "server [flags] [DIR]", "Start the S3 server (default data dir ~/.pinion/data)", runServer},
+		{"mb", "mb [--ignore-existing] ALIAS/BUCKET...", "Make buckets", runMB},
+		{"rb", "rb [--force] [--dry-run] ALIAS/BUCKET...", "Remove buckets", runRB},
+		{"ls", "ls [--recursive] ALIAS[/BUCKET[/PREFIX]]", "List buckets and objects", runLS},
+		{"cp", "cp [--recursive] SOURCE... TARGET", "Copy files and objects (local <-> remote, remote -> remote)", runCP},
+		{"rm", "rm [--recursive --force] [--dry-run] ALIAS/BUCKET/KEY...", "Remove objects", runRM},
+		{"cat", "cat ALIAS/BUCKET/KEY...", "Write objects to stdout", runCat},
+		{"stat", "stat ALIAS/BUCKET/KEY...", "Show object metadata", runStat},
+		{"alias", "alias set NAME URL ACCESS_KEY SECRET_KEY | alias ls | alias rm NAME", "Manage server aliases", runAlias},
+		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync)", runMigrate},
+		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
+		{"version", "version", "Print version information", runVersion},
+	}
+}
+
+// UsageError is reported with exit code 2.
+type UsageError struct{ Msg string }
+
+func (e *UsageError) Error() string { return e.Msg }
+
+func usagef(format string, args ...any) error { return &UsageError{fmt.Sprintf(format, args...)} }
+
+// Main runs the CLI and returns the exit code.
+func Main(args []string, env Env) int {
+	if env.Ctx == nil {
+		env.Ctx = context.Background()
+	}
+	if env.Getenv == nil {
+		env.Getenv = os.Getenv
+	}
+	a := &App{Env: env}
+	// Global flags may appear anywhere.
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			a.JSON = true
+		case "--output", "-o":
+			if i+1 < len(args) {
+				a.JSON = args[i+1] == "json"
+				i++
+			}
+		case "--output=json", "-o=json":
+			a.JSON = true
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if len(rest) == 0 || rest[0] == "help" || rest[0] == "--help" || rest[0] == "-h" {
+		a.printUsage(a.Stdout)
+		return ExitOK
+	}
+	if rest[0] == "--version" {
+		rest[0] = "version"
+	}
+	for _, c := range commands {
+		if c.name == rest[0] {
+			err := c.run(a, rest[1:])
+			return a.finish(c, err)
+		}
+	}
+	a.reportError(usagef("unknown command %q", rest[0]))
+	a.printUsage(a.Stderr)
+	return ExitUsage
+}
+
+func (a *App) finish(c command, err error) int {
+	if err == nil {
+		return ExitOK
+	}
+	a.reportError(err)
+	var ue *UsageError
+	if errors.As(err, &ue) {
+		if !a.JSON {
+			fmt.Fprintf(a.Stderr, "usage: pinion %s\n", c.usage)
+		}
+		return ExitUsage
+	}
+	return ExitError
+}
+
+func (a *App) printUsage(w io.Writer) {
+	fmt.Fprintf(w, "Pinion %s - S3 compatible object storage (MinIO compatible)\n\nUsage:\n", version.Version)
+	for _, c := range commands {
+		fmt.Fprintf(w, "  pinion %-10s %s\n", c.name, c.summary)
+	}
+	fmt.Fprint(w, "\nGlobal flags:\n  --output json   machine-readable output (one JSON document per line)\n\n"+
+		"Quick start:\n  pinion server            # start a server; registers the alias \"local\"\n"+
+		"  pinion mb local/photos   # create a bucket\n  pinion cp a.jpg local/photos/\n")
+}
+
+type jsonError struct {
+	Status string         `json:"status"`
+	Error  map[string]any `json:"error"`
+}
+
+func (a *App) reportError(err error) {
+	code, msg, hint := "Error", err.Error(), ""
+	var ae *client.APIError
+	var ue *UsageError
+	switch {
+	case errors.As(err, &ae):
+		code, msg, hint = ae.Code, ae.Message, ae.Hint
+		if msg == "" {
+			msg = ae.Error()
+		}
+	case errors.As(err, &ue):
+		code = "UsageError"
+	}
+	if a.JSON {
+		e := map[string]any{"code": code, "message": msg}
+		if hint != "" {
+			e["hint"] = hint
+		}
+		a.printJSON(a.Stderr, jsonError{Status: "error", Error: e})
+		return
+	}
+	fmt.Fprintf(a.Stderr, "pinion: %s: %s\n", code, msg)
+	if hint != "" {
+		fmt.Fprintf(a.Stderr, "  hint: %s\n", hint)
+	}
+}
+
+func (a *App) printJSON(w io.Writer, v any) {
+	b, _ := json.Marshal(v)
+	fmt.Fprintln(w, string(b))
+}
+
+// emit prints v as JSON in --output json mode, or text otherwise.
+func (a *App) emit(v any, text string) {
+	if a.JSON {
+		a.printJSON(a.Stdout, v)
+		return
+	}
+	if text != "" {
+		fmt.Fprintln(a.Stdout, text)
+	}
+}
+
+// ---------------------------------------------------------------- flags
+
+type flagSet struct {
+	bools   map[string]*bool
+	strings map[string]*string
+	aliases map[string]string
+}
+
+func newFlags() *flagSet {
+	return &flagSet{bools: map[string]*bool{}, strings: map[string]*string{}, aliases: map[string]string{}}
+}
+
+func (f *flagSet) Bool(name string, aliases ...string) *bool {
+	v := new(bool)
+	f.bools[name] = v
+	for _, al := range aliases {
+		f.aliases[al] = name
+	}
+	return v
+}
+
+func (f *flagSet) String(name, def string, aliases ...string) *string {
+	v := &def
+	f.strings[name] = v
+	for _, al := range aliases {
+		f.aliases[al] = name
+	}
+	return v
+}
+
+// Parse accepts flags anywhere (interspersed with positional arguments),
+// like MinIO's `minio server /data --console-address :9001`.
+func (f *flagSet) Parse(args []string) ([]string, error) {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			pos = append(pos, a)
+			continue
+		}
+		name, val, hasVal := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if al, ok := f.aliases[name]; ok {
+			name = al
+		}
+		if b, ok := f.bools[name]; ok {
+			*b = !hasVal || val == "true" || val == "1"
+			continue
+		}
+		if s, ok := f.strings[name]; ok {
+			if !hasVal {
+				if i+1 >= len(args) {
+					return nil, usagef("flag --%s needs a value", name)
+				}
+				i++
+				val = args[i]
+			}
+			*s = val
+			continue
+		}
+		return nil, usagef("unknown flag %s (known: %s)", a, f.known())
+	}
+	return pos, nil
+}
+
+func (f *flagSet) known() string {
+	var n []string
+	for k := range f.bools {
+		n = append(n, "--"+k)
+	}
+	for k := range f.strings {
+		n = append(n, "--"+k)
+	}
+	sort.Strings(n)
+	return strings.Join(n, ", ")
+}
+
+func humanSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%dB", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f%ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func fmtTime(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return s
+	}
+	return t.Local().Format("2006-01-02 15:04:05 MST")
+}

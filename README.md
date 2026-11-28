@@ -1,0 +1,100 @@
+# Pinion
+
+**Pinion（ピニオン）** は、Amazon S3 互換・MinIO 互換のオブジェクトストレージです。1 台で 1 分で動き、そのまま分散構成へ育てられる設計を目指しています。開発はぱっぷすです。
+
+- 単一バイナリです。サーバー（`pinion server`）とクライアント（`pinion mb/ls/cp/rm ...`）が 1 つにまとまっています。本体は Go の標準ライブラリだけで書いており、外部への依存がありません。
+- MinIO の環境変数、起動の書き方、ヘルスチェック URL をそのまま使えます。
+- CI 向けの機能を最初から入れています（dev モード、起動時のバケット作成、`pinion wait`、GitHub Action、JSON 出力）。
+- ライセンスは `MIT OR Apache-2.0` です。誰でも自由に使えて、フォークしてかまいません。
+
+> 状態：**P0（開発・CI 用途の MinIO を置き換える段階）**。設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
+
+## クイックスタート
+
+```sh
+go build -o pinion ./cmd/pinion     # バイナリを作る（Windows / macOS / Linux）
+./pinion server                     # ~/.pinion/data にデータを保存。認証情報を自動生成し、接続先の別名 "local" を登録
+./pinion mb local/my-bucket
+./pinion cp ./photo.jpg local/my-bucket/
+./pinion ls local/my-bucket
+```
+
+Docker（MinIO のイメージと同じ書き方で起動できます）：
+
+```sh
+docker build -t pinion .
+docker run -p 9000:9000 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please pinion server /data
+```
+
+## CI / パイプラインでの使い方
+
+```sh
+pinion server --dev --buckets artifacts,cache --seed ./fixtures &   # データは一時的で、終了時に削除
+pinion wait http://127.0.0.1:9000                                   # 起動完了まで待つ
+```
+
+- dev モードの認証情報は `pinionadmin` / `pinionadmin` です。環境変数で上書きできます。
+- `--seed DIR` を指定すると、`DIR/<バケット名>/...` の構造のまま、バケットとオブジェクトとして読み込みます。
+- GitHub Actions では、このリポジトリの `action.yml` を使えます。`AWS_ENDPOINT_URL` などの環境変数も自動で設定されます。
+
+```yaml
+- uses: paps/pinion@main        # 公開後のリポジトリ名に合わせて変更してください
+  with:
+    buckets: artifacts
+- run: aws s3 cp build.zip s3://artifacts/
+```
+
+## MinIO との互換性
+
+| MinIO | Pinion | 備考 |
+|---|---|---|
+| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `PINION_ROOT_USER` / `PINION_ROOT_PASSWORD` | どちらの名前でも受け付けます |
+| `MINIO_VOLUMES` / `MINIO_ADDRESS` / `MINIO_DOMAIN` / `MINIO_REGION` | `PINION_*` の同名の変数 | どちらの名前でも受け付けます |
+| `minio server /data --console-address :9001` | そのまま動きます | Console は P1 で実装予定のため、`--console-address` は無視して警告を出します |
+| `/minio/health/live`、`/minio/health/ready` | 同じ URL | `/pinion/health/*` でも応答します |
+| `MC_HOST_<alias>` | そのまま使えます | `PINION_HOST_<alias>` も使えます |
+| `server /data{1...4}` の書き方 | 書き方は受け付けます | 複数ドライブのイレイジャーコーディングは P2 で実装予定です |
+| ディスク上のデータ形式（`xl.meta`） | 互換なし | 移行は `mc mirror` や rclone で S3 API 経由のコピーを行います |
+
+## MinIO からの移行
+
+```sh
+pinion alias set minio http://old-minio:9000 ACCESS_KEY SECRET_KEY
+pinion migrate plan minio local      # 事前診断：何が移せて、何が失われるかを確認
+pinion migrate run  minio local      # コピー（途中で止まっても再実行で続きから。1件ずつ中身を照合）
+pinion migrate sync minio local --remove   # 切り替え直前に差分だけをコピー
+```
+
+引き継げる項目と手順の詳細は [docs/migration-from-minio.md](docs/migration-from-minio.md) にあります。
+
+## 対応している S3 API（P0）
+
+- **バケット**：ListBuckets、CreateBucket、HeadBucket、DeleteBucket、GetBucketLocation、GetBucketVersioning（常に「未設定」を返す）、GetBucketAcl
+- **オブジェクト**：PutObject、GetObject（Range 指定、条件付き取得、`response-*` パラメーター、partNumber 指定）、HeadObject、DeleteObject、DeleteObjects、CopyObject（メタデータとタグの COPY / REPLACE 指定）、Get・Put・DeleteObjectTagging
+- **一覧**：ListObjects（V1）、ListObjectsV2（prefix、delimiter、継続トークン、`encoding-type=url`）、ListObjectVersions（バージョニングなしの形で返す）
+- **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
+- **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
+- **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
+- **条件付き書き込み**：`If-None-Match: *`、`If-Match`
+
+**未対応**（予定のフェーズ）：IAM・ポリシー・`mc admin`（P1）、Versioning・Lifecycle・CORS・TLS・Console（P1）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+
+## AI エージェント・自動化に向けた作り
+
+- すべてのコマンドで `--output json` が使えます。終了コードは 0（成功）、1（エラー）、2（使い方の誤り）です。
+- エラーには、対処方法を書いた `hint` を付けます。XML の `<Hint>` 要素と `X-Pinion-Hint` ヘッダーの両方で返します。
+- 破壊的な操作には安全装置を付けています。`rm --recursive` は `--force` を付けないと実行できず、`--dry-run` で事前に確認できます。
+- 開発用の指示は [AGENTS.md](AGENTS.md) にまとめています。
+
+## 開発
+
+```sh
+go vet ./... && go test ./...
+```
+
+テストには、AWS の公式テストベクターでの署名検証、AWS SDK for Go v2 と minio-go を使った結合テスト、CLI の一連の操作のテストが含まれます。
+
+## ライセンス
+
+[MIT](LICENSE-MIT) と [Apache-2.0](LICENSE-APACHE) のうち、好きな方を選べます（`MIT OR Apache-2.0`）。
+「MinIO」は MinIO, Inc. の商標です。Pinion は MinIO, Inc. とは関係のない、独立したプロジェクトです。

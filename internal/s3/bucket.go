@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package s3
+
+import (
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/paps/pinion/internal/auth"
+	"github.com/paps/pinion/internal/s3err"
+	"github.com/paps/pinion/internal/storage"
+)
+
+var pinionOwner = owner{ID: "02d6176db174dc93cb1b899f7c6078f08654445fe8cf1b6ce98d8855f66bdbf4", DisplayName: "pinion"}
+
+// reservedBuckets collide with the health endpoints.
+var reservedBuckets = map[string]bool{"minio": true, "pinion": true}
+
+func validBucketName(b string) error {
+	if len(b) < 3 || len(b) > 63 {
+		return s3err.InvalidBucketName.WithMessage("The bucket name %q must be between 3 and 63 characters long.", b)
+	}
+	if reservedBuckets[b] {
+		return s3err.InvalidBucketName.WithMessage("The bucket name %q is reserved.", b).
+			WithHint("The names 'minio' and 'pinion' are reserved for health and admin endpoints; choose another name.")
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
+			return s3err.InvalidBucketName.WithMessage("The bucket name %q contains an invalid character %q.", b, string(c))
+		}
+	}
+	first, last := b[0], b[len(b)-1]
+	if first == '.' || first == '-' || last == '.' || last == '-' {
+		return s3err.InvalidBucketName.WithMessage("The bucket name %q must start and end with a letter or digit.", b)
+	}
+	if strings.Contains(b, "..") || strings.Contains(b, ".-") || strings.Contains(b, "-.") {
+		return s3err.InvalidBucketName.WithMessage("The bucket name %q contains adjacent periods or dashes.", b)
+	}
+	if net.ParseIP(b) != nil {
+		return s3err.InvalidBucketName.WithMessage("The bucket name %q must not be formatted as an IP address.", b)
+	}
+	return nil
+}
+
+func validKey(k string) error {
+	if len(k) > storage.MaxKeyLength {
+		return s3err.KeyTooLong
+	}
+	if !utf8.ValidString(k) {
+		return s3err.InvalidArgument.WithMessage("Object key must be valid UTF-8.")
+	}
+	return nil
+}
+
+func (q *request) listBuckets() error {
+	bs, err := q.s.Layer.ListBuckets(q.ctx())
+	if err != nil {
+		return err
+	}
+	res := listAllMyBucketsResult{Xmlns: xmlns, Owner: pinionOwner, Buckets: []bucketXML{}}
+	for _, b := range bs {
+		res.Buckets = append(res.Buckets, bucketXML{Name: b.Name, CreationDate: isoTime(b.Created), BucketRegion: q.s.Region})
+	}
+	return q.writeXML(http.StatusOK, res)
+}
+
+func (q *request) createBucket() error {
+	if err := validBucketName(q.bucket); err != nil {
+		return err
+	}
+	if strings.EqualFold(q.r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true") {
+		return s3err.NotImplemented.WithMessage("Object Lock is not implemented yet.").WithHint("Object Lock is planned for P2.")
+	}
+	// The optional CreateBucketConfiguration body only carries the region.
+	body, err := io.ReadAll(io.LimitReader(q.auth.Body, 64<<10))
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(body))) > 0 {
+		var cfg struct {
+			LocationConstraint string `xml:"LocationConstraint"`
+		}
+		if err := xml.Unmarshal(body, &cfg); err != nil {
+			return s3err.MalformedXML
+		}
+	}
+	if err := q.s.Layer.MakeBucket(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	q.w.Header().Set("Location", "/"+q.bucket)
+	q.w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (q *request) headBucket() error {
+	if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	q.w.Header().Set("X-Amz-Bucket-Region", q.s.Region)
+	q.w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (q *request) deleteBucket() error {
+	if err := q.s.Layer.DeleteBucket(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	q.w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (q *request) getBucketLocation() error {
+	if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	loc := q.s.Region
+	if loc == "us-east-1" {
+		loc = ""
+	}
+	return q.writeXML(http.StatusOK, locationConstraint{Xmlns: xmlns, Value: loc})
+}
+
+func (q *request) getBucketVersioning() error {
+	if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	return q.writeXML(http.StatusOK, versioningConfiguration{Xmlns: xmlns})
+}
+
+func (q *request) getACL() error {
+	if q.key != "" {
+		if _, err := q.s.Layer.StatObject(q.ctx(), q.bucket, q.key); err != nil {
+			return err
+		}
+	} else if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	return q.writeRaw(http.StatusOK, `<AccessControlPolicy xmlns="`+xmlns+`"><Owner><ID>`+pinionOwner.ID+
+		`</ID><DisplayName>`+pinionOwner.DisplayName+`</DisplayName></Owner><AccessControlList><Grant>`+
+		`<Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>`+pinionOwner.ID+
+		`</ID><DisplayName>`+pinionOwner.DisplayName+`</DisplayName></Grantee><Permission>FULL_CONTROL</Permission>`+
+		`</Grant></AccessControlList></AccessControlPolicy>`)
+}
+
+const maxXMLBody = 2 << 20
+
+func readXMLBody(body *auth.BodyChecker, v any) error {
+	raw, err := io.ReadAll(io.LimitReader(body, maxXMLBody+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxXMLBody {
+		return s3err.InvalidRequest.WithMessage("The XML request body is too large.")
+	}
+	if err := xml.Unmarshal(raw, v); err != nil {
+		return s3err.MalformedXML
+	}
+	return nil
+}
+
+func (q *request) deleteObjects() error {
+	if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
+		return err
+	}
+	var req deleteRequest
+	if err := readXMLBody(q.auth.Body, &req); err != nil {
+		return err
+	}
+	if len(req.Objects) == 0 || len(req.Objects) > 1000 {
+		return s3err.MalformedXML.WithMessage("The request must contain between 1 and 1000 objects.")
+	}
+	res := deleteResult{Xmlns: xmlns}
+	for _, o := range req.Objects {
+		err := validKey(o.Key)
+		if err == nil && o.VersionID != "" && o.VersionID != "null" {
+			err = s3err.NotImplemented.WithMessage("Versioning is not implemented yet.")
+		}
+		if err == nil {
+			err = q.s.Layer.DeleteObject(q.ctx(), q.bucket, o.Key)
+			if errors.Is(err, storage.ErrObjectNotFound) {
+				err = nil
+			}
+		}
+		if err != nil {
+			e := mapError(err)
+			if e == nil {
+				q.s.Log.Error("delete object", "bucket", q.bucket, "key", o.Key, "err", err)
+				e = s3err.InternalError
+			}
+			res.Errors = append(res.Errors, deleteErrorXML{Key: o.Key, Code: e.Code, Message: e.Message})
+			continue
+		}
+		q.emit("s3:ObjectRemoved:Delete", storage.ObjectInfo{Key: o.Key})
+		if !req.Quiet {
+			res.Deleted = append(res.Deleted, deletedXML{Key: o.Key})
+		}
+	}
+	return q.writeXML(http.StatusOK, res)
+}
+
+// ---------------------------------------------------------------- listing
+
+func parseMaxKeys(r *http.Request, name string) (int, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return 1000, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, s3err.InvalidArgument.WithMessage("Provided %s not an integer or within integer range.", name)
+	}
+	if n > 1000 {
+		n = 1000
+	}
+	return n, nil
+}
+
+type encoder func(string) string
+
+func listEncoder(r *http.Request) (encoder, string, error) {
+	switch et := r.URL.Query().Get("encoding-type"); et {
+	case "":
+		return func(s string) string { return s }, "", nil
+	case "url":
+		return func(s string) string { return auth.URIEncode(s, false) }, "url", nil
+	default:
+		return nil, "", s3err.InvalidArgument.WithMessage("Invalid Encoding Method specified in Request.")
+	}
+}
+
+func objectsXML(objs []storage.ObjectInfo, enc encoder, withOwner bool) []objectXML {
+	out := make([]objectXML, 0, len(objs))
+	for _, o := range objs {
+		x := objectXML{Key: enc(o.Key), LastModified: isoTime(o.ModTime), ETag: `"` + o.ETag + `"`, Size: o.Size, StorageClass: "STANDARD"}
+		if withOwner {
+			ow := pinionOwner
+			x.Owner = &ow
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+func prefixesXML(ps []string, enc encoder) []commonPrefix {
+	out := make([]commonPrefix, 0, len(ps))
+	for _, p := range ps {
+		out = append(out, commonPrefix{Prefix: enc(p)})
+	}
+	return out
+}
+
+func (q *request) listObjectsV1() error {
+	v := q.r.URL.Query()
+	maxKeys, err := parseMaxKeys(q.r, "max-keys")
+	if err != nil {
+		return err
+	}
+	enc, et, err := listEncoder(q.r)
+	if err != nil {
+		return err
+	}
+	prefix, delim, marker := v.Get("prefix"), v.Get("delimiter"), v.Get("marker")
+	res, err := q.s.Layer.ListObjects(q.ctx(), q.bucket, prefix, delim, marker, maxKeys)
+	if err != nil {
+		return err
+	}
+	out := listBucketResult{
+		Xmlns: xmlns, Name: q.bucket, Prefix: enc(prefix), Marker: enc(marker), MaxKeys: maxKeys,
+		Delimiter: enc(delim), IsTruncated: res.IsTruncated, EncodingType: et,
+		Contents: objectsXML(res.Objects, enc, true), CommonPrefixes: prefixesXML(res.Prefixes, enc),
+	}
+	if res.IsTruncated {
+		out.NextMarker = enc(res.NextMarker)
+	}
+	return q.writeXML(http.StatusOK, out)
+}
+
+func (q *request) listObjectsV2() error {
+	v := q.r.URL.Query()
+	maxKeys, err := parseMaxKeys(q.r, "max-keys")
+	if err != nil {
+		return err
+	}
+	enc, et, err := listEncoder(q.r)
+	if err != nil {
+		return err
+	}
+	prefix, delim, startAfter, token := v.Get("prefix"), v.Get("delimiter"), v.Get("start-after"), v.Get("continuation-token")
+	after := startAfter
+	if token != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(token)
+		if err != nil {
+			return s3err.InvalidArgument.WithMessage("The continuation token provided is incorrect.")
+		}
+		if string(raw) > after {
+			after = string(raw)
+		}
+	}
+	res, err := q.s.Layer.ListObjects(q.ctx(), q.bucket, prefix, delim, after, maxKeys)
+	if err != nil {
+		return err
+	}
+	out := listBucketV2Result{
+		Xmlns: xmlns, Name: q.bucket, Prefix: enc(prefix), MaxKeys: maxKeys, Delimiter: enc(delim),
+		IsTruncated: res.IsTruncated, ContinuationToken: token, StartAfter: enc(startAfter), EncodingType: et,
+		KeyCount:       len(res.Objects) + len(res.Prefixes),
+		Contents:       objectsXML(res.Objects, enc, v.Get("fetch-owner") == "true"),
+		CommonPrefixes: prefixesXML(res.Prefixes, enc),
+	}
+	if res.IsTruncated {
+		out.NextContinuationToken = base64.RawURLEncoding.EncodeToString([]byte(res.NextMarker))
+	}
+	return q.writeXML(http.StatusOK, out)
+}
+
+// listObjectVersions serves ListObjectVersions for unversioned buckets: every
+// object has exactly one version, "null".
+func (q *request) listObjectVersions() error {
+	v := q.r.URL.Query()
+	maxKeys, err := parseMaxKeys(q.r, "max-keys")
+	if err != nil {
+		return err
+	}
+	enc, et, err := listEncoder(q.r)
+	if err != nil {
+		return err
+	}
+	prefix, delim, keyMarker := v.Get("prefix"), v.Get("delimiter"), v.Get("key-marker")
+	res, err := q.s.Layer.ListObjects(q.ctx(), q.bucket, prefix, delim, keyMarker, maxKeys)
+	if err != nil {
+		return err
+	}
+	out := listVersionsResult{
+		Xmlns: xmlns, Name: q.bucket, Prefix: enc(prefix), KeyMarker: enc(keyMarker),
+		VersionIDMarker: v.Get("version-id-marker"), MaxKeys: maxKeys, Delimiter: enc(delim),
+		IsTruncated: res.IsTruncated, EncodingType: et, CommonPrefixes: prefixesXML(res.Prefixes, enc),
+		Versions: []versionXML{},
+	}
+	for _, o := range res.Objects {
+		out.Versions = append(out.Versions, versionXML{
+			Key: enc(o.Key), VersionID: "null", IsLatest: true, LastModified: isoTime(o.ModTime),
+			ETag: `"` + o.ETag + `"`, Size: o.Size, StorageClass: "STANDARD", Owner: pinionOwner,
+		})
+	}
+	if res.IsTruncated {
+		out.NextKeyMarker = enc(res.NextMarker)
+		out.NextVersionIDMarker = "null"
+	}
+	return q.writeXML(http.StatusOK, out)
+}
+
+// ValidBucketName reports whether b is a valid bucket name for Pinion.
+func ValidBucketName(b string) error { return validBucketName(b) }

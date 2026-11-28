@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Package client is a small S3 client used by the pinion CLI. It has no
+// dependencies beyond the standard library.
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/paps/pinion/internal/auth"
+	"github.com/paps/pinion/internal/checksum"
+)
+
+// Client talks to one S3 endpoint.
+type Client struct {
+	Endpoint  *url.URL
+	AccessKey string
+	SecretKey string
+	Region    string
+	HTTP      *http.Client
+	// MultipartThreshold and PartSize override the multipart defaults.
+	MultipartThreshold int64
+	PartSize           int64
+}
+
+// New creates a client.
+func New(endpoint, ak, sk, region string) (*Client, error) {
+	u, err := url.Parse(strings.TrimRight(endpoint, "/"))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("invalid endpoint %q (expected http://host:port)", endpoint)
+	}
+	if region == "" {
+		region = "us-east-1"
+	}
+	return &Client{Endpoint: u, AccessKey: ak, SecretKey: sk, Region: region, HTTP: &http.Client{}}, nil
+}
+
+// APIError is an S3 error response.
+type APIError struct {
+	Status  int
+	Code    string `xml:"Code"`
+	Message string `xml:"Message"`
+	Hint    string `xml:"Hint"`
+}
+
+func (e *APIError) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+	return e.Code + ": " + e.Message
+}
+
+// IsCode reports whether err is an APIError with the given code.
+func IsCode(err error, code string) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Code == code
+}
+
+func (c *Client) do(ctx context.Context, method, bucket, key string, q url.Values, h http.Header, body io.Reader, size int64) (*http.Response, error) {
+	u := *c.Endpoint
+	u.Path = "/"
+	if bucket != "" {
+		u.Path += bucket
+		if key != "" {
+			u.Path += "/" + key
+		}
+	}
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.Path = u.Path // keep the unescaped path for signing
+	for k, vs := range h {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if body != nil {
+		req.ContentLength = size
+	}
+	// Disable Go's transparent gzip decoding: objects stored with
+	// Content-Encoding: gzip must be copied byte for byte.
+	req.Header.Set("Accept-Encoding", "identity")
+	auth.SignRequest(req, c.AccessKey, c.SecretKey, c.Region, time.Now(), auth.UnsignedPayload)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
+		defer resp.Body.Close()
+		e := &APIError{Status: resp.StatusCode}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = xml.Unmarshal(raw, e)
+		if e.Hint == "" {
+			e.Hint = resp.Header.Get("X-Pinion-Hint")
+		}
+		if e.Code == "" {
+			e.Code = http.StatusText(resp.StatusCode)
+			if resp.StatusCode == http.StatusNotFound {
+				e.Code = "NotFound"
+			}
+		}
+		return nil, e
+	}
+	return resp, nil
+}
+
+func (c *Client) doXML(ctx context.Context, method, bucket, key string, q url.Values, h http.Header, body []byte, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	resp, err := c.do(ctx, method, bucket, key, q, h, rd, int64(len(body)))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil
+	}
+	return xml.NewDecoder(resp.Body).Decode(out)
+}
+
+// Bucket is a bucket entry.
+type Bucket struct {
+	Name         string `xml:"Name"`
+	CreationDate string `xml:"CreationDate"`
+}
+
+// ListBuckets lists buckets.
+func (c *Client) ListBuckets(ctx context.Context) ([]Bucket, error) {
+	var out struct {
+		Buckets []Bucket `xml:"Buckets>Bucket"`
+	}
+	err := c.doXML(ctx, http.MethodGet, "", "", nil, nil, nil, &out)
+	return out.Buckets, err
+}
+
+// MakeBucket creates a bucket.
+func (c *Client) MakeBucket(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodPut, bucket, "", nil, nil, nil, nil)
+}
+
+// RemoveBucket deletes an empty bucket.
+func (c *Client) RemoveBucket(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodDelete, bucket, "", nil, nil, nil, nil)
+}
+
+// Object is a listing entry.
+type Object struct {
+	Key          string `xml:"Key" json:"key"`
+	LastModified string `xml:"LastModified" json:"lastModified"`
+	ETag         string `xml:"ETag" json:"etag"`
+	Size         int64  `xml:"Size" json:"size"`
+}
+
+// ListPage is one page of ListObjectsV2.
+type ListPage struct {
+	Objects  []Object
+	Prefixes []string
+}
+
+// List lists objects, calling fn for every page.
+func (c *Client) List(ctx context.Context, bucket, prefix, delimiter string, fn func(ListPage) error) error {
+	token := ""
+	for {
+		q := url.Values{"list-type": {"2"}, "prefix": {prefix}}
+		if delimiter != "" {
+			q.Set("delimiter", delimiter)
+		}
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+		var out struct {
+			Contents       []Object `xml:"Contents"`
+			CommonPrefixes []struct {
+				Prefix string `xml:"Prefix"`
+			} `xml:"CommonPrefixes"`
+			IsTruncated           bool   `xml:"IsTruncated"`
+			NextContinuationToken string `xml:"NextContinuationToken"`
+		}
+		if err := c.doXML(ctx, http.MethodGet, bucket, "", q, nil, nil, &out); err != nil {
+			return err
+		}
+		page := ListPage{Objects: out.Contents}
+		for _, p := range out.CommonPrefixes {
+			page.Prefixes = append(page.Prefixes, p.Prefix)
+		}
+		for i := range page.Objects {
+			page.Objects[i].ETag = strings.Trim(page.Objects[i].ETag, `"`)
+		}
+		if err := fn(page); err != nil {
+			return err
+		}
+		if !out.IsTruncated || out.NextContinuationToken == "" {
+			return nil
+		}
+		token = out.NextContinuationToken
+	}
+}
+
+// ObjectInfo is the result of HEAD.
+type ObjectInfo struct {
+	Key          string            `json:"key"`
+	Size         int64             `json:"size"`
+	ETag         string            `json:"etag"`
+	LastModified time.Time         `json:"lastModified"`
+	ContentType  string            `json:"contentType"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	SysMeta      map[string]string `json:"sysMeta,omitempty"`
+	TagCount     int               `json:"tagCount,omitempty"`
+	// Encrypted reports server-side encryption on the source object.
+	Encrypted bool `json:"encrypted,omitempty"`
+}
+
+// SysMetaHeaders are standard headers preserved by copies and migrations.
+var SysMetaHeaders = []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language", "Expires"}
+
+func infoFromHeader(key string, h http.Header, size int64) ObjectInfo {
+	oi := ObjectInfo{Key: key, Size: size, ETag: strings.Trim(h.Get("ETag"), `"`), ContentType: h.Get("Content-Type")}
+	oi.LastModified, _ = http.ParseTime(h.Get("Last-Modified"))
+	for _, name := range SysMetaHeaders {
+		if v := h.Get(name); v != "" {
+			if oi.SysMeta == nil {
+				oi.SysMeta = map[string]string{}
+			}
+			oi.SysMeta[name] = v
+		}
+	}
+	oi.TagCount, _ = strconv.Atoi(h.Get("X-Amz-Tagging-Count"))
+	oi.Encrypted = h.Get("X-Amz-Server-Side-Encryption") != "" || h.Get("X-Amz-Server-Side-Encryption-Customer-Algorithm") != ""
+	for k, v := range h {
+		if l := strings.ToLower(k); strings.HasPrefix(l, "x-amz-meta-") {
+			if oi.Metadata == nil {
+				oi.Metadata = map[string]string{}
+			}
+			oi.Metadata[strings.TrimPrefix(l, "x-amz-meta-")] = strings.Join(v, ",")
+		}
+	}
+	return oi
+}
+
+// Stat returns object metadata.
+func (c *Client) Stat(ctx context.Context, bucket, key string) (ObjectInfo, error) {
+	resp, err := c.do(ctx, http.MethodHead, bucket, key, nil, nil, nil, 0)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	resp.Body.Close()
+	n, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	return infoFromHeader(key, resp.Header, n), nil
+}
+
+// Get downloads an object. The caller closes the reader.
+func (c *Client) Get(ctx context.Context, bucket, key string) (io.ReadCloser, ObjectInfo, error) {
+	resp, err := c.do(ctx, http.MethodGet, bucket, key, nil, nil, nil, 0)
+	if err != nil {
+		return nil, ObjectInfo{}, err
+	}
+	return resp.Body, infoFromHeader(key, resp.Header, resp.ContentLength), nil
+}
+
+// Delete deletes one object.
+func (c *Client) Delete(ctx context.Context, bucket, key string) error {
+	return c.doXML(ctx, http.MethodDelete, bucket, key, nil, nil, nil, nil)
+}
+
+// DeleteMany deletes up to 1000 keys per request and returns per-key errors.
+func (c *Client) DeleteMany(ctx context.Context, bucket string, keys []string) (map[string]error, error) {
+	failed := map[string]error{}
+	for len(keys) > 0 {
+		n := min(len(keys), 1000)
+		batch := keys[:n]
+		keys = keys[n:]
+		var b bytes.Buffer
+		b.WriteString(`<Delete><Quiet>true</Quiet>`)
+		for _, k := range batch {
+			b.WriteString("<Object><Key>")
+			_ = xml.EscapeText(&b, []byte(k))
+			b.WriteString("</Key></Object>")
+		}
+		b.WriteString(`</Delete>`)
+		sum := md5.Sum(b.Bytes())
+		h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+		var out struct {
+			Errors []struct {
+				Key, Code, Message string
+			} `xml:"Error"`
+		}
+		if err := c.doXML(ctx, http.MethodPost, bucket, "", url.Values{"delete": {""}}, h, b.Bytes(), &out); err != nil {
+			return nil, err
+		}
+		for _, e := range out.Errors {
+			failed[e.Key] = &APIError{Code: e.Code, Message: e.Message}
+		}
+	}
+	return failed, nil
+}
+
+// Copy performs a server-side copy.
+func (c *Client) Copy(ctx context.Context, srcBucket, srcKey, dstBucket, dstKey string) error {
+	h := http.Header{"X-Amz-Copy-Source": {auth.URIEncode("/"+srcBucket+"/"+srcKey, false)}}
+	return c.doXML(ctx, http.MethodPut, dstBucket, dstKey, nil, h, nil, nil)
+}
+
+// Default multipart settings.
+const (
+	DefaultMultipartThreshold = 64 << 20
+	DefaultPartSize           = 16 << 20
+)
+
+// MultipartThreshold is the default size above which Put uses multipart upload.
+const MultipartThreshold = DefaultMultipartThreshold
+
+func (c *Client) threshold() int64 {
+	if c.MultipartThreshold > 0 {
+		return c.MultipartThreshold
+	}
+	return DefaultMultipartThreshold
+}
+
+func (c *Client) partSize() int64 {
+	if c.PartSize > 0 {
+		return c.PartSize
+	}
+	return DefaultPartSize
+}
+
+// PutOptions controls PutObject.
+type PutOptions struct {
+	ContentType string
+	Metadata    map[string]string // x-amz-meta-*
+	SysMeta     map[string]string // Cache-Control, Content-Disposition, ...
+	Tags        map[string]string
+	// Checksum asks the server for a CRC64NVME full-object checksum so the
+	// caller can verify the stored bytes end to end.
+	Checksum bool
+}
+
+// PutResult is the result of PutObject.
+type PutResult struct {
+	ETag      string
+	CRC64NVME string // base64; empty if the server returned none
+}
+
+func (o PutOptions) header() http.Header {
+	h := http.Header{}
+	if o.ContentType != "" {
+		h.Set("Content-Type", o.ContentType)
+	}
+	for k, v := range o.Metadata {
+		h.Set("X-Amz-Meta-"+k, v)
+	}
+	for k, v := range o.SysMeta {
+		h.Set(k, v)
+	}
+	if len(o.Tags) > 0 {
+		q := url.Values{}
+		for k, v := range o.Tags {
+			q.Set(k, v)
+		}
+		h.Set("X-Amz-Tagging", q.Encode())
+	}
+	return h
+}
+
+// Put uploads r (size bytes).
+func (c *Client) Put(ctx context.Context, bucket, key string, r io.Reader, size int64, contentType string) (string, error) {
+	res, err := c.PutObject(ctx, bucket, key, r, size, PutOptions{ContentType: contentType})
+	return res.ETag, err
+}
+
+// PutObject uploads r (size bytes), using multipart upload for large objects.
+func (c *Client) PutObject(ctx context.Context, bucket, key string, r io.Reader, size int64, o PutOptions) (PutResult, error) {
+	h := o.header()
+	if size > c.threshold() {
+		return c.putMultipart(ctx, bucket, key, r, size, h, o.Checksum)
+	}
+	if size == 0 {
+		r = http.NoBody
+	}
+	resp, err := c.do(ctx, http.MethodPut, bucket, key, nil, h, r, size)
+	if err != nil {
+		return PutResult{}, err
+	}
+	resp.Body.Close()
+	return PutResult{ETag: strings.Trim(resp.Header.Get("ETag"), `"`), CRC64NVME: resp.Header.Get("X-Amz-Checksum-Crc64nvme")}, nil
+}
+
+func (c *Client) putMultipart(ctx context.Context, bucket, key string, r io.Reader, size int64, h http.Header, withSum bool) (PutResult, error) {
+	if withSum {
+		h.Set("X-Amz-Checksum-Algorithm", checksum.CRC64NVME)
+		h.Set("X-Amz-Checksum-Type", checksum.TypeFullObject)
+	}
+	var init struct {
+		UploadID string `xml:"UploadId"`
+	}
+	if err := c.doXML(ctx, http.MethodPost, bucket, key, url.Values{"uploads": {""}}, h, nil, &init); err != nil {
+		return PutResult{}, err
+	}
+	abort := func() {
+		_ = c.doXML(context.Background(), http.MethodDelete, bucket, key, url.Values{"uploadId": {init.UploadID}}, nil, nil, nil)
+	}
+	var done bytes.Buffer
+	done.WriteString("<CompleteMultipartUpload>")
+	ps := c.partSize()
+	buf := make([]byte, ps)
+	for n, off := 1, int64(0); off < size; n++ {
+		chunk := min(ps, size-off)
+		if _, err := io.ReadFull(r, buf[:chunk]); err != nil {
+			abort()
+			return PutResult{}, err
+		}
+		q := url.Values{"partNumber": {strconv.Itoa(n)}, "uploadId": {init.UploadID}}
+		ph := http.Header{}
+		partSum := ""
+		if withSum {
+			hh := checksum.New(checksum.CRC64NVME)
+			hh.Write(buf[:chunk])
+			partSum = checksum.Encode(hh)
+			ph.Set("X-Amz-Checksum-Crc64nvme", partSum)
+		}
+		resp, err := c.do(ctx, http.MethodPut, bucket, key, q, ph, bytes.NewReader(buf[:chunk]), chunk)
+		if err != nil {
+			abort()
+			return PutResult{}, err
+		}
+		resp.Body.Close()
+		fmt.Fprintf(&done, "<Part><PartNumber>%d</PartNumber><ETag>%s</ETag>", n, resp.Header.Get("ETag"))
+		if partSum != "" {
+			fmt.Fprintf(&done, "<ChecksumCRC64NVME>%s</ChecksumCRC64NVME>", partSum)
+		}
+		done.WriteString("</Part>")
+		off += chunk
+	}
+	done.WriteString("</CompleteMultipartUpload>")
+	var res struct {
+		ETag      string `xml:"ETag"`
+		CRC64NVME string `xml:"ChecksumCRC64NVME"`
+	}
+	if err := c.doXML(ctx, http.MethodPost, bucket, key, url.Values{"uploadId": {init.UploadID}}, nil, done.Bytes(), &res); err != nil {
+		abort()
+		return PutResult{}, err
+	}
+	return PutResult{ETag: strings.Trim(res.ETag, `"`), CRC64NVME: res.CRC64NVME}, nil
+}
+
+// GetTags returns the tag set of an object.
+func (c *Client) GetTags(ctx context.Context, bucket, key string) (map[string]string, error) {
+	var out struct {
+		Tags []struct {
+			Key   string `xml:"Key"`
+			Value string `xml:"Value"`
+		} `xml:"TagSet>Tag"`
+	}
+	if err := c.doXML(ctx, http.MethodGet, bucket, key, url.Values{"tagging": {""}}, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	tags := map[string]string{}
+	for _, t := range out.Tags {
+		tags[t.Key] = t.Value
+	}
+	return tags, nil
+}
+
+// notConfigured lists error codes that mean "this bucket feature is not set".
+var notConfigured = map[string]bool{
+	"NoSuchBucketPolicy": true, "NoSuchCORSConfiguration": true, "NoSuchLifecycleConfiguration": true,
+	"NoSuchTagSet": true, "NoSuchWebsiteConfiguration": true, "ServerSideEncryptionConfigurationNotFoundError": true,
+	"ObjectLockConfigurationNotFoundError": true, "ReplicationConfigurationNotFoundError": true,
+	"NotImplemented": true,
+}
+
+// BucketSubresource fetches a bucket configuration such as "policy" or
+// "lifecycle". found is false when the bucket has no such configuration.
+func (c *Client) BucketSubresource(ctx context.Context, bucket, sub string) (body []byte, found bool, err error) {
+	resp, err := c.do(ctx, http.MethodGet, bucket, "", url.Values{sub: {""}}, nil, nil, 0)
+	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && notConfigured[ae.Code] {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return body, err == nil, err
+}
+
+// Versioning returns the bucket versioning status ("", "Enabled", "Suspended").
+func (c *Client) Versioning(ctx context.Context, bucket string) (string, error) {
+	var out struct {
+		Status string `xml:"Status"`
+	}
+	err := c.doXML(ctx, http.MethodGet, bucket, "", url.Values{"versioning": {""}}, nil, nil, &out)
+	return out.Status, err
+}
+
+// CountVersions counts non-current versions and delete markers in a bucket.
+func (c *Client) CountVersions(ctx context.Context, bucket string) (noncurrent, deleteMarkers int64, err error) {
+	keyMarker, idMarker := "", ""
+	for {
+		q := url.Values{"versions": {""}}
+		if keyMarker != "" {
+			q.Set("key-marker", keyMarker)
+			q.Set("version-id-marker", idMarker)
+		}
+		var out struct {
+			Versions []struct {
+				IsLatest bool `xml:"IsLatest"`
+			} `xml:"Version"`
+			DeleteMarkers []struct{} `xml:"DeleteMarker"`
+			IsTruncated   bool       `xml:"IsTruncated"`
+			NextKey       string     `xml:"NextKeyMarker"`
+			NextID        string     `xml:"NextVersionIdMarker"`
+		}
+		if err := c.doXML(ctx, http.MethodGet, bucket, "", q, nil, nil, &out); err != nil {
+			return 0, 0, err
+		}
+		for _, v := range out.Versions {
+			if !v.IsLatest {
+				noncurrent++
+			}
+		}
+		deleteMarkers += int64(len(out.DeleteMarkers))
+		if !out.IsTruncated || out.NextKey == "" {
+			return noncurrent, deleteMarkers, nil
+		}
+		keyMarker, idMarker = out.NextKey, out.NextID
+	}
+}
+
+// ServerHeader returns the Server response header (e.g. "Pinion", "MinIO").
+func (c *Client) ServerHeader(ctx context.Context) (string, error) {
+	resp, err := c.do(ctx, http.MethodGet, "", "", nil, nil, nil, 0)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	return resp.Header.Get("Server"), nil
+}
+
+// Ready checks the readiness endpoint.
+func (c *Client) Ready(ctx context.Context) error {
+	u := *c.Endpoint
+	u.Path = "/minio/health/ready"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("not ready (HTTP %d)", resp.StatusCode)
+	}
+	return nil
+}

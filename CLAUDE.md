@@ -1,0 +1,1 @@
+Read and follow [AGENTS.md](AGENTS.md). In particular: never read MinIO server or `mc` source code (clean-room rule), keep production code standard-library only, and run `gofmt -l .`, `go vet ./...` and `go test ./...` before finishing.

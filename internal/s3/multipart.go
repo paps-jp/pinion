@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package s3
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/paps/pinion/internal/checksum"
+	"github.com/paps/pinion/internal/s3err"
+	"github.com/paps/pinion/internal/storage"
+)
+
+func (q *request) uploadID() string { return q.r.URL.Query().Get("uploadId") }
+
+func (q *request) partNumber() (int, error) {
+	n, err := strconv.Atoi(q.r.URL.Query().Get("partNumber"))
+	if err != nil || n < 1 || n > storage.MaxPartNumber {
+		return 0, s3err.InvalidArgument.WithMessage("Part number must be an integer between 1 and 10000, inclusive.")
+	}
+	return n, nil
+}
+
+func (q *request) createMultipartUpload() error {
+	opts, err := putOptions(q.r.Header)
+	if err != nil {
+		return err
+	}
+	algo := strings.ToUpper(q.r.Header.Get("X-Amz-Checksum-Algorithm"))
+	typ := strings.ToUpper(q.r.Header.Get("X-Amz-Checksum-Type"))
+	if algo != "" && !checksum.Valid(algo) {
+		return s3err.InvalidRequest.WithMessage("Checksum algorithm %q is not supported.", algo)
+	}
+	switch {
+	case typ != "" && typ != checksum.TypeFullObject && typ != checksum.TypeComposite:
+		return s3err.InvalidRequest.WithMessage("Value for x-amz-checksum-type header is invalid.")
+	case typ != "" && algo == "":
+		return s3err.InvalidRequest.WithMessage("The x-amz-checksum-type header can only be used with the x-amz-checksum-algorithm header.")
+	case typ == checksum.TypeFullObject && !checksum.SupportsFullObject(algo):
+		return s3err.InvalidRequest.WithMessage("The %s checksum algorithm does not support the FULL_OBJECT checksum type.", algo)
+	case typ == checksum.TypeComposite && algo == checksum.CRC64NVME:
+		return s3err.InvalidRequest.WithMessage("The CRC64NVME checksum algorithm only supports the FULL_OBJECT checksum type.")
+	}
+	if algo != "" && typ == "" {
+		typ = checksum.DefaultType(algo)
+	}
+	opts.ChecksumAlgorithm, opts.ChecksumType = algo, typ
+	u, err := q.s.Layer.NewMultipartUpload(q.ctx(), q.bucket, q.key, opts)
+	if err != nil {
+		return err
+	}
+	if algo != "" {
+		q.w.Header().Set("X-Amz-Checksum-Algorithm", algo)
+		q.w.Header().Set("X-Amz-Checksum-Type", typ)
+	}
+	return q.writeXML(http.StatusOK, initiateMultipartUploadResult{Xmlns: xmlns, Bucket: q.bucket, Key: q.key, UploadID: u.UploadID})
+}
+
+func (q *request) uploadPart() error {
+	n, err := q.partNumber()
+	if err != nil {
+		return err
+	}
+	size, err := q.bodyLength()
+	if err != nil {
+		return err
+	}
+	if size > storage.MaxPutSize {
+		return s3err.EntityTooLarge.WithHint("Each part is limited to 5 GiB.")
+	}
+	u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID())
+	if err != nil {
+		return err
+	}
+	if u.ChecksumAlgorithm != "" {
+		q.auth.Body.PreferAlgorithm(u.ChecksumAlgorithm)
+		if a, _ := q.auth.Body.Algorithm(); a != u.ChecksumAlgorithm {
+			return s3err.InvalidRequest.WithMessage("Checksum Type mismatch occurred, expected checksum Type: %s, actual checksum Type: %s.",
+				strings.ToLower(u.ChecksumAlgorithm), strings.ToLower(a))
+		}
+	}
+	p, err := q.s.Layer.PutObjectPart(q.ctx(), q.bucket, q.key, q.uploadID(), n, q.auth.Body, q.auth.Body.Checksums)
+	if err != nil {
+		return err
+	}
+	q.w.Header().Set("ETag", `"`+p.ETag+`"`)
+	if u.ChecksumAlgorithm != "" {
+		setChecksumHeaders(q.w.Header(), p.Checksums, "")
+	}
+	q.w.WriteHeader(http.StatusOK)
+	return nil
+}
+
+func (q *request) uploadPartCopy() error {
+	n, err := q.partNumber()
+	if err != nil {
+		return err
+	}
+	u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID())
+	if err != nil {
+		return err
+	}
+	sb, sk, err := parseCopySource(q.r.Header.Get("X-Amz-Copy-Source"))
+	if err != nil {
+		return err
+	}
+	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	info := src.Info()
+	if nm, err := checkReadPreconditions(q.r.Header, "X-Amz-Copy-Source-", info); err != nil || nm {
+		return s3err.PreconditionFailed
+	}
+	start, length := int64(0), info.Size
+	if rh := q.r.Header.Get("X-Amz-Copy-Source-Range"); rh != "" {
+		s, l, ok, err := parseRange(rh, info.Size)
+		if err != nil || !ok || !strings.Contains(rh, "-") || strings.HasPrefix(strings.TrimPrefix(rh, "bytes="), "-") {
+			return s3err.InvalidArgument.WithMessage("The x-amz-copy-source-range value must be of the form bytes=first-last where first and last are the zero-based offsets of the first and last bytes to copy.")
+		}
+		start, length = s, l
+	}
+	if length > storage.MaxPutSize {
+		return s3err.EntityTooLarge.WithHint("Each part is limited to 5 GiB.")
+	}
+	rd, err := src.Reader(start, length)
+	if err != nil {
+		return err
+	}
+	defer rd.Close()
+	algo := u.ChecksumAlgorithm
+	if algo == "" {
+		algo = checksum.CRC64NVME
+	}
+	hr := newHashingReader(rd, algo)
+	p, err := q.s.Layer.PutObjectPart(q.ctx(), q.bucket, q.key, q.uploadID(), n, hr, hr.Checksums)
+	if err != nil {
+		return err
+	}
+	res := copyPartResult{Xmlns: xmlns, LastModified: isoTime(p.ModTime), ETag: `"` + p.ETag + `"`}
+	if u.ChecksumAlgorithm != "" {
+		res.checksumXML = newChecksumXML(p.Checksums)
+	}
+	return q.writeXML(http.StatusOK, res)
+}
+
+func (q *request) completeMultipartUpload() error {
+	var req completeMultipartUpload
+	if err := readXMLBody(q.auth.Body, &req); err != nil {
+		return err
+	}
+	if len(req.Parts) == 0 {
+		return s3err.MalformedXML.WithMessage("You must specify at least one part.")
+	}
+	parts := make([]storage.CompletePart, len(req.Parts))
+	for i, p := range req.Parts {
+		parts[i] = storage.CompletePart{Number: p.PartNumber, ETag: p.ETag, Checksums: p.checksumXML.toMap()}
+	}
+	opts := storage.PutOptions{IfMatch: q.r.Header.Get("If-Match"), IfNoneMatch: q.r.Header.Get("If-None-Match")}
+	oi, err := q.s.Layer.CompleteMultipartUpload(q.ctx(), q.bucket, q.key, q.uploadID(), parts, opts)
+	if err != nil {
+		return err
+	}
+	scheme := "http"
+	if q.r.TLS != nil {
+		scheme = "https"
+	}
+	q.emit("s3:ObjectCreated:CompleteMultipartUpload", oi)
+	return q.writeXML(http.StatusOK, completeMultipartUploadResult{
+		Xmlns: xmlns, Location: scheme + "://" + q.r.Host + "/" + q.bucket + "/" + q.key,
+		Bucket: q.bucket, Key: q.key, ETag: `"` + oi.ETag + `"`,
+		checksumXML: newChecksumXML(oi.Checksums), ChecksumType: oi.ChecksumType,
+	})
+}
+
+func (q *request) abortMultipartUpload() error {
+	if err := q.s.Layer.AbortMultipartUpload(q.ctx(), q.bucket, q.key, q.uploadID()); err != nil {
+		return err
+	}
+	q.w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (q *request) listParts() error {
+	u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID())
+	if err != nil {
+		return err
+	}
+	parts, err := q.s.Layer.ListParts(q.ctx(), q.bucket, q.key, q.uploadID())
+	if err != nil {
+		return err
+	}
+	maxParts, err := parseMaxKeys(q.r, "max-parts")
+	if err != nil {
+		return err
+	}
+	marker := 0
+	if v := q.r.URL.Query().Get("part-number-marker"); v != "" {
+		if marker, err = strconv.Atoi(v); err != nil || marker < 0 {
+			return s3err.InvalidArgument.WithMessage("Invalid part-number-marker.")
+		}
+	}
+	res := listPartsResult{
+		Xmlns: xmlns, Bucket: q.bucket, Key: q.key, UploadID: u.UploadID, Initiator: pinionOwner, Owner: pinionOwner,
+		StorageClass: "STANDARD", PartNumberMarker: marker, MaxParts: maxParts,
+		ChecksumAlgorithm: u.ChecksumAlgorithm, ChecksumType: u.ChecksumType, Parts: []partXML{},
+	}
+	for _, p := range parts {
+		if p.Number <= marker {
+			continue
+		}
+		if len(res.Parts) == maxParts {
+			res.IsTruncated = true
+			break
+		}
+		res.Parts = append(res.Parts, partXML{
+			PartNumber: p.Number, LastModified: isoTime(p.ModTime), ETag: `"` + p.ETag + `"`, Size: p.Size,
+			checksumXML: newChecksumXML(p.Checksums),
+		})
+		res.NextPartNumberMarker = p.Number
+	}
+	return q.writeXML(http.StatusOK, res)
+}
+
+func (q *request) listMultipartUploads() error {
+	v := q.r.URL.Query()
+	maxUploads, err := parseMaxKeys(q.r, "max-uploads")
+	if err != nil {
+		return err
+	}
+	enc, et, err := listEncoder(q.r)
+	if err != nil {
+		return err
+	}
+	prefix, delim, keyMarker, idMarker := v.Get("prefix"), v.Get("delimiter"), v.Get("key-marker"), v.Get("upload-id-marker")
+	ups, err := q.s.Layer.ListUploads(q.ctx(), q.bucket, prefix)
+	if err != nil {
+		return err
+	}
+	res := listMultipartUploadsResult{
+		Xmlns: xmlns, Bucket: q.bucket, KeyMarker: enc(keyMarker), UploadIDMarker: idMarker,
+		Prefix: enc(prefix), Delimiter: enc(delim), MaxUploads: maxUploads, EncodingType: et, Uploads: []uploadXML{},
+	}
+	pastIDMarker := idMarker == ""
+	lastCP := ""
+	for _, u := range ups {
+		if keyMarker != "" {
+			if u.Key < keyMarker || (u.Key == keyMarker && idMarker == "") {
+				continue
+			}
+			if u.Key == keyMarker && !pastIDMarker {
+				if u.UploadID == idMarker {
+					pastIDMarker = true
+				}
+				continue
+			}
+		}
+		if delim != "" {
+			rest := u.Key[len(prefix):]
+			if i := strings.Index(rest, delim); i >= 0 {
+				cp := prefix + rest[:i+len(delim)]
+				if cp == lastCP || cp <= keyMarker {
+					continue
+				}
+				if len(res.Uploads)+len(res.CommonPrefixes) == maxUploads {
+					res.IsTruncated = true
+					break
+				}
+				res.CommonPrefixes = append(res.CommonPrefixes, commonPrefix{Prefix: enc(cp)})
+				lastCP = cp
+				res.NextKeyMarker, res.NextUploadIDMarker = enc(cp), ""
+				continue
+			}
+		}
+		if len(res.Uploads)+len(res.CommonPrefixes) == maxUploads {
+			res.IsTruncated = true
+			break
+		}
+		res.Uploads = append(res.Uploads, uploadXML{
+			Key: enc(u.Key), UploadID: u.UploadID, Initiator: pinionOwner, Owner: pinionOwner,
+			StorageClass: "STANDARD", Initiated: isoTime(u.Initiated),
+			ChecksumAlgorithm: u.ChecksumAlgorithm, ChecksumType: u.ChecksumType,
+		})
+		res.NextKeyMarker, res.NextUploadIDMarker = enc(u.Key), u.UploadID
+	}
+	return q.writeXML(http.StatusOK, res)
+}

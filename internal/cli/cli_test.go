@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type testEnv struct {
+	vars map[string]string
+}
+
+func (e testEnv) getenv(k string) string { return e.vars[k] }
+
+// startDevServer runs `pinion server --dev` in-process and returns its URL.
+func startDevServer(t *testing.T, env testEnv, extra ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	done := make(chan int, 1)
+	args := append([]string{"server", "--dev", "--address", "127.0.0.1:0", "--output", "json", "--no-alias"}, extra...)
+	go func() {
+		done <- Main(args, Env{Stdout: pw, Stderr: io.Discard, Getenv: env.getenv, Ctx: ctx})
+		pw.Close()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Error("server did not shut down")
+		}
+	})
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		t.Fatalf("server banner: %v", err)
+	}
+	go io.Copy(io.Discard, pr)
+	var banner struct {
+		Status, Endpoint, RootUser, RootPassword string
+		ProtectionLevel                          int
+	}
+	if err := json.Unmarshal([]byte(line), &banner); err != nil || banner.Status != "ready" {
+		t.Fatalf("banner %q: %v", line, err)
+	}
+	if banner.RootUser != devUser || banner.RootPassword != devPassword || banner.ProtectionLevel != 0 {
+		t.Fatalf("banner: %+v", banner)
+	}
+	return banner.Endpoint
+}
+
+func run(t *testing.T, env testEnv, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := Main(args, Env{Stdout: &out, Stderr: &errb, Getenv: env.getenv, Ctx: context.Background()})
+	return code, out.String(), errb.String()
+}
+
+func jsonLines(t *testing.T, s string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(s), "\n") {
+		if l == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("not JSON: %q", l)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestCLIEndToEnd(t *testing.T) {
+	seed := t.TempDir()
+	os.MkdirAll(filepath.Join(seed, "fixtures", "nested"), 0o755)
+	os.WriteFile(filepath.Join(seed, "fixtures", "nested", "a.json"), []byte(`{"a":1}`), 0o644)
+
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	url := startDevServer(t, env, "--buckets", "ci-artifacts,cache", "--seed", seed)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+
+	// wait
+	if code, out, errs := run(t, env, "wait", "--timeout", "5s", url, "--output", "json"); code != 0 || jsonLines(t, out)[0]["status"] != "ready" {
+		t.Fatalf("wait: %d %s %s", code, out, errs)
+	}
+	// buckets from --buckets and --seed
+	code, out, _ := run(t, env, "ls", "t", "-o", "json")
+	var names []string
+	for _, m := range jsonLines(t, out) {
+		names = append(names, m["name"].(string))
+	}
+	if code != 0 || strings.Join(names, ",") != "cache,ci-artifacts,fixtures" {
+		t.Fatalf("ls buckets: %d %v", code, names)
+	}
+	if code, out, _ := run(t, env, "cat", "t/fixtures/nested/a.json"); code != 0 || out != `{"a":1}` {
+		t.Fatalf("seeded object: %d %q", code, out)
+	}
+	// mb / idempotent mb
+	if code, _, errs := run(t, env, "mb", "t/photos"); code != 0 {
+		t.Fatalf("mb: %s", errs)
+	}
+	if code, _, errs := run(t, env, "mb", "t/photos", "--output", "json"); code != 1 || !strings.Contains(errs, "BucketAlreadyOwnedByYou") || !strings.Contains(errs, "hint") {
+		t.Fatalf("mb existing: %d %s", code, errs)
+	}
+	if code, _, _ := run(t, env, "mb", "--ignore-existing", "t/photos"); code != 0 {
+		t.Fatal("mb --ignore-existing")
+	}
+	// cp: file, directory (recursive), download, remote copy
+	src := t.TempDir()
+	os.WriteFile(filepath.Join(src, "one.txt"), []byte("one"), 0o644)
+	os.MkdirAll(filepath.Join(src, "tree", "sub"), 0o755)
+	os.WriteFile(filepath.Join(src, "tree", "x.txt"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(src, "tree", "sub", "y.txt"), []byte("y"), 0o644)
+	if code, _, errs := run(t, env, "cp", filepath.Join(src, "one.txt"), "t/photos/"); code != 0 {
+		t.Fatalf("cp file: %s", errs)
+	}
+	if code, _, errs := run(t, env, "cp", "--recursive", filepath.Join(src, "tree"), "t/photos/tree"); code != 0 {
+		t.Fatalf("cp -r: %s", errs)
+	}
+	if code, out, _ := run(t, env, "ls", "--recursive", "t/photos", "--output", "json"); code != 0 || len(jsonLines(t, out)) != 3 {
+		t.Fatalf("ls -r: %s", out)
+	}
+	if code, out, _ := run(t, env, "ls", "t/photos/tree/"); code != 0 || !strings.Contains(out, "PRE") || !strings.Contains(out, "x.txt") {
+		t.Fatalf("ls prefix: %s", out)
+	}
+	dst := t.TempDir()
+	if code, _, errs := run(t, env, "cp", "-r", "t/photos/tree/", dst); code != 0 {
+		t.Fatalf("download -r: %s", errs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "sub", "y.txt")); string(b) != "y" {
+		t.Fatalf("downloaded content %q", b)
+	}
+	if code, _, errs := run(t, env, "cp", "t/photos/one.txt", "t/ci-artifacts/copied.txt"); code != 0 {
+		t.Fatalf("remote copy: %s", errs)
+	}
+	if code, out, _ := run(t, env, "stat", "t/ci-artifacts/copied.txt", "-o", "json"); code != 0 || jsonLines(t, out)[0]["size"].(float64) != 3 {
+		t.Fatalf("stat: %s", out)
+	}
+	// rm safety: --recursive needs --force; --dry-run deletes nothing
+	if code, _, _ := run(t, env, "rm", "--recursive", "t/photos/tree/"); code != ExitUsage {
+		t.Fatalf("rm -r without --force: %d", code)
+	}
+	if code, out, _ := run(t, env, "rm", "--recursive", "--dry-run", "t/photos/", "-o", "json"); code != 0 || len(jsonLines(t, out)) != 3 {
+		t.Fatalf("rm --dry-run: %s", out)
+	}
+	if code, _, errs := run(t, env, "rb", "t/photos"); code != 1 || !strings.Contains(errs, "BucketNotEmpty") {
+		t.Fatalf("rb non-empty: %d %s", code, errs)
+	}
+	if code, _, errs := run(t, env, "rb", "--force", "t/photos"); code != 0 {
+		t.Fatalf("rb --force: %s", errs)
+	}
+	if code, _, errs := run(t, env, "cat", "t/ci-artifacts/missing"); code != 1 || !strings.Contains(errs, "NoSuchKey") {
+		t.Fatalf("cat missing: %d %s", code, errs)
+	}
+	// usage errors exit with 2
+	if code, _, _ := run(t, env, "frobnicate"); code != ExitUsage {
+		t.Fatalf("unknown command: %d", code)
+	}
+	if code, _, _ := run(t, env, "ls", "nosuchalias/b"); code != ExitUsage {
+		t.Fatalf("unknown alias: %d", code)
+	}
+}
+
+func TestAliasCommands(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	if code, _, errs := run(t, env, "alias", "set", "prod", "http://s3.example.test:9000", "AK", "SECRETKEY"); code != 0 {
+		t.Fatalf("alias set: %s", errs)
+	}
+	if code, out, _ := run(t, env, "alias", "ls", "-o", "json"); code != 0 || jsonLines(t, out)[0]["alias"] != "prod" {
+		t.Fatalf("alias ls: %s", out)
+	}
+	st, err := os.Stat(filepath.Join(env.vars["PINION_CONFIG_DIR"], "config.json"))
+	if err != nil || st.Size() == 0 {
+		t.Fatalf("config not written: %v", err)
+	}
+	if code, _, _ := run(t, env, "alias", "rm", "prod"); code != 0 {
+		t.Fatal("alias rm")
+	}
+}
+
+func TestServerFlagParsing(t *testing.T) {
+	fl := newFlags()
+	addr := fl.String("address", ":9000")
+	dev := fl.Bool("dev")
+	pos, err := fl.Parse([]string{"/data1", "--address=:9100", "/data2", "--dev"})
+	if err != nil || *addr != ":9100" || !*dev || strings.Join(pos, ",") != "/data1,/data2" {
+		t.Fatalf("parse: %v %q %v %v", err, *addr, *dev, pos)
+	}
+	if _, err := fl.Parse([]string{"--nope"}); err == nil {
+		t.Fatal("unknown flag accepted")
+	}
+}

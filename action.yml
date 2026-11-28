@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: Setup Pinion
+description: Start a throwaway Pinion S3 server (MinIO compatible) for CI jobs.
+branding:
+  icon: database
+  color: blue
+inputs:
+  image:
+    description: Container image to run.
+    default: ghcr.io/paps/pinion
+  version:
+    description: Image tag.
+    default: latest
+  port:
+    description: Host port for the S3 API.
+    default: "9000"
+  root-user:
+    description: Access key (dev mode default).
+    default: pinionadmin
+  root-password:
+    description: Secret key (dev mode default).
+    default: pinionadmin
+  buckets:
+    description: Comma separated buckets to create at startup.
+    default: ""
+  export-aws-env:
+    description: Export AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION and AWS_ENDPOINT_URL for later steps.
+    default: "true"
+outputs:
+  endpoint:
+    description: S3 endpoint URL.
+    value: ${{ steps.start.outputs.endpoint }}
+runs:
+  using: composite
+  steps:
+    - id: start
+      shell: bash
+      env:
+        PINION_IMAGE: ${{ inputs.image }}:${{ inputs.version }}
+        PINION_PORT: ${{ inputs.port }}
+        PINION_ROOT_USER: ${{ inputs.root-user }}
+        PINION_ROOT_PASSWORD: ${{ inputs.root-password }}
+        PINION_BUCKETS: ${{ inputs.buckets }}
+        EXPORT_AWS: ${{ inputs.export-aws-env }}
+      run: |
+        set -euo pipefail
+        docker run -d --name pinion -p "${PINION_PORT}:9000" \
+          -e PINION_ROOT_USER -e PINION_ROOT_PASSWORD -e PINION_BUCKETS \
+          "${PINION_IMAGE}" server --dev /data
+        endpoint="http://127.0.0.1:${PINION_PORT}"
+        for _ in $(seq 1 60); do
+          if curl -fsS "${endpoint}/minio/health/ready" >/dev/null 2>&1; then
+            echo "endpoint=${endpoint}" >> "$GITHUB_OUTPUT"
+            if [ "${EXPORT_AWS}" = "true" ]; then
+              {
+                echo "AWS_ACCESS_KEY_ID=${PINION_ROOT_USER}"
+                echo "AWS_SECRET_ACCESS_KEY=${PINION_ROOT_PASSWORD}"
+                echo "AWS_REGION=us-east-1"
+                echo "AWS_ENDPOINT_URL=${endpoint}"
+                echo "MC_HOST_pinion=http://${PINION_ROOT_USER}:${PINION_ROOT_PASSWORD}@127.0.0.1:${PINION_PORT}"
+              } >> "$GITHUB_ENV"
+            fi
+            echo "Pinion is ready at ${endpoint}"
+            exit 0
+          fi
+          sleep 0.5
+        done
+        docker logs pinion || true
+        echo "::error::Pinion did not become ready within 30s"
+        exit 1

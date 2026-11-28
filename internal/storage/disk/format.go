@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package disk
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/paps/pinion/internal/storage"
+	"github.com/paps/pinion/internal/topology"
+)
+
+// Format is persisted in <root>/.pinion.sys/format.json. It records which
+// deployment, pool, set and slot the drive belongs to, so drives can be
+// re-identified if they are moved between mount points.
+type Format struct {
+	Format       string    `json:"format"` // always "pinion"
+	Version      int       `json:"version"`
+	DeploymentID string    `json:"deploymentId"`
+	DriveID      string    `json:"driveId"`
+	Pool         int       `json:"pool"`
+	Set          int       `json:"set"`
+	Drive        int       `json:"drive"`
+	Created      time.Time `json:"created"`
+}
+
+// ErrMinIOData is returned when a drive contains MinIO data.
+var ErrMinIOData = errors.New("this directory contains MinIO data (.minio.sys); Pinion cannot read the MinIO on-disk format directly. " +
+	"Start Pinion on an empty directory and copy the data over the S3 API (for example with `mc mirror` or rclone)")
+
+// ReadFormat reads the format file of a drive, if any.
+func ReadFormat(root string) (Format, bool, error) {
+	raw, err := os.ReadFile(filepath.Join(root, sysDirName, "format.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Format{}, false, nil
+	}
+	if err != nil {
+		return Format{}, false, err
+	}
+	var f Format
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return Format{}, false, fmt.Errorf("corrupt format file: %w", err)
+	}
+	return f, true, nil
+}
+
+func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (Format, error) {
+	f, ok, err := ReadFormat(root)
+	if err != nil {
+		return Format{}, err
+	}
+	if ok {
+		if f.Format != "pinion" {
+			return Format{}, fmt.Errorf("%w: unknown format %q", storage.ErrUnsupportedFormat, f.Format)
+		}
+		if f.Version > topology.FormatVersion {
+			return Format{}, fmt.Errorf("%w: drive %s was written by a newer Pinion (format v%d, this build supports v%d); upgrade Pinion",
+				storage.ErrUnsupportedFormat, root, f.Version, topology.FormatVersion)
+		}
+		if deploymentID != "" && f.DeploymentID != deploymentID {
+			return Format{}, fmt.Errorf("drive %s belongs to deployment %s, expected %s", root, f.DeploymentID, deploymentID)
+		}
+		return f, nil
+	}
+	if _, err := os.Stat(filepath.Join(root, ".minio.sys")); err == nil {
+		return Format{}, ErrMinIOData
+	}
+	if deploymentID == "" {
+		deploymentID = topology.NewID()
+	}
+	f = Format{
+		Format: "pinion", Version: topology.FormatVersion, DeploymentID: deploymentID,
+		DriveID: topology.NewID(), Pool: drive.Pool, Set: drive.Set, Drive: drive.Index,
+		Created: time.Now().UTC(),
+	}
+	if err := os.MkdirAll(filepath.Join(root, sysDirName), 0o755); err != nil {
+		return Format{}, err
+	}
+	raw, _ := json.MarshalIndent(f, "", "  ")
+	tmp := filepath.Join(root, sysDirName, "format.json.tmp")
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return Format{}, err
+	}
+	if err := os.Rename(tmp, filepath.Join(root, sysDirName, "format.json")); err != nil {
+		return Format{}, err
+	}
+	return f, nil
+}

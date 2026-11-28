@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - name: test
+        run: go test -count=1 ./...
+      - name: race
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+
+  docker-and-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build image
+        run: docker build -t pinion:ci --build-arg COMMIT=${GITHUB_SHA::7} .
+      - name: start via the repository's own action
+        id: pinion
+        uses: ./
+        with:
+          image: pinion
+          version: ci
+          buckets: artifacts
+      - name: use it with the AWS CLI
+        run: |
+          echo "hello from CI" > hello.txt
+          aws s3 cp hello.txt s3://artifacts/hello.txt
+          aws s3 ls s3://artifacts/
+          test "$(aws s3 cp s3://artifacts/hello.txt -)" = "hello from CI"

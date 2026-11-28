@@ -1,0 +1,70 @@
+# AGENTS.md — guide for AI coding agents (and humans)
+
+Pinion is an S3 compatible, MinIO compatible object storage server written in
+Go. One binary is both the server (`pinion server`) and the client CLI.
+Design rationale and roadmap: `docs/design-study.md` (Japanese).
+
+## Non-negotiable rules
+
+1. **Clean room.** Never read, copy, or paraphrase MinIO server or `mc`
+   source code (AGPLv3). Do not fetch it, do not ask for it, do not open it
+   from the Go module cache. Behaviour is derived only from the public AWS S3
+   documentation and from black-box observation of clients. Using the
+   Apache-2.0 client SDKs (`aws-sdk-go-v2`, `minio-go`) **in tests** is fine.
+2. **License header.** Every source file starts with
+   `// SPDX-License-Identifier: MIT OR Apache-2.0`.
+3. **Zero runtime dependencies.** Production code uses only the Go standard
+   library. Third-party modules are allowed in `_test.go` files only.
+4. **Contracts are stable:** S3 error codes (`internal/s3err`), CLI exit codes
+   (0 ok, 1 error, 2 usage), `--output json` field names, environment
+   variables, and the on-disk format. Add fields; never rename or remove them.
+5. **On-disk format is versioned** (`topology.FormatVersion`, `metaVersion`).
+   Readers refuse newer versions. Any format change needs a version bump and a
+   migration plan.
+6. **Never commit data on a failed body.** Storage backends read the body to
+   EOF before committing; integrity checks surface as read errors.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `cmd/pinion` | entry point |
+| `internal/cli` | CLI commands (`server`, `mb`, `ls`, `cp`, `rm`, `rb`, `cat`, `stat`, `alias`, `wait`, `version`) |
+| `internal/server` | assembles a server from configuration (buckets, seed, backends) |
+| `internal/s3` | S3 HTTP API: routing, handlers, XML |
+| `internal/auth` | SigV4 verification and signing, aws-chunked decoding, body integrity |
+| `internal/checksum` | CRC32/CRC32C/CRC64NVME/SHA1/SHA256 flexible checksums |
+| `internal/storage` | object layer interfaces; `ClusterLayer` routes to sets and merges listings |
+| `internal/storage/disk` | single-drive set backend (format v1) |
+| `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
+| `internal/ext` | extension points (backend registry, event sinks) — experimental |
+| `internal/s3err` | S3 error codes with machine-readable hints |
+| `internal/client` | minimal S3 client used by the CLI |
+
+## Commands
+
+```sh
+go build -o bin/pinion ./cmd/pinion
+go vet ./...
+go test ./...              # unit + integration (AWS SDK, minio-go, CLI end-to-end)
+go test -race ./...        # needs cgo; on Windows run it in Docker (golang image)
+gofmt -l .                 # must print nothing
+docker build -t pinion:dev .
+```
+
+## How to add an S3 operation
+
+1. Find the operation in the AWS S3 API Reference; note request/response
+   XML, headers and error codes.
+2. Route it in `internal/s3/server.go` (`dispatchBucket` / `dispatchObject`).
+3. Add XML types to `internal/s3/xml.go`, handler in the matching file.
+4. If storage is involved, extend `storage.SetBackend` and implement it in
+   `internal/storage/disk`, keeping `ClusterLayer` the only cross-set code.
+5. Add an integration test in `internal/s3/integration_test.go` that uses
+   the AWS SDK (and minio-go when MinIO clients behave differently).
+
+## Errors
+
+Return `*s3err.Error` values (or storage sentinel errors mapped in
+`s3/server.go:mapError`). Give every new error an actionable English `Hint`;
+it is sent as `<Hint>` in the XML body and the `X-Pinion-Hint` header.

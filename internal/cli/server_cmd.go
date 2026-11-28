@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package cli
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/paps/pinion/internal/server"
+	"github.com/paps/pinion/internal/topology"
+	"github.com/paps/pinion/internal/version"
+)
+
+// Dev-mode defaults (documented; never used outside --dev).
+const (
+	devUser     = "pinionadmin"
+	devPassword = "pinionadmin"
+)
+
+// env returns the first non-empty variable (PINION_* first, then MinIO
+// compatible names).
+func (a *App) env(names ...string) string {
+	for _, n := range names {
+		if v := a.Getenv(n); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func randomString(n int) string {
+	const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+	b := make([]byte, n)
+	for i := range b {
+		v, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
+		if err != nil {
+			panic(err)
+		}
+		b[i] = chars[v.Int64()]
+	}
+	return string(b)
+}
+
+type storedCredentials struct {
+	AccessKey string `json:"accessKey"`
+	SecretKey string `json:"secretKey"`
+}
+
+// rootCredentials resolves the root credentials: environment, then the
+// credentials file, then newly generated ones (saved with mode 0600).
+func (a *App) rootCredentials(dev bool) (user, pass, source string, err error) {
+	user = a.env("PINION_ROOT_USER", "MINIO_ROOT_USER", "MINIO_ACCESS_KEY")
+	pass = a.env("PINION_ROOT_PASSWORD", "MINIO_ROOT_PASSWORD", "MINIO_SECRET_KEY")
+	if user != "" || pass != "" {
+		if len(user) < 3 {
+			return "", "", "", usagef("the root user must be at least 3 characters (PINION_ROOT_USER)")
+		}
+		if len(pass) < 8 {
+			return "", "", "", usagef("the root password must be at least 8 characters (PINION_ROOT_PASSWORD)")
+		}
+		return user, pass, "environment", nil
+	}
+	if dev {
+		return devUser, devPassword, "dev-default", nil
+	}
+	p := filepath.Join(a.configDir(), "credentials.json")
+	raw, err := os.ReadFile(p)
+	if err == nil {
+		var c storedCredentials
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return "", "", "", fmt.Errorf("parse %s: %w", p, err)
+		}
+		return c.AccessKey, c.SecretKey, p, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", "", "", err
+	}
+	c := storedCredentials{AccessKey: "admin", SecretKey: randomString(32)}
+	if err := os.MkdirAll(a.configDir(), 0o700); err != nil {
+		return "", "", "", err
+	}
+	raw, _ = json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		return "", "", "", err
+	}
+	return c.AccessKey, c.SecretKey, p + " (generated)", nil
+}
+
+func (a *App) logger(level string) *slog.Logger {
+	var lvl slog.Level
+	switch strings.ToLower(level) {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+	opts := &slog.HandlerOptions{Level: lvl}
+	if strings.EqualFold(a.Getenv("PINION_LOG_FORMAT"), "json") || a.JSON {
+		return slog.New(slog.NewJSONHandler(a.Stderr, opts))
+	}
+	return slog.New(slog.NewTextHandler(a.Stderr, opts))
+}
+
+func localURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+// registerLocalAlias points the "local" alias at this server unless the user
+// already uses that name for a different URL.
+func (a *App) registerLocalAlias(url, user, pass string) (bool, error) {
+	cf, err := a.loadConfig()
+	if err != nil {
+		return false, err
+	}
+	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url {
+		return false, nil
+	}
+	cf.Aliases["local"] = Alias{URL: url, AccessKey: user, SecretKey: pass}
+	return true, a.saveConfig(cf)
+}
+
+func runServer(a *App, args []string) error {
+	fl := newFlags()
+	addr := fl.String("address", a.env("PINION_ADDRESS", "MINIO_ADDRESS"), "a")
+	dev := fl.Bool("dev")
+	buckets := fl.String("buckets", a.env("PINION_BUCKETS"))
+	seed := fl.String("seed", a.env("PINION_SEED"))
+	domain := fl.String("domain", a.env("PINION_DOMAIN", "MINIO_DOMAIN"))
+	region := fl.String("region", a.env("PINION_REGION", "MINIO_REGION", "MINIO_SITE_REGION"))
+	logLevel := fl.String("log-level", a.env("PINION_LOG_LEVEL"))
+	consoleAddr := fl.String("console-address", "")
+	certsDir := fl.String("certs-dir", "", "S")
+	noAlias := fl.Bool("no-alias")
+	pos, err := fl.Parse(args)
+	if err != nil {
+		return err
+	}
+	if *certsDir != "" {
+		return errors.New("TLS (--certs-dir) is not supported yet; it is planned for P1. Terminate TLS in a reverse proxy for now")
+	}
+	if *addr == "" {
+		*addr = ":9000"
+	}
+	if *region == "" {
+		*region = "us-east-1"
+	}
+	if !*dev && a.env("PINION_DEV") == "1" {
+		*dev = true
+	}
+	log := a.logger(*logLevel)
+	if *consoleAddr != "" {
+		log.Warn("the web console is planned for P1; --console-address is ignored", "value", *consoleAddr)
+	}
+
+	drives := pos
+	if len(drives) == 0 {
+		drives = splitList(a.env("PINION_VOLUMES", "MINIO_VOLUMES"))
+	}
+	drives, err = topology.ExpandEllipses(drives)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	var cleanup func()
+	switch {
+	case *dev && len(drives) == 0:
+		tmp, err := os.MkdirTemp("", "pinion-dev-")
+		if err != nil {
+			return err
+		}
+		drives = []string{tmp}
+		cleanup = func() { _ = os.RemoveAll(tmp) }
+	case len(drives) == 0:
+		drives = []string{filepath.Join(a.configDir(), "data")}
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	user, pass, credSource, err := a.rootCredentials(*dev)
+	if err != nil {
+		return err
+	}
+	fsync := !*dev
+	if v := a.env("PINION_FSYNC"); v != "" {
+		fsync = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "on")
+	}
+
+	ctx, stop := signal.NotifyContext(a.Ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	inst, err := server.New(ctx, server.Config{
+		Drives: drives, RootUser: user, RootPassword: pass, Region: *region,
+		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
+		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+	})
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", *addr, err)
+	}
+	url := localURL(ln.Addr().String())
+	aliasSet := false
+	if !*noAlias {
+		if aliasSet, err = a.registerLocalAlias(url, user, pass); err != nil {
+			log.Warn("could not register the \"local\" alias", "err", err)
+		}
+	}
+	a.printBanner(inst, url, user, pass, credSource, *dev, aliasSet)
+
+	hs := &http.Server{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	errc := make(chan error, 1)
+	go func() { errc <- hs.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	sctx, cancel := context.WithTimeout(context.Background(), server.ShutdownTimeout)
+	defer cancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource string, dev, aliasSet bool) {
+	prot := inst.Protection()
+	if a.JSON {
+		v := map[string]any{
+			"status": "ready", "version": version.Version, "endpoint": url, "dataDir": inst.Drive,
+			"rootUser": user, "credentials": credSource, "dev": dev,
+			"health": url + "/minio/health/ready", "protectionLevel": prot.Level,
+		}
+		if dev {
+			v["rootPassword"] = pass
+		}
+		if aliasSet {
+			v["alias"] = "local"
+		}
+		a.printJSON(a.Stdout, v)
+		return
+	}
+	w := a.Stdout
+	fmt.Fprintf(w, "Pinion %s  (S3 compatible, MinIO compatible)\n", version.Version)
+	if dev {
+		fmt.Fprintln(w, "  DEV MODE   : data is temporary and deleted on exit; fsync disabled")
+	}
+	fmt.Fprintf(w, "  S3 API     : %s\n", url)
+	fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
+	fmt.Fprintf(w, "  Root user  : %s\n", user)
+	if dev || strings.HasSuffix(credSource, "(generated)") {
+		fmt.Fprintf(w, "  Password   : %s\n", pass)
+	}
+	fmt.Fprintf(w, "  Credentials: %s\n", credSource)
+	fmt.Fprintf(w, "  Health     : %s/minio/health/ready\n", url)
+	fmt.Fprintf(w, "  Protection : level %d - %s\n", prot.Level, prot.Summary)
+	if aliasSet {
+		fmt.Fprintln(w, "  Next step  : pinion mb local/my-bucket   (alias \"local\" points to this server)")
+	}
+}
