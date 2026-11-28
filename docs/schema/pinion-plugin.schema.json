@@ -10,22 +10,26 @@
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
     "version": {"type": "string", "description": "Semantic version"},
     "api": {"enum": ["hook/v1", "transform/v1", "event-target/v1", "metadata/v1", "auth/v1", "kms/v1", "backend/v1", "cli/v1", "mcp-tool/v1", "console/v1", "job/v1"]},
-    "runtime": {"enum": ["wasm", "grpc", "webhook", "exec", "go"], "description": "wasm and grpc are planned for P2"},
-    "entry": {"type": "string", "description": "Module file, URL (webhook) or executable"},
+    "runtime": {"enum": ["wasm", "grpc", "webhook", "exec", "go"], "description": "wasm: a module run by the built-in interpreter; grpc: a supervised child process (docs/plugins/abi-v1.md)"},
+    "entry": {"type": "string", "description": "Module file (.wasm), URL (webhook) or executable (grpc), relative to the manifest"},
+    "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments of a gRPC plugin's executable"},
     "description": {"type": "string"},
+    "config": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Handed to the plugin with every call"},
     "permissions": {
       "type": "object", "additionalProperties": false,
       "properties": {
         "buckets": {"type": "array", "items": {"type": "string"}, "description": "BUCKET or BUCKET/PREFIX* patterns the plugin may access"},
         "network": {"type": "array", "items": {"type": "string"}, "description": "Allowed outbound hosts (none by default)"},
-        "secrets": {"type": "array", "items": {"type": "string"}}
+        "secrets": {"type": "array", "items": {"type": "string"}, "description": "Environment variables a gRPC plugin may see"}
       }
     },
     "limits": {
       "type": "object", "additionalProperties": false,
       "properties": {
         "memory": {"type": "string", "pattern": "^[0-9]+(KiB|MiB|GiB)$"},
-        "timeout": {"type": "string", "description": "Go duration, e.g. 2s"}
+        "timeout": {"type": "string", "description": "Go duration, e.g. 2s (default 5s)"},
+        "fuel": {"type": "integer", "minimum": 1, "description": "WASM instructions per call (default 2000000000)"},
+        "max_body": {"type": "string", "pattern": "^[0-9]+(KiB|MiB|GiB)$", "description": "Largest object a transform reads (default 32MiB)"}
       }
     },
     "on_error": {"enum": ["fail-open", "fail-closed"], "default": "fail-closed"}

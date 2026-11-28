@@ -1,0 +1,86 @@
+# Plugin contract v1
+
+Pinion runs plugins in two runtimes: **WASM** (in its own interpreter, sandboxed, no files, no network) and **gRPC** (a child process Pinion starts and supervises). Both use the same protobuf messages: [`proto/pinion/plugin/v1/plugin.proto`](../../proto/pinion/plugin/v1/plugin.proto).
+
+| Extension point | What it does | WASM export | gRPC method |
+|---|---|---|---|
+| `hook/v1` | Allows or denies a write (PutObject, CopyObject, CreateMultipartUpload) | `pinion_hook` | `BeforeWrite` |
+| `transform/v1` | Rewrites an object while it is downloaded (`GET ...?x-pinion-transform=NAME`) | `pinion_transform` | `Transform` |
+| `event-target/v1` | Receives bucket notifications (`arn:pinion:sqs::NAME:plugin`) | `pinion_event` | `OnEvents` |
+| `kms/v1` | Issues and opens the keys of encrypted objects (`PINION_KMS_PLUGIN=NAME`) | — | `GenerateKey`, `Decrypt` |
+
+## Installing
+
+Each plugin is a directory with a manifest, `pinion-plugin.yaml` ([JSON Schema](../schema/pinion-plugin.schema.json)), next to its module or executable. Start the server with the parent directory:
+
+```sh
+PINION_PLUGINS_DIR=/etc/pinion/plugins pinion server /data
+pinion plugin status local          # loaded plugins, calls, failures, last error
+pinion plugin reload local guard    # after replacing the files
+```
+
+```yaml
+name: guard
+version: 1.0.0
+api: hook/v1
+runtime: wasm            # or grpc
+entry: guard.wasm        # grpc: the executable (args: [...] for arguments)
+on_error: fail-closed    # fail-open lets writes through when the plugin fails
+config:                  # handed to the plugin with every call
+  max_size: "10485760"
+permissions:
+  buckets: ["uploads", "media/incoming/*"]   # where it applies (default: everywhere)
+  secrets: ["VAULT_TOKEN"]                   # gRPC: environment variables it may see
+limits:
+  memory: 64MiB          # WASM memory (default 64MiB)
+  fuel: 2000000000       # WASM instructions per call (default 2e9)
+  timeout: 5s            # per call (default 5s)
+  max_body: 32MiB        # transform: largest object read (default 32MiB)
+```
+
+A plugin that fails to load is listed with its error; the other plugins and the server keep running.
+
+## WASM plugins
+
+The module must:
+
+- export its memory and `pinion_alloc(size: i32) -> i32`, which returns a buffer of `size` bytes in linear memory;
+- export one function per extension point it implements, `(ptr: i32, len: i32) -> i64`. Pinion writes the protobuf request into the buffer from `pinion_alloc` and calls the function; the result packs the protobuf response as `ptr << 32 | len`. The response must stay valid until the next call.
+
+Reactor modules (with `_initialize`, such as Go's `-buildmode=c-shared`) are initialized once per instance. Instances are reused between calls and thrown away after a trap, so a plugin may keep caches in memory but must not rely on them.
+
+Host functions (import module `pinion`):
+
+| Function | Signature | Meaning |
+|---|---|---|
+| `log` | `(level: i32, ptr: i32, len: i32)` | Writes to the server log (0 debug, 1 info, 2 warn, 3 error) |
+
+WASI preview 1 is available in part: arguments, environment (`PINION_PLUGIN=<name>`), clocks, random numbers, stdout and stderr (into the server log) and sleeping. There is no file system and no network; other WASI calls return `ENOSYS`.
+
+The interpreter supports WebAssembly 2.0 (MVP, sign extension, non-trapping float-to-int, bulk memory, multi-value, reference types) and passes the official core test suite. SIMD and threads are not supported.
+
+Building:
+
+```sh
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o guard.wasm .   # Go 1.24+, //go:wasmexport
+cargo build --release --target wasm32-wasip1                           # Rust (crate-type cdylib)
+```
+
+## gRPC plugins
+
+Pinion starts `entry` with the environment variables `PINION_PLUGIN_TOKEN`, `PINION_PLUGIN_PROTOCOL=1` and `PINION_PLUGIN_NAME` (plus only `PATH`, `HOME`, temporary directories and the names listed in `permissions.secrets`, never the server's own credentials). The plugin:
+
+1. listens on a loopback TCP port,
+2. prints the handshake line `pinion-plugin|1|tcp|127.0.0.1:PORT` as the first line on stdout (later lines go to the server log),
+3. serves `pinion.plugin.v1.Plugin` over HTTP/2 without TLS (h2c) and rejects calls whose `authorization` header is not `Bearer <PINION_PLUGIN_TOKEN>`.
+
+Methods a plugin does not implement answer `UNIMPLEMENTED`. `grpc.health.v1.Health/Check` is called every 15 seconds; a plugin that exits or stays unhealthy is restarted (backoff 1–30 s). After 5 failed calls in a row, Pinion stops calling the plugin for 30 seconds (circuit breaker); writes are then denied (`fail-closed`) or allowed (`fail-open`).
+
+## Behaviour on errors
+
+| Extension point | The plugin fails or times out |
+|---|---|
+| `hook/v1` | `fail-closed`: the write is denied with `AccessDenied` and the plugin's name; `fail-open`: allowed |
+| `transform/v1` | The GET fails with `TransformFailed` |
+| `event-target/v1` | The delivery is retried, then moved to the dead-letter queue (`pinion events retry`) |
+| `kms/v1` | Writes and reads of objects encrypted by the plugin fail |

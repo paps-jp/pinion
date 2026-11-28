@@ -251,10 +251,10 @@ pinion events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS
 
 ## pinion plugin
 
-CLI plugins (pinion-<name> on PATH) and plugin manifests.
+Plugins: WASM and gRPC extensions (status, reload), CLI plugins (pinion-<name> on PATH) and manifests.
 
 ```
-pinion plugin list | plugin validate FILE | plugin apis
+pinion plugin status|reload ALIAS [NAME] | plugin list | plugin validate FILE | plugin apis
 ```
 
 ## pinion mcp

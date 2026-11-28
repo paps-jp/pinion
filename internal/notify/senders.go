@@ -20,6 +20,7 @@ const (
 	TypeWebhook = "webhook"
 	TypeKafka   = "kafka"
 	TypeNATS    = "nats"
+	TypePlugin  = "plugin"
 )
 
 // KafkaTarget configures a Kafka destination.
@@ -78,9 +79,20 @@ func newSender(t Target, hc *http.Client) (sender, error) {
 			return nil, err
 		}
 		return &natsSender{p: p, subject: n.Subject}, nil
+	case TypePlugin:
+		return pluginSender{t.Deliver}, nil
 	}
 	return &webhookSender{t: t, hc: hc}, nil
 }
+
+type pluginSender struct {
+	deliver func(ctx context.Context, payload []byte) error
+}
+
+func (p pluginSender) send(ctx context.Context, payload []byte, _ string) error {
+	return p.deliver(ctx, payload)
+}
+func (pluginSender) close() {}
 
 type webhookSender struct {
 	t  Target

@@ -76,7 +76,7 @@ func TargetID(arn string) (string, bool) {
 		return "", false
 	}
 	switch parts[5] {
-	case "webhook", "kafka", "nats":
+	case "webhook", "kafka", "nats", "plugin":
 		return parts[4], true
 	}
 	return "", false

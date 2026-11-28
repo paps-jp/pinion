@@ -26,6 +26,7 @@ import (
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/plugin"
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
@@ -73,7 +74,12 @@ type Handler struct {
 	// Approvals gates the write tools of AI agents (optional), and
 	// PlanApproval validates and describes a tool call with the
 	// requester's rights.
-	Approvals    *approval.Manager
+	Approvals *approval.Manager
+	// Plugins reports and reloads the WASM and gRPC plugins (optional).
+	Plugins interface {
+		Status() []plugin.Status
+		Reload(name string) error
+	}
 	PlanApproval func(ctx context.Context, accessKey, token, tool string, args json.RawMessage) (string, error)
 
 	jobs healJobs
@@ -179,6 +185,25 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		}
 		writeJSON(w, http.StatusOK, info)
 		return nil
+	case res == "plugins":
+		if err := h.allow(id, "admin:Plugins"); err != nil {
+			return err
+		}
+		if h.Plugins == nil {
+			return errf(http.StatusNotFound, "NoPlugins", "Start the server with PINION_PLUGINS_DIR (or --plugins-dir) pointing at the plugin directories.", "no plugins are configured")
+		}
+		switch {
+		case name == "" && m == http.MethodGet:
+			writeJSON(w, http.StatusOK, map[string]any{"plugins": h.Plugins.Status()})
+			return nil
+		case name == "reload" && m == http.MethodPost:
+			if err := h.Plugins.Reload(r.URL.Query().Get("name")); err != nil {
+				return errf(http.StatusBadRequest, "PluginLoad", "Check the manifest with `pinion plugin validate`.", "%v", err)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"plugins": h.Plugins.Status()})
+			return nil
+		}
+		return errf(http.StatusNotFound, "NotFound", "", "no such plugins endpoint")
 	case res == "approvals":
 		return h.approvals(w, r, id, name, body)
 	case res == "search" && name == "" && m == http.MethodGet:

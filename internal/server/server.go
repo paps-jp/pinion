@@ -28,6 +28,7 @@ import (
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
+	"github.com/paps-jp/pinion/internal/plugin"
 	"github.com/paps-jp/pinion/internal/raft"
 	"github.com/paps-jp/pinion/internal/replication"
 	"github.com/paps-jp/pinion/internal/rpc"
@@ -70,6 +71,12 @@ type Config struct {
 	Telemetry *otel.Telemetry
 	// OIDC enables AssumeRoleWithWebIdentity (optional).
 	OIDC *oidc.Provider
+	// PluginsDir holds the WASM and gRPC plugins to load (one directory
+	// per plugin with a pinion-plugin.yaml; PINION_PLUGINS_DIR).
+	PluginsDir string
+	// KMSPlugin names a kms/v1 plugin that issues the keys of new SSE-S3
+	// and SSE-KMS objects (PINION_KMS_PLUGIN).
+	KMSPlugin string
 	// Dev marks a development server (pinion server --dev, pinion dev):
 	// reported by /info so `pinion mcp --no-approval` can run.
 	Dev bool
@@ -119,9 +126,11 @@ type Instance struct {
 	Handler *s3.Server
 	// Approvals gates the MCP write tools of AI agents.
 	Approvals *approval.Manager
-	IAM       *iam.Store
-	Scanner   *lifecycle.Scanner
-	Notifier  *notify.Notifier
+	// Plugins are the WASM and gRPC plugins (nil without PluginsDir).
+	Plugins  *plugin.Manager
+	IAM      *iam.Store
+	Scanner  *lifecycle.Scanner
+	Notifier *notify.Notifier
 	// Replication copies new versions to other S3 servers.
 	Replication *replication.Replicator
 	// Drive is the first drive (the data directory of a single-drive
@@ -359,8 +368,28 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	h.ExtraMetrics = in.writeMetrics
 	h.Hooks = cfg.Hooks
-	if len(cfg.NotifyTargets) > 0 {
-		n, err := notify.New(notify.Options{Dir: filepath.Join(root, ".pinion.sys", "events"), Targets: cfg.NotifyTargets,
+	notifyTargets := cfg.NotifyTargets
+	if cfg.PluginsDir != "" {
+		pm := plugin.NewManager(cfg.PluginsDir, cfg.Log)
+		if err := pm.Load(); err != nil {
+			return nil, fmt.Errorf("plugins: %w", err)
+		}
+		in.Plugins = pm
+		h.Plugins = pm
+		h.Hooks = append(h.Hooks, pm.Hook())
+		notifyTargets = append(notifyTargets, pm.EventTargets()...)
+		if cfg.KMSPlugin != "" {
+			k, err := pm.KMS(cfg.KMSPlugin)
+			if err != nil {
+				return nil, fmt.Errorf("PINION_KMS_PLUGIN: %w", err)
+			}
+			h.KMSPlugin = k
+		}
+	} else if cfg.KMSPlugin != "" {
+		return nil, errors.New("PINION_KMS_PLUGIN needs PINION_PLUGINS_DIR")
+	}
+	if len(notifyTargets) > 0 {
+		n, err := notify.New(notify.Options{Dir: filepath.Join(root, ".pinion.sys", "events"), Targets: notifyTargets,
 			Layer: layer, Region: cfg.Region, Log: cfg.Log, BackoffBase: cfg.NotifyBackoff, MaxAttempts: cfg.NotifyMaxAttempts})
 		if err != nil {
 			return nil, err
@@ -397,6 +426,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	in.Approvals = in.newApprovals(cfg, apb)
 	adm.Approvals = in.Approvals
 	adm.PlanApproval = in.planApproval(cfg.Region)
+	if in.Plugins != nil {
+		adm.Plugins = in.Plugins
+	}
 	h.MCP = in.mcpHTTP(cfg.Region)
 	h.Dev = cfg.Dev
 	adm.Replication = repl
@@ -686,6 +718,9 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 func (in *Instance) Close() {
 	if in.cluster != nil {
 		in.cluster.close()
+	}
+	if in.Plugins != nil {
+		in.Plugins.Close()
 	}
 }
 

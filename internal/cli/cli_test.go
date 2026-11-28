@@ -488,7 +488,7 @@ func TestCLIEventsAndPlugins(t *testing.T) {
 	bad := filepath.Join(dir, "bad.yaml")
 	os.WriteFile(bad, []byte("name: X\nversion: one\napi: nope/v9\nruntime: wasm\nentry: plugin.wasm\nlimits: {timeout: soon}\n"), 0o644)
 	code, out, _ = run(t, env, "plugin", "validate", bad, "-o", "json")
-	if code != 1 || strings.Count(out, `"severity":"error"`) < 4 || !strings.Contains(out, "planned for P2") {
+	if code != 1 || strings.Count(out, `"severity":"error"`) < 4 {
 		t.Fatalf("validate bad: %d %s", code, out)
 	}
 

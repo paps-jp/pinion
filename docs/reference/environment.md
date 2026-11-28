@@ -39,6 +39,8 @@
 | `PINION_IDENTITY_OPENID_SCOPES` | `MINIO_IDENTITY_OPENID_SCOPES` | Scopes the console requests (default `openid,profile,email`). |
 | `PINION_IDENTITY_OPENID_REDIRECT_URI` | `MINIO_IDENTITY_OPENID_REDIRECT_URI` | Console callback URL to register at the provider (default: `<console URL>/api/oidc/callback` from the request). |
 | `PINION_IDENTITY_OPENID_USERNAME_CLAIM` | | Claim used as the session name and `${aws:username}` (default `preferred_username`, then `email`, then `sub`). |
+| `PINION_PLUGINS_DIR` | | Directory of WASM and gRPC plugins (one sub-directory per plugin with a `pinion-plugin.yaml`); also `--plugins-dir`. See docs/plugins/abi-v1.md. |
+| `PINION_KMS_PLUGIN` | | Name of a loaded `kms/v1` plugin that issues the keys of new SSE-S3 and SSE-KMS objects (an external key manager). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | OpenTelemetry collector base URL (OTLP/HTTP, e.g. `http://collector:4318`); traces, metrics and the audit log are exported. The standard `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_{TRACES,METRICS,LOGS}_EXPORTER=none`, `OTEL_TRACES_SAMPLER(_ARG)` and `OTEL_METRIC_EXPORT_INTERVAL` apply. |
 | `PINION_NOTIFY_WEBHOOK_ENABLE_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENABLE_<ID>` | `on` enables webhook target `<ID>` (ARN `arn:pinion:sqs::<id>:webhook`). |
 | `PINION_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | Webhook URL. |

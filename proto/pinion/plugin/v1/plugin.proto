@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// Pinion plugin contract v1 (docs/plugins/abi-v1.md). The same messages
+// are used by WASM plugins (passed through linear memory) and gRPC plugins
+// (served by a child process over h2c).
+syntax = "proto3";
+
+package pinion.plugin.v1;
+
+// hook/v1: decide whether a write may proceed.
+message WriteRequest {
+  string operation = 1;            // PutObject, CopyObject, CreateMultipartUpload
+  string bucket = 2;
+  string key = 3;
+  int64 size = 4;                  // -1 when unknown (multipart)
+  string content_type = 5;
+  map<string, string> metadata = 6; // x-amz-meta-* without the prefix
+  map<string, string> tags = 7;
+  string principal = 8;             // access key
+  string source_ip = 9;
+  map<string, string> config = 10;  // the manifest's config
+}
+
+message WriteResponse {
+  bool allow = 1;
+  string reason = 2;               // shown to the client when denied
+}
+
+// transform/v1: rewrite an object while it is downloaded
+// (GET ...?x-pinion-transform=NAME&x-pinion-param-K=V).
+message TransformRequest {
+  string bucket = 1;
+  string key = 2;
+  string content_type = 3;
+  map<string, string> metadata = 4;
+  bytes body = 5;
+  map<string, string> params = 6;
+  map<string, string> config = 7;
+  string principal = 8;
+}
+
+message TransformResponse {
+  bytes body = 1;
+  string content_type = 2;         // empty: keep the original
+  string error = 3;                // non-empty: the GET fails with this message
+}
+
+// event-target/v1: receive bucket notifications.
+message Event {
+  string name = 1;                 // s3:ObjectCreated:Put, ...
+  string bucket = 2;
+  string key = 3;
+  int64 size = 4;
+  string etag = 5;
+  int64 time_unix_nano = 6;
+  string request_id = 7;
+  string principal = 8;
+  string version_id = 9;
+  string source_ip = 10;
+}
+
+message EventRequest {
+  repeated Event events = 1;
+  map<string, string> config = 2;
+}
+
+message EventResponse {
+  string error = 1;                // non-empty: the delivery is retried
+}
+
+// kms/v1 (gRPC plugins only): an external key manager.
+message GenerateKeyRequest {
+  string key_id = 1;
+  bytes context = 2;
+}
+
+message GenerateKeyResponse {
+  bytes plaintext = 1;             // 32-byte data key
+  bytes ciphertext = 2;            // the sealed data key
+}
+
+message DecryptRequest {
+  string key_id = 1;
+  bytes ciphertext = 2;
+  bytes context = 3;
+}
+
+message DecryptResponse {
+  bytes plaintext = 1;
+}
+
+message InfoRequest {}
+
+message InfoResponse {
+  string name = 1;
+  string version = 2;
+  repeated string apis = 3;        // hook/v1, transform/v1, event-target/v1, kms/v1
+}
+
+service Plugin {
+  rpc Info(InfoRequest) returns (InfoResponse);
+  rpc BeforeWrite(WriteRequest) returns (WriteResponse);
+  rpc Transform(TransformRequest) returns (TransformResponse);
+  rpc OnEvents(EventRequest) returns (EventResponse);
+  rpc GenerateKey(GenerateKeyRequest) returns (GenerateKeyResponse);
+  rpc Decrypt(DecryptRequest) returns (DecryptResponse);
+}

@@ -49,6 +49,8 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/sse` | encrypted object format (AES-256-GCM packages, sealed data keys) |
 | `internal/kms` | built-in KMS: master key from PINION_KMS_SECRET_KEY, HKDF-derived named keys |
 | `internal/replication` | one-way replication to other S3 servers: targets, rules, persistent ordered queue, resync, replica verification |
+| `internal/wasm` | WebAssembly 2.0 interpreter (decoder, validator/compiler, interpreter with fuel/memory/time limits, partial WASI preview 1); `TestSpec` runs the official core test suite from `testdata/spec.tar.gz` |
+| `internal/plugin` | plugin manifests and runtimes: WASM (pooled instances, ABI v1) and gRPC (supervised child process, handshake, health, restart, circuit breaker); adapters to write hooks, GET transforms, notification targets and the external KMS |
 | `internal/oidc` | OpenID Connect: discovery, JWKS, JWS verification (RSA, ECDSA, Ed25519), authorization code + PKCE; `oidctest` is a test IdP |
 | `internal/kafka`, `internal/nats` | minimal producers for notifications (Kafka protocol with RecordBatch v2 and SASL; NATS with JetStream acks) |
 | `internal/otel` | OpenTelemetry export over OTLP/HTTP protobuf: traces (W3C traceparent), metrics, audit logs |

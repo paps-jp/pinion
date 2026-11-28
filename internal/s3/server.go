@@ -24,6 +24,7 @@ import (
 	"github.com/paps-jp/pinion/internal/mcp"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/otel"
+	"github.com/paps-jp/pinion/internal/plugin"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -67,6 +68,9 @@ type Server struct {
 	// KMS seals the data keys of SSE-S3 and SSE-KMS objects (nil: only
 	// SSE-C is available).
 	KMS *kms.KMS
+	// KMSPlugin is an external key manager (kms/v1 plugin,
+	// PINION_KMS_PLUGIN); it takes precedence over KMS for new objects.
+	KMSPlugin KMSPlugin
 	// AllowInsecureSSEC accepts SSE-C keys over plain HTTP (tests only).
 	AllowInsecureSSEC bool
 	// Replication marks new versions for replication (optional).
@@ -77,6 +81,8 @@ type Server struct {
 	OIDC WebIdentity
 	// Dev marks a development server (health answers carry X-Pinion-Dev).
 	Dev bool
+	// Plugins provides transform/v1 plugins for GET (optional).
+	Plugins *plugin.Manager
 	// MCP serves the Model Context Protocol at /pinion/mcp (optional).
 	MCP MCPHandler
 }

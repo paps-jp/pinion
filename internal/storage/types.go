@@ -86,6 +86,11 @@ type Encryption struct {
 	SealedKey []byte `json:"sealed"`
 	// CustomerKeyMD5 is the MD5 of the SSE-C customer key (base64).
 	CustomerKeyMD5 string `json:"ckeyMd5,omitempty"`
+	// KMSPlugin and External are set when an external KMS (a kms/v1
+	// plugin) issued the key-encryption key: External is its sealed form,
+	// opened by the plugin on every read.
+	KMSPlugin string `json:"kmsPlugin,omitempty"`
+	External  []byte `json:"ext,omitempty"`
 
 	// Set by the encrypting reader once the body was read (not stored).
 	PlainSize int64  `json:"-"`

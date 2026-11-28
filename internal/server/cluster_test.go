@@ -271,7 +271,7 @@ func TestClusterApprovalsAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	var agent *client.Client
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second) // generous: the whole suite runs in parallel
 	var a client.Approval
 	for {
 		agent, _ = client.New(nodes[1].url, u.AccessKey, u.SecretKey, "us-east-1")
@@ -299,8 +299,15 @@ func TestClusterApprovalsAndSearch(t *testing.T) {
 	if d, err := adm(2).DecideApproval(ctx, a.ID, true); err != nil || d.Status != "done" {
 		t.Fatalf("approve on node 3: %+v %v", d, err)
 	}
-	if got, _ := agent.GetApproval(ctx, a.ID); got.Status != "done" {
-		t.Fatalf("status on node 2: %+v", got)
+	for { // followers apply the Raft log a little later
+		got, _ := agent.GetApproval(ctx, a.ID)
+		if got.Status == "done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status on node 2: %+v", got)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	if err := adm(1).PutTags(ctx, "work", "plan.txt", map[string]string{"state": "approved"}); err != nil {
 		t.Fatal(err)

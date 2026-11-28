@@ -126,7 +126,12 @@ pinion events retry local                                     # DLQ に入った
 - イベントは S3 と同じ `Records[]` の形で送ります（MinIO と同じく、先頭に `EventName` と `Key` も付けます）。ディスク上のキューに積み、再送（間隔を倍々に延ばす）、DLQ、送り直しのための 24 時間分のログを持っています。対応する種類は ObjectCreated、ObjectRemoved、ObjectTagging、LifecycleExpiration です。
 - 書き込み前のフック：`PINION_HOOK_PUT_ENDPOINT` を設定すると、PUT・コピー・マルチパートの開始の前に JSON で問い合わせ、`{"allow": false, "reason": "..."}` なら拒否します。`PINION_HOOK_PUT_BUCKETS`、`PINION_HOOK_PUT_PREFIX`、`PINION_HOOK_TIMEOUT`、`PINION_HOOK_FAIL=open|closed`（既定は closed）で動きを調整できます。
 - CLI プラグイン：`pinion foo` と打つと、PATH にある `pinion-foo` を実行します（git や kubectl と同じ方式）。
-- プラグインのマニフェスト（`pinion-plugin.yaml`）は `pinion plugin validate` で検査できます。形式は [docs/schema/pinion-plugin.schema.json](docs/schema/pinion-plugin.schema.json) です。WASM と gRPC での実行は P2 で対応します。
+- **WASM・gRPC プラグイン**：書き込みの検査（`hook/v1`）、ダウンロード時の変換（`transform/v1`、`GET ...?x-pinion-transform=名前`）、イベントの受け取り（`event-target/v1`）、外部の鍵管理（`kms/v1`）を足せます。WASM は自前のインタプリタ（WebAssembly 2.0 の公式テストに合格）で、ファイルにもネットワークにも触れない状態で動かし、命令数・メモリ・時間に上限を付けます。gRPC は子プロセスとして起動し、落ちたら再起動し、失敗が続けば一時的に呼ぶのをやめます。
+  ```sh
+  PINION_PLUGINS_DIR=/etc/pinion/plugins pinion server /data
+  pinion plugin status local
+  ```
+  契約は [docs/plugins/abi-v1.md](docs/plugins/abi-v1.md)、マニフェストの形式は [docs/schema/pinion-plugin.schema.json](docs/schema/pinion-plugin.schema.json)（`pinion plugin validate` で検査できます）です。
 
 ## 観測（OpenTelemetry）
 
@@ -173,7 +178,7 @@ pinion status local                          # 保護レベルと、次に取る
   pinion encrypt set local/finance kms:team-a
   ```
 
-  SSE-S3（`AES256`）、SSE-KMS（`aws:kms` と鍵 ID）、SSE-C（利用者が渡す鍵。HTTPS が必須）と、Put・Get・DeleteBucketEncryption に対応しています。鍵の情報は暗号化したままメタデータに保存し、平文の鍵はディスクに書きません。KMS の鍵は、マスター鍵から HKDF で導出します。外部の KMS（Vault など）は、gRPC プラグインで接続できるようにする予定です。
+  SSE-S3（`AES256`）、SSE-KMS（`aws:kms` と鍵 ID）、SSE-C（利用者が渡す鍵。HTTPS が必須）と、Put・Get・DeleteBucketEncryption に対応しています。鍵の情報は暗号化したままメタデータに保存し、平文の鍵はディスクに書きません。KMS の鍵は、マスター鍵から HKDF で導出します。外部の KMS（Vault など）は、`kms/v1` の gRPC プラグインを `PINION_KMS_PLUGIN=名前` で指定するとつながります（オブジェクトごとの鍵を外部の KMS が発行し、封をした形だけを保存します）。
 - `pinion server --trash-default 7d`（または `PINION_TRASH_DEFAULT`）を付けて起動すると、新しく作るバケットすべてでゴミ箱が有効になります。
 - ライフサイクル：Expiration（Days / Date / ExpiredObjectDeleteMarker）、NoncurrentVersionExpiration（NoncurrentDays / NewerNoncurrentVersions）、AbortIncompleteMultipartUpload、Prefix・タグ・サイズでの絞り込みに対応しています。走査の間隔は `PINION_SCANNER_INTERVAL`（既定は 1 時間）で変えられ、`pinion lifecycle run local` ですぐに実行することもできます。
 - CORS はバケットごとのルール（PutBucketCors）で判定します。開発用に、すべて許可する `PINION_CORS_ALLOW_ALL=1` も用意しています。

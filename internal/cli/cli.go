@@ -81,7 +81,7 @@ func init() {
 		{"chaos", chaosUsage, "Inject drive faults into a dev or PINION_CHAOS=1 server (kill, slow, corrupt, revive)", runChaos},
 		{"doctor", "doctor [ALIAS] [--data-dir DIR] [--port 9000]", "Diagnose connectivity, clocks, TLS, protection and local disks", runDoctor},
 		{"events", "events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS", "Bucket event notifications (webhooks), replay and dead-letter retry", runEvents},
-		{"plugin", "plugin list | plugin validate FILE | plugin apis", "CLI plugins (pinion-<name> on PATH) and plugin manifests", runPlugin},
+		{"plugin", pluginUsage, "Plugins: WASM and gRPC extensions (status, reload), CLI plugins (pinion-<name> on PATH) and manifests", runPlugin},
 		{"mcp", mcpUsage, "Serve the Model Context Protocol for AI agents (read-only by default; writes need a person's approval)", runMCP},
 		{"search", searchUsage, "Find objects by key, size, age, content type, metadata and tags", runSearch},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},

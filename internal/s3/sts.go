@@ -19,7 +19,9 @@ import (
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/mcp"
 	"github.com/paps-jp/pinion/internal/oidc"
+	"github.com/paps-jp/pinion/internal/plugin"
 	"github.com/paps-jp/pinion/internal/s3err"
+	"github.com/paps-jp/pinion/internal/storage"
 )
 
 // WebIdentity verifies OpenID Connect tokens for AssumeRoleWithWebIdentity.
@@ -409,4 +411,71 @@ func (s *Server) serveMCP(q *request) {
 		body = res.Body
 	}
 	s.MCP(q.w, r, res.AccessKey, res.SessionToken, body)
+}
+
+// transformName returns the transform/v1 plugin a GET asks for.
+func transformName(r *http.Request) string {
+	if v := r.URL.Query().Get("x-pinion-transform"); v != "" {
+		return v
+	}
+	return r.Header.Get("X-Pinion-Transform")
+}
+
+// transformObject runs a transform/v1 plugin over the object and sends its
+// output instead of the stored bytes.
+func (q *request) transformObject(obj storage.Object, info storage.ObjectInfo, name string, dk [32]byte, base [12]byte, head bool) error {
+	if q.s.Plugins == nil {
+		return s3err.InvalidRequest.WithMessage("Transforms need plugins (PINION_PLUGINS_DIR).")
+	}
+	limit, err := q.s.Plugins.TransformLimit(name, q.bucket, q.key)
+	if err != nil {
+		return s3err.InvalidRequest.WithMessage("%v", err).WithHint("List the plugins with `pinion plugin status ALIAS`; the transform's manifest must cover this bucket.")
+	}
+	if q.r.Header.Get("Range") != "" || q.r.URL.Query().Get("partNumber") != "" {
+		return s3err.InvalidRequest.WithMessage("Range and partNumber cannot be combined with a transform.")
+	}
+	if info.Size > limit {
+		return s3err.InvalidRequest.WithMessage("The object (%d bytes) is larger than the transform's limit of %d bytes.", info.Size, limit).
+			WithHint("Raise limits.max_body in the plugin's manifest.")
+	}
+	var rd io.ReadCloser
+	if info.Encryption != nil {
+		rd = plainReader(obj, dk, base, 0, info.Size)
+	} else if rd, err = obj.Reader(0, info.Size); err != nil {
+		return err
+	}
+	body, err := io.ReadAll(io.LimitReader(rd, limit+1))
+	rd.Close()
+	if err != nil {
+		return err
+	}
+	params := map[string]string{}
+	for k, v := range q.r.URL.Query() {
+		if p, ok := strings.CutPrefix(k, "x-pinion-param-"); ok && len(v) > 0 {
+			params[p] = v[0]
+		}
+	}
+	res, err := q.s.Plugins.Transform(q.ctx(), name, plugin.TransformRequest{Bucket: q.bucket, Key: q.key, ContentType: info.ContentType,
+		Metadata: info.UserMeta, Body: body, Params: params, Principal: q.ident.AccessKey})
+	if err == nil && res.Error != "" {
+		err = errors.New(res.Error)
+	}
+	if err != nil {
+		return s3err.TransformFailed.WithMessage("The transform %s failed: %v", name, err)
+	}
+	h := q.w.Header()
+	ct := res.ContentType
+	if ct == "" {
+		ct = info.ContentType
+	}
+	h.Set("Content-Type", ct)
+	h.Set("Content-Length", strconv.Itoa(len(res.Body)))
+	h.Set("Last-Modified", info.ModTime.UTC().Format(http.TimeFormat))
+	h.Set("X-Pinion-Transform", name)
+	h.Del("ETag")
+	q.w.WriteHeader(http.StatusOK)
+	if !head {
+		_, _ = q.w.Write(res.Body)
+	}
+	return nil
 }

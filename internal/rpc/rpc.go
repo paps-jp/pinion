@@ -42,6 +42,7 @@ const (
 	NotFound         = 5
 	AlreadyExists    = 6
 	PermissionDenied = 7
+	Unimplemented    = 12
 	Internal         = 13
 	Unavailable      = 14
 	Unauthenticated  = 16
@@ -271,6 +272,10 @@ type Client struct {
 	base string // scheme://host:port
 	key  []byte
 	hc   *http.Client
+	// Header is added to every request (e.g. Authorization for plugins).
+	// Without a key, requests carry no internal signature, so the client
+	// can talk to any gRPC server.
+	Header http.Header
 }
 
 // NewTransport returns an HTTP/2 transport: h2c for http:// and TLS (with the
@@ -305,8 +310,13 @@ func (c *Client) newRequest(ctx context.Context, method string, body io.Reader) 
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set("Content-Type", "application/grpc+proto")
 	req.Header.Set("Te", "trailers")
-	req.Header.Set(hdrTime, ts)
-	req.Header.Set(hdrSig, signature(c.key, method, ts))
+	if c.key != nil {
+		req.Header.Set(hdrTime, ts)
+		req.Header.Set(hdrSig, signature(c.key, method, ts))
+	}
+	for k, v := range c.Header {
+		req.Header[k] = v
+	}
 	if p := otel.SpanFromContext(ctx); p != nil {
 		req.Header.Set("Traceparent", p.TraceParent())
 	}

@@ -16,6 +16,7 @@ S3 errors returned by Pinion. Codes are a stable contract. Each error carries an
 | `MissingContentLength` | LengthRequired | You must provide the Content-Length HTTP header. | Send Content-Length, or use aws-chunked encoding with x-amz-decoded-content-length. |
 | `InvalidArgument` | BadRequest | Invalid Argument. |  |
 | `InvalidRequest` | BadRequest | Invalid Request. |  |
+| `TransformFailed` | InternalServerError | The transform plugin failed. | Check the plugin with `pinion plugin status ALIAS` and the server log. |
 | `InvalidBucketName` | BadRequest | The specified bucket is not valid. | Bucket names must be 3-63 characters of lowercase letters, digits, '.' and '-', starting and ending with a letter or digit. |
 | `KeyTooLongError` | BadRequest | Your key is too long. | Object keys must be valid UTF-8 and at most 1024 bytes. |
 | `NoSuchBucket` | NotFound | The specified bucket does not exist. | Create it first, e.g. `pinion mb local/<bucket>` or set PINION_BUCKETS at startup. |

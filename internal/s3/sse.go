@@ -3,11 +3,13 @@
 package s3
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -156,9 +158,15 @@ func (q *request) newEncryption(sr *sseRequest, bucket, key string) (*storage.En
 	e := &storage.Encryption{Algorithm: sr.alg, Context: sr.context, CustomerKeyMD5: sr.customerMD5}
 	var kek []byte
 	var err error
-	switch sr.alg {
-	case algC:
+	switch {
+	case sr.alg == algC:
 		kek, err = sse.CustomerKEK(sr.customerKey)
+	case q.s.KMSPlugin != nil:
+		e.KeyID, e.KMSPlugin = sr.keyID, q.s.KMSPlugin.Name()
+		kek, e.External, err = q.s.KMSPlugin.GenerateKey(q.ctx(), e.KeyID, objectAAD(bucket, key, e.Context))
+		if err == nil && len(kek) != 32 {
+			err = fmt.Errorf("the KMS plugin %s returned a %d-byte key, want 32", e.KMSPlugin, len(kek))
+		}
 	default:
 		e.KeyID = sr.keyID
 		if e.KeyID == "" && q.s.KMS != nil {
@@ -193,6 +201,14 @@ func (q *request) openEncryption(e *storage.Encryption, bucket, key, prefix stri
 		}
 		kek, err = sse.CustomerKEK(ck)
 		if err != nil {
+			return [32]byte{}, [12]byte{}, err
+		}
+	} else if e.KMSPlugin != "" {
+		if q.s.KMSPlugin == nil || q.s.KMSPlugin.Name() != e.KMSPlugin {
+			return [32]byte{}, [12]byte{}, s3err.InternalError.WithMessage("The object was encrypted by the KMS plugin %s, which is not configured.", e.KMSPlugin).
+				WithHint("Set PINION_KMS_PLUGIN=" + e.KMSPlugin + " and load the plugin.")
+		}
+		if kek, err = q.s.KMSPlugin.Decrypt(q.ctx(), e.KeyID, e.External, objectAAD(bucket, key, e.Context)); err != nil {
 			return [32]byte{}, [12]byte{}, err
 		}
 	} else if kek, err = q.kek(e.KeyID); err != nil {
@@ -378,8 +394,10 @@ func (q *request) putBucketEncryption() error {
 	default:
 		return s3err.MalformedXML.WithMessage("SSEAlgorithm must be AES256 or aws:kms.")
 	}
-	if _, err := q.kek(r.KMSMasterKeyID); err != nil {
-		return err
+	if q.s.KMSPlugin == nil {
+		if _, err := q.kek(r.KMSMasterKeyID); err != nil {
+			return err
+		}
 	}
 	req.Xmlns = ""
 	raw, err := xml.Marshal(req)
@@ -405,4 +423,13 @@ func (q *request) deleteBucketEncryption() error {
 	}
 	q.w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// KMSPlugin is an external key manager (a kms/v1 plugin): GenerateKey
+// returns a fresh 32-byte key-encryption key and its sealed form; Decrypt
+// opens the sealed form. context binds the key to the object.
+type KMSPlugin interface {
+	Name() string
+	GenerateKey(ctx context.Context, keyID, context string) (plaintext, sealed []byte, err error)
+	Decrypt(ctx context.Context, keyID string, sealed []byte, context string) ([]byte, error)
 }

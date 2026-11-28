@@ -31,11 +31,13 @@ type Target struct {
 	AuthToken string       `json:"-"`
 	Kafka     *KafkaTarget `json:"kafka,omitempty"`
 	NATS      *NATSTarget  `json:"nats,omitempty"`
+	// Deliver sends the S3 event JSON to an event-target/v1 plugin.
+	Deliver func(ctx context.Context, payload []byte) error `json:"-"`
 }
 
 func (t Target) kind() string {
 	switch t.Type {
-	case TypeKafka, TypeNATS:
+	case TypeKafka, TypeNATS, TypePlugin:
 		return t.Type
 	}
 	return TypeWebhook
@@ -48,6 +50,8 @@ func (t Target) describe() string {
 		return "kafka://" + strings.Join(t.Kafka.Brokers, ",") + "/" + t.Kafka.Topic
 	case TypeNATS:
 		return "nats://" + t.NATS.Address + "/" + t.NATS.Subject
+	case TypePlugin:
+		return "plugin:" + t.ID
 	}
 	return t.Endpoint
 }
@@ -132,6 +136,10 @@ func New(o Options) (*Notifier, error) {
 		case TypeNATS:
 			if t.NATS == nil || t.NATS.Address == "" || t.NATS.Subject == "" {
 				return nil, fmt.Errorf("notify target %s: NATS needs an address and a subject", t.ID)
+			}
+		case TypePlugin:
+			if t.Deliver == nil {
+				return nil, fmt.Errorf("notify target %s: no plugin", t.ID)
 			}
 		}
 		if _, dup := n.targets[t.ID]; dup {

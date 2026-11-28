@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Package plugin defines the plugin manifest (pinion-plugin.yaml) and its
-// validation. Execution of WASM and gRPC plugins is planned for P2; CLI
-// plugins (pinion-<name> executables) and webhook hooks work today.
+// Package plugin defines the plugin manifest (pinion-plugin.yaml), its
+// validation, and the runtimes that execute plugins: WASM modules in the
+// built-in interpreter (internal/wasm) and gRPC plugins as supervised child
+// processes. The contract is docs/plugins/abi-v1.md and
+// proto/pinion/plugin/v1/plugin.proto.
 package plugin
 
 import (
@@ -20,15 +22,19 @@ import (
 
 // Manifest is the content of pinion-plugin.yaml.
 type Manifest struct {
-	Name        string      `json:"name"`
-	Version     string      `json:"version"`
-	API         string      `json:"api"`
-	Runtime     string      `json:"runtime"`
-	Entry       string      `json:"entry"`
-	Description string      `json:"description,omitempty"`
-	Permissions Permissions `json:"permissions"`
-	Limits      Limits      `json:"limits"`
-	OnError     string      `json:"on_error,omitempty"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	API     string `json:"api"`
+	Runtime string `json:"runtime"`
+	Entry   string `json:"entry"`
+	// Args are passed to a gRPC plugin's executable.
+	Args        []string `json:"args,omitempty"`
+	Description string   `json:"description,omitempty"`
+	// Config is handed to the plugin with every call.
+	Config      map[string]string `json:"config,omitempty"`
+	Permissions Permissions       `json:"permissions"`
+	Limits      Limits            `json:"limits"`
+	OnError     string            `json:"on_error,omitempty"`
 }
 
 // Permissions declares what a plugin may touch.
@@ -42,6 +48,10 @@ type Permissions struct {
 type Limits struct {
 	Memory  string `json:"memory,omitempty"`
 	Timeout string `json:"timeout,omitempty"`
+	// Fuel is the WASM instruction budget of one call.
+	Fuel int64 `json:"fuel,omitempty"`
+	// MaxBody limits the object size a transform reads (default 32MiB).
+	MaxBody string `json:"max_body,omitempty"`
 }
 
 // Extension point contracts (docs/design-study.md §10.2).
@@ -55,7 +65,7 @@ var apis = map[string]string{
 var runtimes = map[string]bool{"wasm": true, "grpc": true, "webhook": true, "exec": true, "go": true}
 
 // Available reports what can run in this release.
-var Available = map[string]bool{"webhook": true, "exec": true, "go": true}
+var Available = map[string]bool{"webhook": true, "exec": true, "go": true, "wasm": true, "grpc": true}
 
 var (
 	nameRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
@@ -110,7 +120,19 @@ func (m *Manifest) Validate() []Problem {
 	if !runtimes[m.Runtime] {
 		errf("runtime", "must be one of wasm, grpc, webhook, exec, go")
 	} else if !Available[m.Runtime] {
-		warn("runtime", "the %s runtime is planned for P2; this plugin cannot run on this release yet", m.Runtime)
+		warn("runtime", "the %s runtime cannot run on this release", m.Runtime)
+	}
+	if m.Runtime == "wasm" && !strings.HasSuffix(m.Entry, ".wasm") {
+		errf("entry", "a wasm plugin's entry is the .wasm file (relative to the manifest)")
+	}
+	if m.Runtime == "wasm" && m.API == "kms/v1" {
+		errf("runtime", "kms/v1 plugins must use the grpc runtime")
+	}
+	if m.Limits.Fuel < 0 {
+		errf("limits.fuel", "must be positive")
+	}
+	if m.Limits.MaxBody != "" && !sizeRe.MatchString(m.Limits.MaxBody) {
+		errf("limits.max_body", "use a size such as 32MiB")
 	}
 	if m.Entry == "" {
 		errf("entry", "is required (file, URL or executable)")
@@ -119,7 +141,7 @@ func (m *Manifest) Validate() []Problem {
 		errf("entry", "a webhook plugin needs an http(s) URL")
 	}
 	for _, b := range m.Permissions.Buckets {
-		if strings.Count(b, "/") > 1 || b == "" {
+		if b == "" || strings.HasPrefix(b, "/") {
 			errf("permissions.buckets", "%q must be BUCKET or BUCKET/PREFIX* (wildcards allowed)", b)
 		}
 	}

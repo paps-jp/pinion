@@ -68,8 +68,10 @@ var (
 		"Use an S3 SDK or set the x-amz-content-sha256 header (UNSIGNED-PAYLOAD is accepted).")
 	MissingContentLength = def("MissingContentLength", http.StatusLengthRequired,
 		"You must provide the Content-Length HTTP header.", "Send Content-Length, or use aws-chunked encoding with x-amz-decoded-content-length.")
-	InvalidArgument   = def("InvalidArgument", http.StatusBadRequest, "Invalid Argument.", "")
-	InvalidRequest    = def("InvalidRequest", http.StatusBadRequest, "Invalid Request.", "")
+	InvalidArgument = def("InvalidArgument", http.StatusBadRequest, "Invalid Argument.", "")
+	InvalidRequest  = def("InvalidRequest", http.StatusBadRequest, "Invalid Request.", "")
+	TransformFailed = def("TransformFailed", http.StatusInternalServerError, "The transform plugin failed.",
+		"Check the plugin with `pinion plugin status ALIAS` and the server log.")
 	InvalidBucketName = def("InvalidBucketName", http.StatusBadRequest,
 		"The specified bucket is not valid.",
 		"Bucket names must be 3-63 characters of lowercase letters, digits, '.' and '-', starting and ending with a letter or digit.")

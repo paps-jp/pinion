@@ -406,6 +406,9 @@ func (q *request) getObject(head bool) error {
 		q.w.WriteHeader(http.StatusNotModified)
 		return nil
 	}
+	if name := transformName(q.r); name != "" {
+		return q.transformObject(obj, info, name, dk, base, head)
+	}
 	start, length, partial := int64(0), info.Size, false
 	if pn := q.r.URL.Query().Get("partNumber"); pn != "" {
 		n, err := strconv.Atoi(pn)

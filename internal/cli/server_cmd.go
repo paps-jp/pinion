@@ -205,6 +205,7 @@ func runServer(a *App, args []string) error {
 	region := fl.String("region", a.env("PINION_REGION", "MINIO_REGION", "MINIO_SITE_REGION"))
 	logLevel := fl.String("log-level", a.env("PINION_LOG_LEVEL"))
 	consoleAddr := fl.String("console-address", a.env("PINION_CONSOLE_ADDRESS", "MINIO_CONSOLE_ADDRESS"))
+	pluginsDir := fl.String("plugins-dir", a.env("PINION_PLUGINS_DIR"))
 	certsDir := fl.String("certs-dir", a.env("PINION_CERTS_DIR", "MINIO_CERTS_DIR"), "S")
 	selfSigned := fl.Bool("tls")
 	noAlias := fl.Bool("no-alias")
@@ -367,7 +368,7 @@ func runServer(a *App, args []string) error {
 	}()
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
-		OIDC: idp, Dev: *dev,
+		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, KMSPlugin: a.env("PINION_KMS_PLUGIN"),
 		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",

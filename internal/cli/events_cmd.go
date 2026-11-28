@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/notify"
@@ -227,7 +228,7 @@ func (a *App) runExternal(name string, args []string) (int, bool) {
 
 func runPlugin(a *App, args []string) error {
 	if len(args) == 0 {
-		return usagef("expected `pinion plugin list` or `pinion plugin validate FILE`")
+		return usagef("expected `pinion %s`", pluginUsage)
 	}
 	switch args[0] {
 	case "list":
@@ -273,6 +274,45 @@ func runPlugin(a *App, args []string) error {
 		a.emit(map[string]any{"status": "ok", "name": m.Name, "api": m.API, "runtime": m.Runtime},
 			fmt.Sprintf("%s %s (%s, %s) is valid.", m.Name, m.Version, m.API, m.Runtime))
 		return nil
+	case "status", "reload":
+		if len(args) < 2 || (args[0] == "status" && len(args) != 2) || len(args) > 3 {
+			return usagef("expected `pinion plugin status ALIAS` or `pinion plugin reload ALIAS [NAME]`")
+		}
+		c, err := a.aliasClient(args[1])
+		if err != nil {
+			return err
+		}
+		var out struct {
+			Plugins []plugin.Status `json:"plugins"`
+		}
+		if args[0] == "status" {
+			err = c.Admin(a.Ctx, http.MethodGet, "/plugins", nil, nil, &out)
+		} else {
+			path := "/plugins/reload"
+			if len(args) == 3 {
+				path += "?name=" + url.QueryEscape(args[2])
+			}
+			err = c.Admin(a.Ctx, http.MethodPost, path, nil, nil, &out)
+		}
+		if err != nil {
+			return err
+		}
+		if a.JSON {
+			for _, s := range out.Plugins {
+				a.printJSON(a.Stdout, s)
+			}
+			return nil
+		}
+		if len(out.Plugins) == 0 {
+			fmt.Fprintln(a.Stdout, "No plugins are loaded.")
+			return nil
+		}
+		tw := tabwriter.NewWriter(a.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tVERSION\tAPI\tRUNTIME\tSTATE\tCALLS\tFAILURES\tLAST ERROR")
+		for _, s := range out.Plugins {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", s.Name, s.Version, s.API, s.Runtime, s.State, s.Calls, s.Failures, s.LastError)
+		}
+		return tw.Flush()
 	case "apis":
 		apis := plugin.APIs()
 		keys := make([]string, 0, len(apis))
@@ -287,3 +327,5 @@ func runPlugin(a *App, args []string) error {
 	}
 	return usagef("unknown plugin subcommand %q", args[0])
 }
+
+const pluginUsage = `plugin status|reload ALIAS [NAME] | plugin list | plugin validate FILE | plugin apis`

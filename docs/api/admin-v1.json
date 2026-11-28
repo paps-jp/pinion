@@ -145,6 +145,11 @@
     "/approvals/{id}/reject": {"post": {"summary": "Reject a request", "x-iam-action": "admin:ApproveAgentAction",
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
       "responses": {"200": {"description": "Rejected", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Approval"}}}}, "409": {"$ref": "#/components/responses/Error"}}}},
+    "/plugins": {"get": {"summary": "Loaded WASM and gRPC plugins with their state, calls, failures and last error", "x-iam-action": "admin:Plugins",
+      "responses": {"200": {"description": "Plugins"}, "404": {"$ref": "#/components/responses/Error"}}}},
+    "/plugins/reload": {"post": {"summary": "Reload one plugin (?name=) or all of them from PINION_PLUGINS_DIR", "x-iam-action": "admin:Plugins",
+      "parameters": [{"name": "name", "in": "query", "schema": {"type": "string"}}],
+      "responses": {"200": {"description": "Plugins after the reload"}, "400": {"$ref": "#/components/responses/Error"}}}},
     "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
   },
   "components": {
