@@ -191,10 +191,20 @@ pinion diff -f pinion.yaml ALIAS
 
 ## pinion verify
 
-Scrub stored data for bitrot and missing shards (read-only).
+Scrub stored data for bitrot and missing shards, or compare with the replicas (read-only).
 
 ```
-pinion verify ALIAS[/BUCKET[/PREFIX]] [--no-deep]
+pinion verify ALIAS[/BUCKET[/PREFIX]] [--no-deep] | verify --replica ALIAS/BUCKET
+```
+
+## pinion replicate
+
+One-way replication of new versions to another S3 server (Pinion, MinIO, AWS S3, R2).
+
+```
+pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2 [--id NAME] [--prefix P] [--delete-markers]
+       pinion replicate ls ALIAS[/BUCKET] | rm ALIAS/BUCKET | status ALIAS | resync ALIAS/BUCKET [--all]
+       pinion replicate target rm ALIAS ID
 ```
 
 ## pinion dev

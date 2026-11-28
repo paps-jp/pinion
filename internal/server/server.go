@@ -13,6 +13,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/admin"
@@ -25,6 +26,7 @@ import (
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/raft"
+	"github.com/paps-jp/pinion/internal/replication"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
@@ -58,6 +60,8 @@ type Config struct {
 	KMSSecretKey string
 	// AllowInsecureSSEC accepts SSE-C over plain HTTP (development).
 	AllowInsecureSSEC bool
+	// ReplicationBackoff is the first replication retry delay (tests).
+	ReplicationBackoff time.Duration
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -105,6 +109,8 @@ type Instance struct {
 	IAM      *iam.Store
 	Scanner  *lifecycle.Scanner
 	Notifier *notify.Notifier
+	// Replication copies new versions to other S3 servers.
+	Replication *replication.Replicator
 	// Drive is the first drive (the data directory of a single-drive
 	// server); Drives lists all of them.
 	Drive   string
@@ -142,11 +148,51 @@ type ProtectionLevel struct {
 
 // Protection returns the protection level of the topology.
 func (in *Instance) Protection() ProtectionLevel {
-	if in.Erasure == nil {
-		return ProtectionLevel{0, "single drive, no redundancy: a disk failure loses data. Back up important buckets."}
+	// Hardware level: 0 single drive, 1 erasure coding on one node, 2 erasure
+	// coding across nodes.
+	var p ProtectionLevel
+	switch {
+	case in.Erasure == nil:
+		p = ProtectionLevel{0, "single drive, no redundancy: a disk failure loses data"}
+	case in.cluster != nil && len(in.cluster.nodes) > 1:
+		e := in.Erasure
+		p = ProtectionLevel{2, fmt.Sprintf("erasure coded across %d nodes (EC:%d): each set of %d drives survives %d drive or node failures",
+			len(in.cluster.nodes), e.Parity, e.SetSize, e.Parity)}
+	default:
+		e := in.Erasure
+		p = ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
 	}
-	e := in.Erasure
-	return ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
+	// Data level (every bucket): trash + replication -> 3, + Object Lock -> 4.
+	ctx := context.Background()
+	bs, err := in.Layer.ListBuckets(ctx)
+	if err != nil || len(bs) == 0 {
+		return p
+	}
+	trash, repl, lock := true, true, true
+	for _, b := range bs {
+		cfg, err := in.Layer.GetBucketConfig(ctx, b.Name)
+		if err != nil {
+			return p
+		}
+		if lc, err := lifecycle.Parse(cfg.Lifecycle); len(cfg.Lifecycle) == 0 || err != nil || lc.TrashDays() == 0 || cfg.Versioning != storage.VersioningEnabled {
+			trash = false
+		}
+		if len(cfg.Replication) == 0 {
+			repl = false
+		}
+		if !strings.Contains(string(cfg.ObjectLock), "<ObjectLockEnabled>Enabled</ObjectLockEnabled>") {
+			lock = false
+		}
+	}
+	switch {
+	case p.Level >= 1 && trash && repl && lock:
+		return ProtectionLevel{4, p.Summary + "; every bucket has the trash, offsite replication and Object Lock (3-2-1 rule)"}
+	case p.Level >= 1 && trash && repl:
+		return ProtectionLevel{3, p.Summary + "; every bucket has the trash and offsite replication"}
+	case trash && repl:
+		p.Summary += "; every bucket has the trash and offsite replication (add drives for level 3)"
+	}
+	return p
 }
 
 // HealStats sums the healing counters of every erasure set.
@@ -268,8 +314,22 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		MetricsAuth:      cfg.MetricsAuth,
 		MetricsToken:     cfg.MetricsToken,
 	}
+	var tstore replication.TargetStore
+	if cl != nil {
+		tstore = raftTargetStore{c: cl, secret: cfg.RootPassword}
+	} else {
+		var paths []string
+		for _, r := range lay.roots {
+			paths = append(paths, filepath.Join(r, ".pinion.sys", "config", "replication.json"))
+		}
+		tstore = &fileTargetStore{paths: paths, secret: cfg.RootPassword}
+	}
+	repl := replication.New(replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
+		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff})
+	h.Replication = repl
+	h.Events = ext.MultiSink{h.Events, repl}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
-	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints,
+	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval,
 		cluster: cl, localDrives: lay.localDrives}
 	if cl != nil {
@@ -302,6 +362,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		adm.Cluster = clusterAdmin{cl}
 	}
 	adm.KMS = kmsAdmin{keys}
+	adm.Replication = repl
 	in.kms = keys
 	h.Admin = adm
 	for _, b := range cfg.Buckets {
@@ -567,6 +628,12 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 		w.Gauge("minio_bucket_usage_object_total", "Objects in the bucket (MinIO-compatible name).", float64(o), "bucket", b.Name)
 		w.Gauge("minio_bucket_usage_total_bytes", "Bucket size (MinIO-compatible name).", float64(n), "bucket", b.Name)
 	}
+	for _, rs := range in.Replication.Status() {
+		w.Gauge("pinion_replication_queued", "Versions waiting to be replicated.", float64(rs.Queued), "target", rs.ID)
+		w.Gauge("pinion_replication_lag_seconds", "Age of the oldest queued replication.", rs.OldestSeconds, "target", rs.ID)
+		w.Counter("pinion_replication_completed_total", "Versions replicated.", float64(rs.Completed), "target", rs.ID)
+		w.Counter("pinion_replication_failed_total", "Failed replication attempts.", float64(rs.Failed), "target", rs.ID)
+	}
 	t := in.Scanner.Totals()
 	w.Counter("pinion_lifecycle_expired_objects_total", "Current versions expired by lifecycle rules.", float64(t.ExpiredObjects))
 	w.Counter("pinion_lifecycle_expired_noncurrent_total", "Non-current versions purged.", float64(t.ExpiredNoncurrent))
@@ -616,4 +683,5 @@ func (in *Instance) Start(ctx context.Context) {
 	if in.Notifier != nil {
 		in.Notifier.Start(ctx)
 	}
+	in.Replication.Start(ctx)
 }

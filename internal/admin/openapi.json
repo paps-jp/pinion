@@ -107,6 +107,22 @@
     "/cluster/remove": {"post": {"summary": "Remove a node from the metadata membership", "x-iam-action": "admin:Cluster",
       "parameters": [{"name": "node", "in": "query", "required": true, "schema": {"type": "string"}}],
       "responses": {"204": {"description": "Removed"}, "409": {"$ref": "#/components/responses/Error"}}}},
+    "/replication/targets": {
+      "get": {"summary": "Replication targets with queue length, lag and errors (secrets are not returned)", "x-iam-action": "admin:Replication", "responses": {"200": {"description": "Targets"}}},
+      "post": {"summary": "Add or replace a replication target (the destination bucket must be reachable with the credentials)", "x-iam-action": "admin:Replication",
+        "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["id", "endpoint", "bucket", "accessKey", "secretKey"], "properties": {
+          "id": {"type": "string"}, "endpoint": {"type": "string"}, "bucket": {"type": "string"}, "region": {"type": "string"},
+          "accessKey": {"type": "string"}, "secretKey": {"type": "string"}, "insecure": {"type": "boolean"}, "ca": {"type": "string", "description": "PEM"}}}}}},
+        "responses": {"201": {"description": "Created; the response carries the destination ARN for ReplicationConfiguration"}, "400": {"$ref": "#/components/responses/Error"}}}
+    },
+    "/replication/targets/{id}": {"delete": {"summary": "Remove a replication target", "x-iam-action": "admin:Replication",
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"204": {"description": "Removed"}}}},
+    "/replication/status": {"get": {"summary": "Same as GET /replication/targets", "x-iam-action": "admin:Replication", "responses": {"200": {"description": "Targets"}}}},
+    "/replication/resync": {"post": {"summary": "Queue the latest version of every matching key that is not replicated yet (all=1: every key)", "x-iam-action": "admin:Replication",
+      "parameters": [{"name": "bucket", "in": "query", "required": true, "schema": {"type": "string"}}, {"name": "all", "in": "query", "schema": {"type": "boolean"}}],
+      "responses": {"200": {"description": "Number of queued versions"}}}},
+    "/replication/verify": {"post": {"summary": "Compare every matching key with its replica (a job; poll GET /heal)", "x-iam-action": "admin:Replication",
+      "parameters": [{"name": "bucket", "in": "query", "required": true, "schema": {"type": "string"}}], "responses": {"202": {"description": "The job"}}}},
     "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
   },
   "components": {

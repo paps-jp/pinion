@@ -66,6 +66,8 @@ type Server struct {
 	KMS *kms.KMS
 	// AllowInsecureSSEC accepts SSE-C keys over plain HTTP (tests only).
 	AllowInsecureSSEC bool
+	// Replication marks new versions for replication (optional).
+	Replication Replicator
 }
 
 // AdminHandler serves the admin API for an authenticated identity.

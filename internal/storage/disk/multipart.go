@@ -267,6 +267,7 @@ func (s *Set) CompleteMultipartUpload(_ context.Context, bucket, key, id string,
 		Retention: u.Retention, LegalHold: u.LegalHold,
 	}
 	encryptedParts(&v, u.Encryption)
+	v.Replication = opts.ReplicationStatus
 	if algo != "" {
 		typ := u.ChecksumType
 		if typ == "" {

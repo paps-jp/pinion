@@ -72,8 +72,9 @@ type BucketConfig struct {
 	CORS         []byte            `json:"cors,omitempty"`         // CORSConfiguration XML
 	Notification []byte            `json:"notification,omitempty"` // NotificationConfiguration XML
 	Tags         map[string]string `json:"tags,omitempty"`
-	ObjectLock   []byte            `json:"objectLock,omitempty"` // ObjectLockConfiguration XML
-	Encryption   []byte            `json:"encryption,omitempty"` // ServerSideEncryptionConfiguration XML
+	ObjectLock   []byte            `json:"objectLock,omitempty"`  // ObjectLockConfiguration XML
+	Encryption   []byte            `json:"encryption,omitempty"`  // ServerSideEncryptionConfiguration XML
+	Replication  []byte            `json:"replication,omitempty"` // ReplicationConfiguration XML
 }
 
 // Encryption describes how a version is encrypted at rest (server-side
@@ -155,6 +156,9 @@ type ObjectInfo struct {
 	// encrypted size that Object.Reader addresses.
 	Encryption *Encryption
 	StoredSize int64
+	// ReplicationStatus is PENDING, COMPLETED, FAILED or REPLICA ("" when the
+	// version is not replicated).
+	ReplicationStatus string
 }
 
 // Stored returns the number of bytes at rest (what Object.Reader reads).
@@ -187,6 +191,8 @@ type PutOptions struct {
 	// Encryption is set when the body is encrypted (its PlainSize and
 	// PlainETag are filled in when the body reaches EOF).
 	Encryption *Encryption
+	// ReplicationStatus of the new version (PENDING or REPLICA).
+	ReplicationStatus string
 }
 
 // PartOptions controls PutObjectPart.
@@ -262,6 +268,8 @@ type SetBackend interface {
 	PutObjectTags(ctx context.Context, bucket, key, versionID string, tags map[string]string) error
 	// PutObjectLock changes the retention or legal hold of a version.
 	PutObjectLock(ctx context.Context, bucket, key, versionID string, u LockUpdate) error
+	// SetReplicationStatus records the replication status of a version.
+	SetReplicationStatus(ctx context.Context, bucket, key, versionID, status string) error
 	// ListKeys returns up to limit keys with the given prefix that are
 	// strictly greater than after, in ascending byte order, with a summary of
 	// the latest version. Keys whose latest version is a delete marker are

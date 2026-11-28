@@ -99,6 +99,10 @@ func (c *ClusterLayer) PutObjectTags(ctx context.Context, bucket, key, versionID
 	return c.setFor(bucket, key).PutObjectTags(ctx, bucket, key, versionID, tags)
 }
 
+func (c *ClusterLayer) SetReplicationStatus(ctx context.Context, bucket, key, versionID, status string) error {
+	return c.setFor(bucket, key).SetReplicationStatus(ctx, bucket, key, versionID, status)
+}
+
 func (c *ClusterLayer) PutObjectLock(ctx context.Context, bucket, key, versionID string, u LockUpdate) error {
 	return c.setFor(bucket, key).PutObjectLock(ctx, bucket, key, versionID, u)
 }

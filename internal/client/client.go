@@ -464,6 +464,8 @@ type PutOptions struct {
 	// Checksum asks the server for a CRC64NVME full-object checksum so the
 	// caller can verify the stored bytes end to end.
 	Checksum bool
+	// Header adds request headers (e.g. replication markers).
+	Header http.Header
 }
 
 // PutResult is the result of PutObject.
@@ -489,6 +491,11 @@ func (o PutOptions) header() http.Header {
 			q.Set(k, v)
 		}
 		h.Set("X-Amz-Tagging", q.Encode())
+	}
+	for k, vs := range o.Header {
+		for _, v := range vs {
+			h.Add(k, v)
+		}
 	}
 	return h
 }
@@ -785,18 +792,33 @@ func (c *Client) SetTLS(caFile string, insecure bool) error {
 	if caFile == "" && !insecure {
 		return nil
 	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // opt-in
+	var pem []byte
 	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
+		var err error
+		if pem, err = os.ReadFile(caFile); err != nil {
 			return fmt.Errorf("read CA file: %w", err)
 		}
+	}
+	if err := c.SetTLSPEM(pem, insecure); err != nil {
+		return fmt.Errorf("%s: %w", caFile, err)
+	}
+	return nil
+}
+
+// SetTLSPEM trusts the PEM certificates (in addition to the system roots)
+// or, with insecure, skips verification.
+func (c *Client) SetTLSPEM(pem []byte, insecure bool) error {
+	if len(pem) == 0 && !insecure {
+		return nil
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // opt-in
+	if len(pem) > 0 {
 		pool, err := x509.SystemCertPool()
 		if err != nil || pool == nil {
 			pool = x509.NewCertPool()
 		}
 		if !pool.AppendCertsFromPEM(pem) {
-			return fmt.Errorf("no certificates found in %s", caFile)
+			return fmt.Errorf("no certificates found")
 		}
 		cfg.RootCAs = pool
 	}

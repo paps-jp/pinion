@@ -376,6 +376,7 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 		Multipart: true, Parts: refs, Tags: u.Tags, EC: &e,
 		Retention: u.Retention, LegalHold: u.LegalHold,
 	}
+	v.Replication = opts.ReplicationStatus
 	if u.Encryption != nil {
 		c := *u.Encryption
 		v.Encryption = &c

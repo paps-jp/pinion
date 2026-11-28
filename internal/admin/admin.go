@@ -56,6 +56,8 @@ type Handler struct {
 	}
 	// Chaos enables fault injection (nil when disabled).
 	Chaos Chaos
+	// Replication manages replication targets and queues (optional).
+	Replication ReplicationAdmin
 	// KMS reports and manages the server-side encryption keys.
 	KMS interface {
 		Status() map[string]any
@@ -225,6 +227,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 			return nil
 		}
 		return errf(http.StatusNotFound, "NotFound", "", "no such cluster endpoint")
+	case res == "replication":
+		return h.replication(w, r, id, name, body)
 	case res == "kms":
 		if err := h.allow(id, "admin:KMS"); err != nil {
 			return err

@@ -20,7 +20,7 @@ Pinion は MinIO のディスク上のデータ形式（`xl.meta`）を直接は
 | バケットポリシー、ライフサイクル、CORS、通知の設定 | △ | 自動では移りません。`migrate plan` でバケットごとに警告します。Pinion も同じ S3 API に対応しているので、`pinion apply` か S3 API（`aws s3api put-bucket-policy` など）で設定し直します。Webhook の通知先は `MINIO_NOTIFY_WEBHOOK_*` をそのまま使えます |
 | Object Lock（バケットの既定の保持期間） | ○ | `pinion mb --lock governance:30d` か `pinion apply` の `lock:` で同じ設定を作ってから移します。オブジェクトごとの保持期限とリーガルホールドは移しません |
 | SSE（バケットの既定の暗号化） | ○ | `MINIO_KMS_SECRET_KEY` はそのまま使えます。`pinion encrypt set` で既定を設定してから移すと、移したオブジェクトも暗号化されます（MinIO で暗号化したデータは S3 API 経由で平文として読み出して移します） |
-| レプリケーションの設定 | × | P2 で対応予定です |
+| バケットのレプリケーション | ○ | 一方向・非同期のレプリケーションに対応しています。`pinion replicate add` で設定し直します（MinIO のサイトレプリケーションと双方向レプリケーションは P3 の予定です） |
 | Web Console | ○ | 同じ `:9001`（`--console-address`）で Pinion の Console が開きます。画面は MinIO と異なります |
 | 暗号化されたオブジェクト | △ | SSE-S3 / SSE-KMS は復号した状態でコピーされます。SSE-C は鍵がないと読めないため失敗します |
 

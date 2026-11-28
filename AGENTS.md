@@ -48,6 +48,7 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/server` (cluster.go, meta.go) | distributed nodes: endpoints, RPC gate, peers, the metadata key-value store replicated with Raft |
 | `internal/sse` | encrypted object format (AES-256-GCM packages, sealed data keys) |
 | `internal/kms` | built-in KMS: master key from PINION_KMS_SECRET_KEY, HKDF-derived named keys |
+| `internal/replication` | one-way replication to other S3 servers: targets, rules, persistent ordered queue, resync, replica verification |
 | `internal/erasure` | Reed–Solomon codec over GF(2^8) and the bitrot-protected shard stream format |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
 | `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |

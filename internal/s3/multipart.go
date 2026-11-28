@@ -192,6 +192,9 @@ func (q *request) completeMultipartUpload() error {
 		parts[i] = storage.CompletePart{Number: p.PartNumber, ETag: p.ETag, Checksums: p.checksumXML.toMap()}
 	}
 	opts := storage.PutOptions{IfMatch: q.r.Header.Get("If-Match"), IfNoneMatch: q.r.Header.Get("If-None-Match")}
+	if u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID()); err == nil {
+		opts.ReplicationStatus = q.replicationStatus(q.key, u.Tags)
+	}
 	oi, err := q.s.Layer.CompleteMultipartUpload(q.ctx(), q.bucket, q.key, q.uploadID(), parts, opts)
 	if err != nil {
 		return err

@@ -42,6 +42,7 @@ func (a *App) runHealJob(kind string, args []string) (*healJob, error) {
 	noDeep := fl.Bool("no-deep")
 	noWait := fl.Bool("no-wait")
 	status := fl.Bool("status")
+	replica := fl.Bool("replica")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return nil, err
@@ -78,6 +79,13 @@ func (a *App) runHealJob(kind string, args []string) (*healJob, error) {
 		q.Set("deep", "0")
 	}
 	path := "/" + kind
+	if *replica {
+		if kind != "verify" || t.Bucket == "" {
+			return nil, usagef("--replica needs `pinion verify --replica ALIAS/BUCKET`")
+		}
+		path = "/replication/verify"
+		q = url.Values{"bucket": {t.Bucket}}
+	}
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
@@ -169,11 +177,20 @@ func runVerify(a *App, args []string) error {
 		a.printJob(j)
 	}
 	bad := j.Counts["damaged"] + j.Counts["failed"]
-	if !j.Running && bad > 0 {
+	if j.Kind == "replica-verify" {
+		bad += j.Counts["missing"]
+		if !j.Running && bad > 0 {
+			return fmt.Errorf("%d object(s) are missing or different on the replica; run `pinion replicate resync` and check `pinion replicate status`", bad)
+		}
+	} else if !j.Running && bad > 0 {
 		return fmt.Errorf("verify found %d damaged object(s); repair them with `pinion admin heal` (erasure pools) or restore them from a copy", bad)
 	}
 	if !a.JSON && !j.Running {
-		fmt.Fprintln(a.Stdout, "All checked data is intact.")
+		if j.Kind == "replica-verify" {
+			fmt.Fprintln(a.Stdout, "Every checked object matches its replica.")
+		} else {
+			fmt.Fprintln(a.Stdout, "All checked data is intact.")
+		}
 	}
 	return nil
 }

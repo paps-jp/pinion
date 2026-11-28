@@ -140,6 +140,17 @@ pinion status local                          # 保護レベルと、次に取る
   ```
 
   S3 の Put/GetObjectLockConfiguration、Put/GetObjectRetention、Put/GetObjectLegalHold、`x-amz-object-lock-*` ヘッダー、`x-amz-bypass-governance-retention` に対応しています。ライフサイクルやゴミ箱も、保持期間内のバージョンは消しません。Console のウィザードの「バックアップ」テンプレートは、ゴミ箱に加えて Object Lock（governance・30 日）を有効にします。
+- **別拠点へのレプリケーション**：新しく書いたバージョンを、別の S3（別の Pinion、MinIO、AWS S3、R2 など）へ非同期で一方向にコピーします。
+
+  ```sh
+  pinion alias set dr https://dr.example.com:9000 ACCESS_KEY SECRET_KEY
+  pinion replicate add local/prod --to dr/prod-copy --delete-markers   # 以後の書き込みを複製（バージョニングは自動で有効化）
+  pinion replicate resync local/prod                                   # 既存のオブジェクトも複製
+  pinion replicate status local                                        # 待ち件数・失敗件数・遅延
+  pinion verify --replica local/prod                                   # 複製先と突き合わせる
+  ```
+
+  S3 の Put・Get・DeleteBucketReplication（prefix・タグでの絞り込み、削除マーカーの複製）と `x-amz-replication-status`（PENDING・COMPLETED・FAILED・REPLICA）に対応しています。送り先の認証情報は root の秘密で暗号化して保存します。キューはディスクに置くため、再起動しても続きから送ります。送り先が止まっている間は再送を続け、遅延と失敗件数はメトリクス（`pinion_replication_*`）でも確認できます。全バケットでゴミ箱とレプリケーションを有効にすると保護レベル 3、さらに Object Lock も使うと保護レベル 4 になります。
 - **サーバー側の暗号化（SSE）**：オブジェクトごとに別の鍵を作り、AES-256-GCM で 64 KiB ずつ暗号化して保存します（範囲を指定した読み出しにも対応します）。
 
   ```sh
@@ -219,6 +230,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
 - **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
+- **レプリケーション**：Get・Put・DeleteBucketReplication（外部の S3 への一方向・非同期）
 - **Object Lock**：CreateBucket（`x-amz-bucket-object-lock-enabled`）、Get・PutObjectLockConfiguration、Get・PutObjectRetention、Get・PutObjectLegalHold、GOVERNANCE と COMPLIANCE、解除の権限（`s3:BypassGovernanceRetention`）
 - **サーバー側の暗号化**：SSE-S3、SSE-KMS、SSE-C（Put・Get・Head・Copy・Multipart・範囲指定）、Get・Put・DeleteBucketEncryption
 - **ライフサイクル・CORS**：Get・Put・DeleteBucketLifecycleConfiguration、Get・Put・DeleteBucketCors、ルールに沿った事前確認（preflight）と応答ヘッダー
@@ -226,7 +238,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、レプリケーション（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

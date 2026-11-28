@@ -339,6 +339,32 @@ func (s *Set) PutObjectTags(ctx context.Context, bucketName, key, vid string, ta
 	return s.commitMetaLocked(ctx, b, st.m, st.vote)
 }
 
+// SetReplicationStatus implements storage.SetBackend.
+func (s *Set) SetReplicationStatus(ctx context.Context, bucketName, key, vid, status string) error {
+	b, err := s.getBucket(bucketName)
+	if err != nil {
+		return err
+	}
+	unlock, err := s.lock(ctx, bucketName, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return err
+	}
+	v, _, err := objmeta.FindVersion(st.m, vid)
+	if err != nil {
+		return err
+	}
+	if v.Replication == status {
+		return nil
+	}
+	v.Replication = status
+	return s.commitMetaLocked(ctx, b, st.m, st.vote)
+}
+
 // PutObjectLock implements storage.SetBackend.
 func (s *Set) PutObjectLock(ctx context.Context, bucketName, key, vid string, u storage.LockUpdate) error {
 	b, err := s.getBucket(bucketName)

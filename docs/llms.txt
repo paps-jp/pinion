@@ -11,6 +11,7 @@ Key facts for agents:
 - Clusters: `pinion server http://node{1...4}:9000/data{1...4}` (same list on every node) or `pinion cluster init` / `pinion cluster join TOKEN` (automatic mutual TLS); `pinion dev --nodes 4 --drives 4` runs one in a single process.
 - Object Lock (WORM): `pinion mb --lock governance:30d ALIAS/BUCKET`, `pinion retention`, `pinion legalhold`; locked versions survive deletes, lifecycle and the trash.
 - Server-side encryption: PINION_KMS_SECRET_KEY=name:base64 enables SSE-S3/SSE-KMS (`pinion encrypt set ALIAS/BUCKET s3|kms:KEY`, `pinion admin kms`); SSE-C needs HTTPS.
+- Replication: `pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2`, `pinion replicate resync|status`, `pinion verify --replica`; protection level 3 = trash + replication on every bucket, 4 = + Object Lock.
 - AI agents should use a scoped key (built-in policies `agent-readonly`, `agent-sandbox`) and `pinion mcp ALIAS` (read-only unless `--allow-write`).
 
 ## Docs
@@ -21,7 +22,7 @@ Key facts for agents:
 - [Environment variables](reference/environment.md): server and CLI settings, MinIO aliases
 - [Error codes](reference/errors.md): S3 and admin API errors with hints
 - [Migration from MinIO](migration-from-minio.md): `pinion migrate plan|run|sync`, `--versions all`
-- [Admin API (OpenAPI 3.1)](api/admin-v1.json): users, groups, policies, service accounts, backups, notifications, lifecycle, heal/verify, chaos
+- [Admin API (OpenAPI 3.1)](api/admin-v1.json): users, groups, policies, service accounts, backups, notifications, lifecycle, heal/verify, chaos, replication, KMS, cluster
 - [pinion.yaml schema](schema/pinion.schema.json): declarative configuration for `pinion apply`
 - [Plugin manifest schema](schema/pinion-plugin.schema.json)
 

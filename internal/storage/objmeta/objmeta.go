@@ -62,6 +62,8 @@ type Version struct {
 	// sum of the stored part sizes.
 	Encryption *storage.Encryption `json:"enc,omitempty"`
 	StoredSize int64               `json:"stored,omitempty"`
+	// Replication status (PENDING, COMPLETED, FAILED, REPLICA).
+	Replication string `json:"repl,omitempty"`
 }
 
 // Meta is the content of meta.json (v2).
@@ -132,6 +134,7 @@ func (v *Version) Info(bucket, key string, latest bool) storage.ObjectInfo {
 		Checksums: v.Checksums, ChecksumType: v.ChecksumType, Multipart: v.Multipart, Tags: v.Tags,
 		VersionID: v.VersionID, DeleteMarker: v.DeleteMarker, IsLatest: latest,
 		Retention: v.Retention, LegalHold: v.LegalHold, Encryption: v.Encryption, StoredSize: v.StoredSize,
+		ReplicationStatus: v.Replication,
 	}
 	if v.Multipart || v.Encryption != nil {
 		for _, p := range v.Parts {
@@ -239,6 +242,7 @@ func ApplyPut(m *Meta, v Version, versioning string, opts storage.PutOptions) (V
 // LockOptions copies the Object Lock settings of a write to a new version.
 func LockOptions(v *Version, opts storage.PutOptions) {
 	v.Retention, v.LegalHold = opts.Retention, opts.LegalHold
+	v.Replication = opts.ReplicationStatus
 }
 
 // EncryptionOptions records the encryption of a single-part write once its

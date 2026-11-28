@@ -40,6 +40,14 @@ type healJobs struct {
 }
 
 func (h *Handler) startJob(kind string, o storage.HealOptions) (*HealJob, error) {
+	return h.startJobFunc(kind, o, func(ctx context.Context, fn func(storage.HealItem)) error {
+		return h.Layer.Heal(ctx, o, fn)
+	})
+}
+
+// startJobFunc runs a background job that reports items (heal, verify,
+// replica verification); only one job runs at a time.
+func (h *Handler) startJobFunc(kind string, o storage.HealOptions, run func(ctx context.Context, fn func(storage.HealItem)) error) (*HealJob, error) {
 	h.jobs.mu.Lock()
 	defer h.jobs.mu.Unlock()
 	if j := h.jobs.last; j != nil && j.Running {
@@ -53,7 +61,7 @@ func (h *Handler) startJob(kind string, o storage.HealOptions) (*HealJob, error)
 	h.jobs.last = j
 	go func() {
 		defer cancel()
-		err := h.Layer.Heal(ctx, o, func(it storage.HealItem) {
+		err := run(ctx, func(it storage.HealItem) {
 			h.jobs.mu.Lock()
 			defer h.jobs.mu.Unlock()
 			if it.Key != "" {

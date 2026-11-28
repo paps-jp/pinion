@@ -789,3 +789,38 @@ func TestCLIEncryption(t *testing.T) {
 		t.Fatalf("unknown key: %s", errs)
 	}
 }
+
+func TestCLIReplication(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	srcURL := startDevServer(t, env)
+	dstURL := startDevServer(t, env)
+	env.vars["MC_HOST_src"] = strings.Replace(srcURL, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	env.vars["MC_HOST_dst"] = strings.Replace(dstURL, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	f := filepath.Join(t.TempDir(), "r.txt")
+	os.WriteFile(f, []byte("to the other site"), 0o644)
+	for _, s := range [][]string{{"mb", "src/prod"}, {"mb", "dst/drsite"}, {"replicate", "add", "src/prod", "--to", "dst/drsite", "--delete-markers"}, {"cp", f, "src/prod/r.txt"}} {
+		if code, _, errs := run(t, env, s...); code != 0 {
+			t.Fatalf("%v: %s", s, errs)
+		}
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		code, out, _ := run(t, env, "cat", "dst/drsite/r.txt")
+		if code == 0 && out == "to the other site" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("object not replicated")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if code, out, errs := run(t, env, "replicate", "status", "src"); code != 0 || !strings.Contains(out, "dst-drsite") {
+		t.Fatalf("status: %s %s", out, errs)
+	}
+	if code, out, errs := run(t, env, "verify", "--replica", "src/prod"); code != 0 || !strings.Contains(out, "matches its replica") {
+		t.Fatalf("verify --replica: %s %s", out, errs)
+	}
+	if code, out, _ := run(t, env, "replicate", "ls", "src/prod"); code != 0 || !strings.Contains(out, "target dst-drsite bucket drsite") {
+		t.Fatalf("ls: %s", out)
+	}
+}

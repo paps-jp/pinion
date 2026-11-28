@@ -241,12 +241,14 @@ func (q *request) putObject() error {
 		}
 		opts.Encryption = e
 	}
+	opts.ReplicationStatus = q.replicationStatus(q.key, opts.Tags)
 	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, body, opts)
 	if err != nil {
 		return err
 	}
 	h := q.w.Header()
 	setSSEHeaders(h, oi.Encryption)
+	setReplicationHeader(h, oi)
 	h.Set("ETag", `"`+oi.ETag+`"`)
 	setChecksumHeaders(h, oi.Checksums, oi.ChecksumType)
 	q.setVersionHeader(h, "X-Amz-Version-Id", oi.VersionID)
@@ -435,6 +437,7 @@ func (q *request) getObject(head bool) error {
 	}
 	setObjectHeaders(h, info)
 	setSSEHeaders(h, info.Encryption)
+	setReplicationHeader(h, info)
 	for qp, hdr := range responseOverrides {
 		if v := q.r.URL.Query().Get(qp); v != "" {
 			h.Set(hdr, v)
@@ -642,6 +645,7 @@ func (q *request) copyObject() error {
 		}
 		opts.Encryption = e
 	}
+	opts.ReplicationStatus = q.replicationStatus(q.key, opts.Tags)
 	oi, err := q.s.Layer.PutObject(q.ctx(), q.bucket, q.key, body, opts)
 	if err != nil {
 		return err
