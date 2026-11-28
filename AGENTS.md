@@ -11,6 +11,11 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
    from the Go module cache. Behaviour is derived only from the public AWS S3
    documentation and from black-box observation of clients. Using the
    Apache-2.0 client SDKs (`aws-sdk-go-v2`, `minio-go`) **in tests** is fine.
+   For reading MinIO's on-disk format, black-box observation of the files a
+   running MinIO server writes is also allowed: run the released binary or
+   image, write objects through S3, and inspect the resulting files. Keep the
+   observation scripts and the findings (`docs/minio-format.md`) so the
+   provenance of every format detail is recorded.
 2. **License header.** Every source file starts with
    `// SPDX-License-Identifier: MIT OR Apache-2.0`.
 3. **Zero runtime dependencies.** Production code uses only the Go standard

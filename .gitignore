@@ -8,3 +8,5 @@ sdk/**/node_modules/
 sdk/**/*.wasm
 sdk/go/examples/kms-file/kms-file
 Cargo.lock
+/minio-observe/
+/s3-tests-results/

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `internal/minioformat`: reads the on-disk format of a stopped MinIO deployment (xl.meta, erasure-coded and inline data, bucket metadata), derived from black-box observation of the files a released MinIO writes (`scripts/minio-observe.sh`, `docs/minio-format.md`). The import command is not there yet.
+
 ## v1.0.0-rc.1 (P2)
 
 The release candidate for Pinion 1.0: multiple drives and nodes, data protection up to level 4, and extensions. Everything in the server is written with Go's standard library.
