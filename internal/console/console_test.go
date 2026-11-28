@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package console_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/paps-jp/pinion/internal/console"
+	"github.com/paps-jp/pinion/internal/server"
+)
+
+const rootUser, rootPass = "console-root", "console-root-secret"
+
+type browser struct {
+	t    *testing.T
+	base string
+	c    *http.Client
+}
+
+func setup(t *testing.T) (*browser, *server.Instance) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	inst, err := server.New(context.Background(), server.Config{
+		Drives: []string{t.TempDir()}, RootUser: rootUser, RootPassword: rootPass, Region: "us-east-1", Log: log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(console.New(inst.Handler, inst.IAM, "us-east-1", log))
+	t.Cleanup(ts.Close)
+	return newBrowser(t, ts.URL), inst
+}
+
+func newBrowser(t *testing.T, base string) *browser {
+	jar, _ := cookiejar.New(nil)
+	return &browser{t: t, base: base, c: &http.Client{Jar: jar}}
+}
+
+// call sends a console API request and decodes the JSON answer.
+func (b *browser) call(method, path string, in any, csrf bool) (int, map[string]any) {
+	b.t.Helper()
+	var body io.Reader
+	if in != nil {
+		switch v := in.(type) {
+		case []byte:
+			body = bytes.NewReader(v)
+		default:
+			raw, _ := json.Marshal(v)
+			body = bytes.NewReader(raw)
+		}
+	}
+	req, _ := http.NewRequest(method, b.base+"/api"+path, body)
+	if csrf {
+		req.Header.Set("X-Pinion-Console", "1")
+	}
+	resp, err := b.c.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	raw, _ := io.ReadAll(resp.Body)
+	_ = json.Unmarshal(raw, &out)
+	if out == nil {
+		out = map[string]any{"raw": string(raw)}
+	}
+	return resp.StatusCode, out
+}
+
+func (b *browser) ok(method, path string, in any) map[string]any {
+	b.t.Helper()
+	st, out := b.call(method, path, in, true)
+	if st >= 300 {
+		b.t.Fatalf("%s %s: %d %v", method, path, st, out)
+	}
+	return out
+}
+
+func errCode(out map[string]any) string {
+	e, _ := out["error"].(map[string]any)
+	s, _ := e["code"].(string)
+	return s
+}
+
+func TestStaticAndSecurityHeaders(t *testing.T) {
+	b, _ := setup(t)
+	for _, p := range []string{"/", "/app.js", "/style.css", "/buckets/deep/link"} {
+		resp, err := http.Get(b.base + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || len(body) == 0 {
+			t.Fatalf("%s: %d", p, resp.StatusCode)
+		}
+		if resp.Header.Get("Content-Security-Policy") == "" || resp.Header.Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("%s: missing security headers %v", p, resp.Header)
+		}
+	}
+	resp, _ := http.Get(b.base + "/")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "Pinion Console") {
+		t.Fatal("index.html not served")
+	}
+}
+
+func TestLoginAndCSRF(t *testing.T) {
+	b, _ := setup(t)
+	if st, out := b.call("GET", "/buckets", nil, true); st != 401 || errCode(out) != "LoginRequired" {
+		t.Fatalf("anonymous: %d %v", st, out)
+	}
+	if st, out := b.call("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass}, false); st != 403 || errCode(out) != "CSRF" {
+		t.Fatalf("missing CSRF header: %d %v", st, out)
+	}
+	if st, out := b.call("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": "wrong-password"}, true); st != 401 || errCode(out) != "InvalidCredentials" {
+		t.Fatalf("wrong password: %d %v", st, out)
+	}
+	out := b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+	if out["admin"] != true || out["user"] != rootUser {
+		t.Fatalf("login: %v", out)
+	}
+	if out := b.ok("GET", "/session", nil); out["user"] != rootUser {
+		t.Fatalf("session: %v", out)
+	}
+	info := b.ok("GET", "/info", nil)
+	if srv, _ := info["server"].(map[string]any); srv["protectionLevel"] != float64(0) {
+		t.Fatalf("info: %v", info)
+	}
+	b.ok("POST", "/logout", nil)
+	if st, _ := b.call("GET", "/session", nil, true); st != 401 {
+		t.Fatalf("after logout: %d", st)
+	}
+}
+
+func TestBucketsObjectsAndTrash(t *testing.T) {
+	b, _ := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+
+	b.ok("POST", "/buckets", map[string]string{"name": "backups", "template": "backup"})
+	b.ok("POST", "/buckets", map[string]string{"name": "artifacts", "template": "ci"})
+	b.ok("POST", "/buckets", map[string]string{"name": "site", "template": "static"})
+	if st, out := b.call("POST", "/buckets", map[string]string{"name": "bad", "template": "nope"}, true); st != 400 {
+		t.Fatalf("unknown template: %d %v", st, out)
+	}
+	if st, out := b.call("POST", "/buckets", map[string]string{"name": "backups"}, true); st != 409 {
+		t.Fatalf("duplicate bucket: %d %v", st, out)
+	}
+	rows := map[string]map[string]any{}
+	for _, r := range b.ok("GET", "/buckets", nil)["buckets"].([]any) {
+		m := r.(map[string]any)
+		rows[m["name"].(string)] = m
+	}
+	if r := rows["backups"]; r["versioning"] != "Enabled" || r["trashDays"] != float64(30) {
+		t.Fatalf("backup template: %v", r)
+	}
+	if r := rows["site"]; r["public"] != true {
+		t.Fatalf("static template: %v", r)
+	}
+	if r := rows["artifacts"]; r["trashDays"] != float64(0) || r["versioning"] != "" {
+		t.Fatalf("ci template: %v", r)
+	}
+
+	// Upload two versions and a nested object.
+	b.ok("PUT", "/buckets/backups/upload?key=db/dump.sql", []byte("version one"))
+	b.ok("PUT", "/buckets/backups/upload?key=db/dump.sql", []byte("version two!"))
+	b.ok("PUT", "/buckets/backups/upload?key=readme.txt", []byte("hello"))
+	list := b.ok("GET", "/buckets/backups/objects?prefix=", nil)
+	if p := list["prefixes"].([]any); len(p) != 1 || p[0] != "db/" {
+		t.Fatalf("prefixes: %v", list)
+	}
+	if o := list["objects"].([]any); len(o) != 1 || o[0].(map[string]any)["key"] != "readme.txt" {
+		t.Fatalf("objects: %v", list)
+	}
+	vs := b.ok("GET", "/buckets/backups/versions?prefix=db/dump.sql", nil)["versions"].([]any)
+	if len(vs) != 2 {
+		t.Fatalf("versions: %v", vs)
+	}
+	oldest := vs[1].(map[string]any)["versionId"].(string)
+
+	// Download the latest and an old version.
+	get := func(q string) (int, string, string) {
+		resp, err := b.c.Get(b.base + "/api/buckets/backups/download?" + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body), resp.Header.Get("Content-Disposition")
+	}
+	if st, body, cd := get("key=db/dump.sql"); st != 200 || body != "version two!" || !strings.Contains(cd, "dump.sql") {
+		t.Fatalf("download: %d %q %q", st, body, cd)
+	}
+	if _, body, _ := get("key=db/dump.sql&versionId=" + oldest); body != "version one" {
+		t.Fatalf("download old version: %q", body)
+	}
+
+	// Deleting with versioning on leaves a delete marker; the data stays.
+	b.ok("DELETE", "/buckets/backups/objects?key=readme.txt", nil)
+	if o := b.ok("GET", "/buckets/backups/objects?prefix=", nil)["objects"].([]any); len(o) != 0 {
+		t.Fatalf("after delete: %v", o)
+	}
+	if vs := b.ok("GET", "/buckets/backups/versions?prefix=readme.txt", nil)["versions"].([]any); len(vs) != 2 {
+		t.Fatalf("delete marker expected: %v", vs)
+	}
+
+	// Trash on a plain bucket, then off again.
+	b.ok("POST", "/buckets/artifacts/trash", map[string]int{"days": 7})
+	for _, r := range b.ok("GET", "/buckets", nil)["buckets"].([]any) {
+		if m := r.(map[string]any); m["name"] == "artifacts" && (m["trashDays"] != float64(7) || m["versioning"] != "Enabled") {
+			t.Fatalf("trash enable: %v", m)
+		}
+	}
+	b.ok("POST", "/buckets/artifacts/trash", map[string]int{"days": 0})
+	for _, r := range b.ok("GET", "/buckets", nil)["buckets"].([]any) {
+		if m := r.(map[string]any); m["name"] == "artifacts" && m["trashDays"] != float64(0) {
+			t.Fatalf("trash disable: %v", m)
+		}
+	}
+
+	// Non-empty bucket cannot be removed; an empty one can.
+	if st, out := b.call("DELETE", "/buckets/backups", nil, true); st != 409 || errCode(out) != "BucketNotEmpty" {
+		t.Fatalf("remove non-empty: %d %v", st, out)
+	}
+	b.ok("DELETE", "/buckets/site", nil)
+}
+
+func TestUsersAndPermissions(t *testing.T) {
+	b, _ := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+	b.ok("POST", "/buckets", map[string]string{"name": "shared"})
+	b.ok("PUT", "/buckets/shared/upload?key=a.txt", []byte("a"))
+
+	created := b.ok("POST", "/users", map[string]any{"accessKey": "reader", "policies": []string{"readonly"}})
+	secret, _ := created["secretKey"].(string)
+	if len(secret) < 8 {
+		t.Fatalf("created user: %v", created)
+	}
+	users := b.ok("GET", "/users", nil)["users"].([]any)
+	if len(users) != 1 || users[0].(map[string]any)["secretKey"] != nil {
+		t.Fatalf("users must not expose secrets: %v", users)
+	}
+	if pols := b.ok("GET", "/policies", nil)["policies"].([]any); len(pols) < 5 {
+		t.Fatalf("policies: %v", pols)
+	}
+
+	// The reader signs in with its own key and keeps its own rights.
+	r := newBrowser(t, b.base)
+	out := r.ok("POST", "/login", map[string]string{"accessKey": "reader", "secretKey": secret})
+	if out["admin"] != false {
+		t.Fatalf("reader must not be admin: %v", out)
+	}
+	if o := r.ok("GET", "/buckets/shared/objects?prefix=", nil)["objects"].([]any); len(o) != 1 {
+		t.Fatalf("reader list: %v", o)
+	}
+	if st, out := r.call("PUT", "/buckets/shared/upload?key=b.txt", []byte("b"), true); st != 403 || errCode(out) != "AccessDenied" {
+		t.Fatalf("reader upload: %d %v", st, out)
+	}
+	if st, out := r.call("POST", "/buckets", map[string]string{"name": "mine"}, true); st != 403 {
+		t.Fatalf("reader create bucket: %d %v", st, out)
+	}
+	if st, out := r.call("GET", "/users", nil, true); st != 403 || errCode(out) != "AccessDenied" {
+		t.Fatalf("reader list users: %d %v", st, out)
+	}
+
+	// Disabling the user takes effect on its existing session.
+	b.ok("PATCH", "/users/reader", map[string]string{"status": "disabled"})
+	if st, _ := r.call("GET", "/buckets/shared/objects?prefix=", nil, true); st != 403 {
+		t.Fatalf("disabled user still works: %d", st)
+	}
+	b.ok("DELETE", "/users/reader", nil)
+	if users := b.ok("GET", "/users", nil)["users"].([]any); len(users) != 0 {
+		t.Fatalf("after delete: %v", users)
+	}
+}

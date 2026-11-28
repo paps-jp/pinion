@@ -3,7 +3,7 @@
 > Pinion is an S3-compatible, MinIO-compatible object storage server and CLI in a single Go binary (MIT OR Apache-2.0). It supports SigV4, versioning, lifecycle, IAM and bucket policies, notifications, TLS, Prometheus metrics, `pinion migrate` from MinIO, and an MCP server for AI agents.
 
 Key facts for agents:
-- Start: `pinion server` (data in ~/.pinion/data, alias "local" registered); CI: `pinion server --dev`.
+- Start: `pinion server` (data in ~/.pinion/data, alias "local" registered, web console on :9001); CI: `pinion server --dev`.
 - Every CLI command supports `--output json`; exit codes 0 ok, 1 error, 2 usage.
 - Errors carry an actionable hint (`<Hint>` in XML, `X-Pinion-Hint` header, `hint` in JSON output).
 - Destructive commands have safety rails: `rm --recursive` needs `--force`, `--dry-run` previews, the trash keeps deleted data, `pinion restore --at` rewinds.

@@ -8,6 +8,8 @@
 | `PINION_ROOT_PASSWORD_OLD` | `MINIO_ROOT_PASSWORD_OLD` | Previous root password, set once after a change to re-encrypt IAM data. |
 | `PINION_VOLUMES` | `MINIO_VOLUMES` | Data directory (space or comma separated; `{1...N}` expansion). |
 | `PINION_ADDRESS` | `MINIO_ADDRESS` | Listen address (default `:9000`). |
+| `PINION_CONSOLE_ADDRESS` | `MINIO_CONSOLE_ADDRESS` | Web console listen address (default `:9001`; skipped with a warning when that port is busy, `off` disables). |
+| `PINION_BROWSER` | `MINIO_BROWSER` | `off` disables the web console. |
 | `PINION_REGION` | `MINIO_REGION`, `MINIO_SITE_REGION` | Region name (default `us-east-1`). |
 | `PINION_DOMAIN` | `MINIO_DOMAIN` | Domains for virtual-host style requests (`bucket.domain`). |
 | `PINION_CERTS_DIR` | `MINIO_CERTS_DIR` | Directory with `public.crt` and `private.key`. |

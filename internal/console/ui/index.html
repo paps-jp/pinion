@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pinion Console</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="favicon.svg" alt="" width="22" height="22"> Pinion <span class="muted">Console</span></div>
+  <nav id="nav" hidden>
+    <a href="#/buckets" data-i18n="nav.buckets"></a>
+    <a href="#/setup" data-i18n="nav.setup"></a>
+    <a href="#/protection" data-i18n="nav.protection"></a>
+    <a href="#/users" id="nav-users" data-i18n="nav.users" hidden></a>
+  </nav>
+  <div class="right">
+    <select id="lang" aria-label="Language"><option value="ja">日本語</option><option value="en">English</option></select>
+    <span id="who" class="muted"></span>
+    <button id="logout" class="ghost" data-i18n="logout" hidden></button>
+  </div>
+</header>
+<main id="main"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

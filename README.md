@@ -26,6 +26,17 @@ docker build -t pinion .
 docker run -p 9000:9000 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please pinion server /data
 ```
 
+## Web Console
+
+`pinion server` を起動すると、`http://localhost:9001` で Web Console（日本語・英語）が開きます。サーバー起動時に表示された鍵か、IAM ユーザーの鍵でサインインします。
+
+- セットアップウィザード：用途（CI 成果物、バックアップ、静的配信、データレイク）を選ぶと、おすすめの設定でバケットを作ります
+- バケットの一覧・作成・削除、オブジェクトの閲覧・アップロード（ドラッグ＆ドロップ）・ダウンロード・削除・バージョン履歴
+- バケットごとのゴミ箱の設定と、保護レベル（0〜4）と次にやることの表示
+- ユーザーの追加・無効化・削除（admin 権限のあるユーザーだけ）
+
+Console の操作は、サインインしたユーザー自身の鍵で署名した S3・管理 API のリクエストとして処理されます。権限・フック・通知・メトリクスは、ほかのクライアントと同じように効きます。ポートは `--console-address`（`PINION_CONSOLE_ADDRESS`）で変えられ、`off` で無効にできます。
+
 ## CI / パイプラインでの使い方
 
 ```sh
@@ -50,7 +61,7 @@ pinion wait http://127.0.0.1:9000                                   # 起動完�
 |---|---|---|
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `PINION_ROOT_USER` / `PINION_ROOT_PASSWORD` | どちらの名前でも受け付けます |
 | `MINIO_VOLUMES` / `MINIO_ADDRESS` / `MINIO_DOMAIN` / `MINIO_REGION` | `PINION_*` の同名の変数 | どちらの名前でも受け付けます |
-| `minio server /data --console-address :9001` | そのまま動きます | Console は P1 で実装予定のため、`--console-address` は無視して警告を出します |
+| `minio server /data --console-address :9001` | そのまま動きます | `--console-address` で Web Console の待ち受け先を指定できます（既定は `:9001`） |
 | `/minio/health/live`、`/minio/health/ready` | 同じ URL | `/pinion/health/*` でも応答します |
 | `MC_HOST_<alias>` | そのまま使えます | `PINION_HOST_<alias>` も使えます |
 | `server /data{1...4}` の書き方 | 書き方は受け付けます | 複数ドライブのイレイジャーコーディングは P2 で実装予定です |
@@ -141,7 +152,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：Console（P1）、ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・レプリケーション（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/console"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/hooks"
 	"github.com/paps-jp/pinion/internal/notify"
@@ -169,7 +170,7 @@ func runServer(a *App, args []string) error {
 	domain := fl.String("domain", a.env("PINION_DOMAIN", "MINIO_DOMAIN"))
 	region := fl.String("region", a.env("PINION_REGION", "MINIO_REGION", "MINIO_SITE_REGION"))
 	logLevel := fl.String("log-level", a.env("PINION_LOG_LEVEL"))
-	consoleAddr := fl.String("console-address", "")
+	consoleAddr := fl.String("console-address", a.env("PINION_CONSOLE_ADDRESS", "MINIO_CONSOLE_ADDRESS"))
 	certsDir := fl.String("certs-dir", a.env("PINION_CERTS_DIR", "MINIO_CERTS_DIR"), "S")
 	selfSigned := fl.Bool("tls")
 	noAlias := fl.Bool("no-alias")
@@ -188,8 +189,14 @@ func runServer(a *App, args []string) error {
 		*dev = true
 	}
 	log := a.logger(*logLevel)
-	if *consoleAddr != "" {
-		log.Warn("the web console is planned for P1; --console-address is ignored", "value", *consoleAddr)
+	// The console listens on :9001 by default; when that port is taken and
+	// no address was asked for, the server starts without it.
+	consoleExplicit := *consoleAddr != ""
+	if !consoleExplicit {
+		*consoleAddr = ":9001"
+	}
+	if b := strings.ToLower(a.env("PINION_BROWSER", "MINIO_BROWSER")); b == "off" || b == "0" || strings.EqualFold(*consoleAddr, "off") {
+		*consoleAddr = ""
 	}
 
 	drives := pos
@@ -272,19 +279,44 @@ func runServer(a *App, args []string) error {
 			log.Warn("could not register the \"local\" alias", "err", err)
 		}
 	}
-	a.printBanner(inst, url, user, pass, credSource, *dev, aliasSet, tlsInfo)
+	var cln net.Listener
+	consoleURL := ""
+	if *consoleAddr != "" {
+		if cln, err = net.Listen("tcp", *consoleAddr); err != nil {
+			if consoleExplicit {
+				_ = ln.Close()
+				return fmt.Errorf("listen on %s (console): %w", *consoleAddr, err)
+			}
+			log.Warn("the web console is disabled: its port is in use (set --console-address)", "address", *consoleAddr, "err", err)
+			cln = nil
+		} else {
+			consoleURL = localURL(cln.Addr().String())
+			if tlsCfg != nil {
+				consoleURL = "https" + strings.TrimPrefix(consoleURL, "http")
+			}
+		}
+	}
+	a.printBanner(inst, url, consoleURL, user, pass, credSource, *dev, aliasSet, tlsInfo)
 
 	inst.Start(ctx)
-	hs := &http.Server{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
-	errc := make(chan error, 1)
-	go func() {
-		if tlsCfg != nil {
-			hs.TLSConfig = tlsCfg
-			errc <- hs.ServeTLS(ln, "", "")
-			return
-		}
-		errc <- hs.Serve(ln)
-	}()
+	servers := []*http.Server{{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}}
+	listeners := []net.Listener{ln}
+	if cln != nil {
+		servers = append(servers, &http.Server{Handler: console.New(inst.Handler, inst.IAM, *region, log),
+			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute})
+		listeners = append(listeners, cln)
+	}
+	errc := make(chan error, len(servers))
+	for i, hs := range servers {
+		go func(hs *http.Server, l net.Listener) {
+			if tlsCfg != nil {
+				hs.TLSConfig = tlsCfg
+				errc <- hs.ServeTLS(l, "", "")
+				return
+			}
+			errc <- hs.Serve(l)
+		}(hs, listeners[i])
+	}
 	select {
 	case err := <-errc:
 		return err
@@ -293,19 +325,24 @@ func runServer(a *App, args []string) error {
 	log.Info("shutting down")
 	sctx, cancel := context.WithTimeout(context.Background(), server.ShutdownTimeout)
 	defer cancel()
-	if err := hs.Shutdown(sctx); err != nil {
-		return err
+	for _, hs := range servers {
+		if err := hs.Shutdown(sctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource string, dev, aliasSet bool, tlsInfo string) {
+func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, credSource string, dev, aliasSet bool, tlsInfo string) {
 	prot := inst.Protection()
 	if a.JSON {
 		v := map[string]any{
 			"status": "ready", "version": version.Version, "endpoint": url, "dataDir": inst.Drive,
 			"rootUser": user, "credentials": credSource, "dev": dev,
 			"health": url + "/minio/health/ready", "protectionLevel": prot.Level,
+		}
+		if consoleURL != "" {
+			v["console"] = consoleURL
 		}
 		if tlsInfo != "" {
 			v["tls"] = tlsInfo
@@ -325,6 +362,9 @@ func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource str
 		fmt.Fprintln(w, "  DEV MODE   : data is temporary and deleted on exit; fsync disabled")
 	}
 	fmt.Fprintf(w, "  S3 API     : %s\n", url)
+	if consoleURL != "" {
+		fmt.Fprintf(w, "  Console    : %s\n", consoleURL)
+	}
 	fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
 	if tlsInfo != "" {
 		fmt.Fprintf(w, "  TLS        : %s\n", tlsInfo)
