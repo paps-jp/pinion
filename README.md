@@ -7,7 +7,7 @@
 - CI 向けの機能を最初から入れています（dev モード、起動時のバケット作成、`pinion wait`、GitHub Action、JSON 出力）。
 - ライセンスは `MIT OR Apache-2.0` です。誰でも自由に使えて、フォークしてかまいません。
 
-> 状態：**v0.2.0-alpha（P1：単一ノードで社内本番に使える段階の α 版）**。設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
+> 状態：**v1.0.0-rc.1（P2：1.0 の候補版。マルチドライブ・分散構成、Object Lock、暗号化、レプリケーション、OIDC/STS、プラグインと SDK）**。S3 互換性の詳細は [docs/compat.md](docs/compat.md)、設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
 
 ## クイックスタート
 
@@ -262,11 +262,11 @@ PINION_IDENTITY_OPENID_CONFIG_URL=https://idp.example.com/.well-known/openid-con
 ## 対応している S3 API
 
 - **バケット**：ListBuckets、CreateBucket、HeadBucket、DeleteBucket、GetBucketLocation、Get・PutBucketVersioning（有効・一時停止）、GetBucketAcl
-- **オブジェクト**：PutObject、GetObject（Range 指定、条件付き取得、`response-*` パラメーター、partNumber 指定）、HeadObject、DeleteObject、DeleteObjects、CopyObject（メタデータとタグの COPY / REPLACE 指定）、Get・Put・DeleteObjectTagging
+- **オブジェクト**：PutObject、POST Object（HTML フォームからのアップロード。ポリシーは SigV4 と V2 の署名に対応）、GetObject（Range 指定、条件付き取得、`response-*` パラメーター、partNumber 指定）、HeadObject、DeleteObject、DeleteObjects、CopyObject（メタデータとタグの COPY / REPLACE 指定）、Get・Put・DeleteObjectTagging
 - **一覧**：ListObjects（V1）、ListObjectsV2（prefix、delimiter、継続トークン、`encoding-type=url`）、ListObjectVersions（全バージョンと削除マーカー、ページ分割）
 - **バージョニング**：PUT ごとに新しいバージョンを作成。`versionId` を指定した GET・HEAD・DELETE・CopyObject・タグ操作。削除マーカーの作成と削除。CLI では `pinion version enable|suspend|info` と `pinion ls --versions` が使えます
 - **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
-- **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
+- **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）、一時的な認証情報（`X-Amz-Security-Token`、STS の AssumeRole・AssumeRoleWithWebIdentity）
 - **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
 - **レプリケーション**：Get・Put・DeleteBucketReplication（外部の S3 への一方向・非同期）
 - **Object Lock**：CreateBucket（`x-amz-bucket-object-lock-enabled`）、Get・PutObjectLockConfiguration、Get・PutObjectRetention、Get・PutObjectLegalHold、GOVERNANCE と COMPLIANCE、解除の権限（`s3:BypassGovernanceRetention`）
@@ -276,7 +276,7 @@ PINION_IDENTITY_OPENID_CONFIG_URL=https://idp.example.com/.well-known/openid-con
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ACL（`private` 以外の付与。代わりにバケットポリシーを使います）、Signature Version 2（POST Object のポリシーを除く）、ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。ceph/s3-tests の結果は [docs/compat.md](docs/compat.md) にあります。
 
 ## AI エージェント・自動化に向けた作り
 

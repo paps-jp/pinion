@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Pushing a tag such as v0.2.0-alpha builds binaries for every platform,
+# Pushing a tag such as v1.0.0-rc.1 builds binaries for every platform,
 # creates a GitHub release (a pre-release when the tag has a suffix) and
 # publishes a multi-arch image to ghcr.io/paps-jp/pinion.
 name: release

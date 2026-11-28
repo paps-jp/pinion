@@ -27,6 +27,9 @@ sleep 3
 docker exec pinion-s3-tests pinion alias set local http://127.0.0.1:9000 s3tmain s3tmain-secret-key >/dev/null
 docker exec pinion-s3-tests pinion admin user add local s3talt s3talt-secret-key --policy readwrite >/dev/null
 docker exec pinion-s3-tests pinion admin user add local s3ttenant s3ttenant-secret-key --policy readwrite >/dev/null
+for k in testkey-1 testkey-2; do
+  docker exec pinion-s3-tests pinion admin kms key create local $k >/dev/null
+done
 
 cat > "$out/s3tests.conf" <<EOF
 [DEFAULT]
@@ -45,7 +48,8 @@ email = main@example.com
 api_name = default
 access_key = s3tmain
 secret_key = s3tmain-secret-key
-kms_keyid = s3t-key
+kms_keyid = testkey-1
+kms_keyid2 = testkey-2
 
 [s3 alt]
 display_name = alt

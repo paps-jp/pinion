@@ -3,8 +3,8 @@
 // Package version holds build information, set via -ldflags.
 package version
 
-// Set at build time: -ldflags "-X github.com/paps-jp/pinion/internal/version.Version=v0.2.0-alpha"
+// Set at build time: -ldflags "-X github.com/paps-jp/pinion/internal/version.Version=v1.0.0-rc.1"
 var (
-	Version = "v0.2.0-alpha"
+	Version = "v1.0.0-rc.1"
 	Commit  = "unknown"
 )

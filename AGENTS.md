@@ -83,6 +83,8 @@ go test ./...              # unit + integration (AWS SDK, minio-go, CLI end-to-e
 go test -race ./...        # needs cgo; on Windows run it in Docker (golang image)
 gofmt -l .                 # must print nothing
 docker build -t pinion:dev .
+(cd sdk/go && go test ./...)   # Go SDK (separate module); sdk/ts: npm test; sdk/rust: cargo test
+scripts/s3-tests.sh        # ceph/s3-tests in Docker; update docs/compat.md with the result
 ```
 
 ## How to add an S3 operation

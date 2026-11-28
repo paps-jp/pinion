@@ -176,6 +176,7 @@ func (q *request) uploadPartCopy() error {
 	if err != nil {
 		return err
 	}
+	setSSEHeaders(q.w.Header(), u.Encryption)
 	res := copyPartResult{Xmlns: xmlns, LastModified: isoTime(p.ModTime), ETag: `"` + p.ETag + `"`}
 	if u.ChecksumAlgorithm != "" {
 		res.checksumXML = newChecksumXML(p.Checksums)

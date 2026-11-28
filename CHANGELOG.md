@@ -1,0 +1,43 @@
+# Changelog
+
+## v1.0.0-rc.1 (P2)
+
+The release candidate for Pinion 1.0: multiple drives and nodes, data protection up to level 4, and extensions. Everything in the server is written with Go's standard library.
+
+### Storage and clusters
+
+- Erasure coding over multiple drives (Reed–Solomon, format v3) with bitrot detection per block; the default parity depends on the number of drives (`PINION_STORAGE_CLASS_STANDARD=EC:N`).
+- Background and on-demand heal, `pinion verify` (scrub), fault injection with `pinion chaos`.
+- Distributed pools: internal gRPC-compatible RPC over HTTP/2 with mutual TLS, distributed locks, a Raft metadata log (`pinion cluster init/join/status/leave`), `pinion dev --nodes`.
+- IAM changes in a cluster are replicated reliably; concurrent changes on two nodes are detected and re-run instead of overwriting each other.
+
+### Data protection
+
+- Object Lock (governance and compliance retention, legal hold, bucket defaults, `pinion mb --lock`).
+- Server-side encryption: SSE-S3, SSE-KMS (built-in KMS, `PINION_KMS_SECRET_KEY`) and SSE-C; bucket default encryption; external key managers through `kms/v1` plugins.
+- One-way replication to Pinion, MinIO, AWS S3 or R2 (`pinion replicate`), with resync and `pinion verify --replica`; protection levels 3 and 4.
+
+### Identity
+
+- OpenID Connect (`PINION_IDENTITY_OPENID_*`), STS `AssumeRole` and `AssumeRoleWithWebIdentity`, temporary credentials, console single sign-on.
+
+### Integrations and AI agents
+
+- Kafka and NATS notification targets, OpenTelemetry traces, metrics and audit logs (OTLP/HTTP).
+- Metadata search (`pinion search`, console, admin API, MCP `search_objects`).
+- MCP write tools that run only after a person approves them (`pinion mcp approve`, console, admin API); MCP over Streamable HTTP at `/pinion/mcp`.
+- POST Object (HTML form uploads with Signature Version 4 or 2 policies).
+
+### Plugins and SDKs
+
+- WASM plugins in a built-in WebAssembly 2.0 interpreter (passes the official core test suite) and supervised gRPC plugins: write hooks, download transforms, event targets, external KMS.
+- SDKs for Go, TypeScript (Node.js and AssemblyScript) and Rust; `pinion plugin new/dev/test`; nine samples checked in CI.
+
+### Compatibility
+
+- ceph/s3-tests results are tracked in docs/compat.md.
+- Fixes found with it: version listings always carry a VersionId, user metadata headers are lowercase, repeated CompleteMultipartUpload calls succeed, requests to missing buckets answer NoSuchBucket, and several error codes match S3.
+
+## v0.2.0-alpha (P1)
+
+Single-node production use: versioning, IAM, bucket policies, lifecycle and trash, CORS, TLS, metrics, webhook notifications and hooks, the admin API, the web console, `pinion apply`, MCP (read-only) and the Testcontainers module.

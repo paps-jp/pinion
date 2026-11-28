@@ -347,15 +347,27 @@ on_error: fail-open          # 失敗したとき：fail-open（処理を続け�
  DuckDB/Spark   │  ├ 認証：SigV4 / Presigned / aws-chunked / checksum │
                 │  ├ 認可：IAM ポリシー評価                           │
                 │  ├ Admin API（mc admin 互換層 + pinion 独自 v1）        │
-                │  ├ Agent API：MCP サーバー / OpenAPI / JSON 出力     │
-                │  └ health / metrics（Prometheus）/ events          │
-                │ Plugin Host：WASM（wazero）/ gRPC / Webhook / CLI   │
-                │ Cluster 層：Raft（メンバー・IAM・バケット設定）     │
+                │  ├ Agent API：MCP サーバー（stdio / HTTP）/ OpenAPI │
+                │  ├ STS（AssumeRole / WebIdentity）・OIDC           │
+                │  └ health / metrics（Prometheus・OTLP）/ events    │
+                │ Plugin Host：WASM（自作インタプリタ）/ gRPC / Webhook / CLI │
+                │ Cluster 層：Raft（自作。メンバー・IAM・設定・承認） │
                 │ Object 層：Pool → Erasure Set → Drive               │
-                │  └ backend：memory（dev）/ disk / EC               │
-                │ 内部 RPC：gRPC + 自動 mTLS                          │
+                │  └ backend：disk（1 ドライブ）/ EC（Reed–Solomon）  │
+                │ 内部 RPC：gRPC 互換（HTTP/2 + 自作 protobuf）+ 自動 mTLS │
                 └──────────── Console :9001（日本語 / 英語）──────────┘
 ```
+
+**本体は標準ライブラリだけで作る（P2 で決定）。** 当初は wazero（WASM）、hashicorp/raft または etcd/raft、grpc-go を使う想定だったが、依存を持たない方針（AGENTS.md）を守るため、次の部品を自作した。いずれも公開仕様に基づき、外部の実装と相互に通信できることを確かめている。
+
+| 部品 | 中身 | 検証 |
+|---|---|---|
+| Reed–Solomon（`internal/erasure`） | GF(2^8)、系統化した Vandermonde 行列、ブロックごとの SHA-256 | 欠けるシャードの全組み合わせの性質テスト |
+| Raft（`internal/raft`） | PreVote、CheckQuorum、1 台ずつのメンバー変更、learner、スナップショット | 分断・再起動を混ぜた決定的なシミュレーション、複数プロセスのクラスタ |
+| protobuf と gRPC（`internal/proto`・`internal/rpc`） | 手書きの符号化、HTTP/2（h2c / TLS）上の gRPC フレームと trailers | Node.js の `http2`（SDK）とのプラグイン通信 |
+| WASM（`internal/wasm`） | WebAssembly 2.0 のデコーダー・検証・インタプリタ、WASI preview 1 の一部 | 公式の core テストスイート、Go（wasip1）・Rust・AssemblyScript のモジュール |
+| Kafka・NATS・OTLP のクライアント | RecordBatch v2・SASL／JetStream の受領確認／OTLP/HTTP protobuf | Docker の本物の Kafka 3.9、NATS 2.10、OpenTelemetry Collector |
+| OIDC と STS | JWKS、JWS（RSA・ECDSA・Ed25519）、ステートレスな一時的な鍵 | テスト用の IdP、minio-go と AWS SDK の STS クライアント |
 
 ## 12. ライセンスと公開方針
 
@@ -375,7 +387,9 @@ on_error: fail-open          # 失敗したとき：fail-open（処理を続け�
 
 ## 13. フェーズ計画（目安。2〜3 名で開発する想定）
 
-> **進捗（2026-11-28）**：P0 と P1 を実装し、テストが通過済み（`v0.2.0-alpha`）。対応している範囲は README.md を参照。
+> **進捗（2026-11-29）**：P0・P1・P2 を実装し、テストが通過済み（`v1.0.0-rc.1`）。対応している範囲は README.md、S3 互換性の詳細は docs/compat.md を参照。
+> - **P2 で実装したもの**：マルチドライブの EC（形式 v3）、heal・`verify`・chaos、分散構成（内部 RPC、分散ロック、Raft、`cluster init/join`、`dev --nodes`）、Object Lock、SSE（SSE-S3・SSE-KMS・SSE-C と組み込み KMS）、外部 S3 への一方向レプリケーションと保護レベル 3・4、Kafka・NATS への通知と OpenTelemetry、OIDC と STS、メタデータ検索、MCP の書き込み操作（人の承認付き）と MCP over HTTP、WASM と gRPC のプラグイン（外部 KMS を含む）、Go・TypeScript・Rust の SDK と `pinion plugin new/dev/test`、POST Object。
+> - **P2 で計画から変えたこと**：Raft・gRPC・WASM などを外部ライブラリではなく自作した（§11）。`mc admin` 互換は引き続き法務の確認待ち。IAM の複製は、ノードをまたいだ同時の変更を検出して再実行する方式にした。
 > - **P1 で実装したもの**：Versioning（メタデータ v2、`migrate --versions all`）、IAM（ユーザー・グループ・ポリシー・サービスアカウント、暗号化保存）とバケットポリシー、Pinion 独自の管理 API（`/pinion/admin/v1`、OpenAPI 3.1）と `pinion admin`、`backup-config`、Lifecycle とゴミ箱・`pinion restore --at`・保護レベル、CORS、TLS、Prometheus メトリクス、`pinion doctor`、`pinion apply`/`diff`、Webhook 通知（永続キュー・DLQ・replay）、Webhook フック、CLI プラグインとマニフェスト、MCP サーバー（既定は読み取り専用）、llms.txt とリファレンス、Web Console（日本語・英語、ウィザード付き）、Testcontainers モジュール、リリース用ワークフロー。
 > - **計画から変えたこと**：`mc admin` 互換は法務の確認後に回し、Pinion 独自の管理 API を先に作った。`pinion restore --at` は P2 の予定だったが P1 で実装した。
 > - **まだできていないこと**：コンテナイメージと GitHub リリースの公開（タグを打つと `release.yml` が実行される。公開はリポジトリの公開設定と合わせて判断する）、インメモリ方式のバックエンド、Lifecycle の Transition。
@@ -400,7 +414,8 @@ on_error: fail-open          # 失敗したとき：fail-open（処理を続け�
 | リスク | 対策 |
 |---|---|
 | S3 互換の細部に終わりがない | 対象のクライアントと用途を固定し、s3-tests の通過率で範囲を管理する |
-| 分散の実装が難しい（Raft、再配置） | P0 で分散対応のデータモデルだけ確定し、実装は P2 以降。Raft は実績のあるライブラリ（etcd/raft か hashicorp/raft）を使う |
+| 分散の実装が難しい（Raft、再配置） | P0 で分散対応のデータモデルだけ確定し、実装は P2 以降。依存を持たない方針のため Raft は自作し（§11）、分断・再起動を混ぜた決定的なシミュレーション、複数ノードの障害シナリオ（CI）、同時の IAM 変更の試験で守る。再配置（Pool の追加）は P3 |
+| 自作した部品（Raft、WASM、各種プロトコル）の不具合 | 公開仕様の公式テスト（WebAssembly の core テストスイート、AWS の SigV4 テストベクター）と、本物の実装（Kafka、NATS、OpenTelemetry Collector、Node.js の http2、minio-go、AWS SDK）との相互接続試験を CI と手順書に入れる |
 | データ破損 | bitrot ハッシュ、fsync の方針、クラッシュ試験 |
 | 利用者が冗長性をバックアップと誤解する | 保護レベルを常に表示し、レベル 0〜1 では警告して手順を案内する（§7.4） |
 | ゴミ箱を既定で有効にすると容量が増える | 保持日数の既定値を短めにし（例：7 日）、Console に容量の内訳（現行版と旧版）を表示する |

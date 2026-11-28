@@ -55,20 +55,24 @@ func CheckDeletable(r *Retention, legalHold, bypassGovernance bool, now time.Tim
 }
 
 // CheckRetentionChange reports whether the retention of a version may change
-// from cur to next (nil removes it). Extending is always allowed; shortening,
-// removing or switching away from COMPLIANCE needs GOVERNANCE plus bypass.
+// from cur to next (nil removes it). Extending in the same mode is always
+// allowed; shortening, removing or changing the mode needs GOVERNANCE plus
+// the bypass permission (COMPLIANCE can only be extended).
 func CheckRetentionChange(cur, next *Retention, bypassGovernance bool, now time.Time) error {
 	if !cur.Active(now) {
 		return nil
 	}
-	weaker := next == nil || next.Until.Before(cur.Until) || cur.Mode == LockCompliance && next.Mode != LockCompliance
+	// Shortening, removing or changing the mode of an active retention
+	// (GOVERNANCE to COMPLIANCE included) needs the governance bypass;
+	// COMPLIANCE can only be extended.
+	weaker := next == nil || next.Until.Before(cur.Until) || next.Mode != cur.Mode
 	if !weaker {
 		return nil
 	}
 	if cur.Mode == LockGovernance && bypassGovernance {
 		return nil
 	}
-	return &LockedError{Reason: fmt.Sprintf("the current %s retention until %s cannot be shortened or removed",
+	return &LockedError{Reason: fmt.Sprintf("the current %s retention until %s cannot be shortened, removed or changed to another mode",
 		cur.Mode, cur.Until.UTC().Format(time.RFC3339))}
 }
 

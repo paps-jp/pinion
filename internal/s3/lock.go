@@ -138,7 +138,7 @@ func (q *request) lockOptions(opts *storage.PutOptions) error {
 func setLockHeaders(h http.Header, info storage.ObjectInfo) {
 	if info.Retention != nil {
 		h.Set("X-Amz-Object-Lock-Mode", info.Retention.Mode)
-		h.Set("X-Amz-Object-Lock-Retain-Until-Date", info.Retention.Until.UTC().Format(time.RFC3339))
+		h.Set("X-Amz-Object-Lock-Retain-Until-Date", info.Retention.Until.UTC().Format("2006-01-02T15:04:05.000Z"))
 	}
 	if info.LegalHold {
 		h.Set("X-Amz-Object-Lock-Legal-Hold", "ON")
@@ -228,7 +228,7 @@ func (q *request) getObjectRetention() error {
 		return errNoRetention
 	}
 	return q.writeXML(http.StatusOK, retentionXML{Xmlns: xmlns, Mode: info.Retention.Mode,
-		RetainUntilDate: info.Retention.Until.UTC().Format(time.RFC3339)})
+		RetainUntilDate: info.Retention.Until.UTC().Format("2006-01-02T15:04:05.000Z")})
 }
 
 func (q *request) putObjectRetention() error {
