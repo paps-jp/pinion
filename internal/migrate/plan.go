@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/s3"
@@ -68,6 +69,64 @@ type PlanOptions struct {
 	// Sample is the number of objects per bucket inspected with HEAD to
 	// detect tags and server-side encryption.
 	Sample int
+	// Progress, when set, is called while the buckets are scanned: at least
+	// every ProgressInterval (default 2s) and once when a bucket is done.
+	Progress         func(PlanProgress)
+	ProgressInterval time.Duration
+}
+
+// Scan phases reported in PlanProgress.
+const (
+	PhaseObjects  = "objects"  // listing the current objects
+	PhaseSample   = "sample"   // inspecting sampled objects (HEAD)
+	PhaseVersions = "versions" // counting old versions and delete markers
+	PhaseTarget   = "target"   // counting what the target already has
+	PhaseDone     = "done"     // the bucket is done
+)
+
+// PlanProgress reports how far MakePlan got.
+type PlanProgress struct {
+	Bucket  string `json:"bucket"`
+	Index   int    `json:"index"`   // 1-based position of the bucket
+	Buckets int    `json:"buckets"` // number of buckets to scan
+	Phase   string `json:"phase"`
+	// Objects and Bytes counted so far in the bucket; Versions counts the
+	// versions and delete markers seen in the versions phase.
+	Objects   int64         `json:"objects"`
+	Bytes     int64         `json:"bytes"`
+	Versions  int64         `json:"versions,omitempty"`
+	Elapsed   time.Duration `json:"-"`
+	ElapsedMs int64         `json:"elapsedMs"`
+}
+
+// progress throttles PlanOptions.Progress.
+type progress struct {
+	fn    func(PlanProgress)
+	every time.Duration
+	start time.Time
+	last  time.Time
+	cur   PlanProgress
+}
+
+func (p *progress) report(force bool) {
+	if p == nil || p.fn == nil {
+		return
+	}
+	now := time.Now()
+	if !force && now.Sub(p.last) < p.every {
+		return
+	}
+	p.last = now
+	p.cur.Elapsed = now.Sub(p.start)
+	p.cur.ElapsedMs = p.cur.Elapsed.Milliseconds()
+	p.fn(p.cur)
+}
+
+func (p *progress) phase(name string) {
+	if p != nil {
+		p.cur.Phase = name
+		p.report(name == PhaseDone)
+	}
 }
 
 type probe struct {
@@ -145,8 +204,18 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 			targetBuckets[b.Name] = true
 		}
 	}
-	for _, name := range names {
-		bp, err := planBucket(ctx, src, dst, name, o.Sample, targetBuckets[name])
+	every := o.ProgressInterval
+	if every <= 0 {
+		every = 2 * time.Second
+	}
+	for i, name := range names {
+		var pr *progress
+		if o.Progress != nil {
+			now := time.Now()
+			pr = &progress{fn: o.Progress, every: every, start: now, last: now,
+				cur: PlanProgress{Bucket: name, Index: i + 1, Buckets: len(names), Phase: PhaseObjects}}
+		}
+		bp, err := planBucket(ctx, src, dst, name, o.Sample, targetBuckets[name], pr)
 		if err != nil {
 			return nil, fmt.Errorf("bucket %s: %w", name, err)
 		}
@@ -181,7 +250,8 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 	return p, nil
 }
 
-func planBucket(ctx context.Context, src, dst *client.Client, name string, sample int, targetExists bool) (BucketPlan, error) {
+func planBucket(ctx context.Context, src, dst *client.Client, name string, sample int, targetExists bool, pr *progress) (BucketPlan, error) {
+	defer pr.phase(PhaseDone)
 	bp := BucketPlan{Name: name, TargetExists: targetExists, Features: []Feature{}}
 	if err := s3.ValidBucketName(name); err != nil {
 		bp.Features = append(bp.Features, Feature{"bucket name", ImpactBlocker, err.Error()})
@@ -201,11 +271,16 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 				bp.Features = append(bp.Features, Feature{"key too long", ImpactBlocker, fmt.Sprintf("key %.40q... exceeds 1024 bytes", o.Key)})
 			}
 		}
+		if pr != nil {
+			pr.cur.Objects, pr.cur.Bytes = bp.Objects, bp.Bytes
+			pr.report(false)
+		}
 		return nil
 	})
 	if err != nil {
 		return bp, err
 	}
+	pr.phase(PhaseSample)
 	for _, o := range sampled {
 		st, err := src.Stat(ctx, name, o.Key)
 		if err != nil {
@@ -229,19 +304,26 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 	}
 	if v, err := src.Versioning(ctx, name); err == nil && v != "" {
 		bp.Versioning = v
-		bp.NoncurrentVersions, bp.DeleteMarkers, _ = src.CountVersions(ctx, name)
+		pr.phase(PhaseVersions)
+		bp.NoncurrentVersions, bp.DeleteMarkers, _ = src.CountVersionsProgress(ctx, name, func(seen int64) {
+			if pr != nil {
+				pr.cur.Versions = seen
+				pr.report(false)
+			}
+		})
 		bp.Features = append(bp.Features, Feature{"versioning " + strings.ToLower(v), ImpactPartial,
 			fmt.Sprintf("%d older versions and %d delete markers: add --versions all to replay the full history (version IDs change; order and content are kept), otherwise only current versions are migrated",
 				bp.NoncurrentVersions, bp.DeleteMarkers)})
 	}
-	for _, pr := range probes {
-		body, found, err := src.BucketSubresource(ctx, name, pr.sub)
-		if err != nil || !found || !pr.present(body) {
+	for _, pb := range probes {
+		body, found, err := src.BucketSubresource(ctx, name, pb.sub)
+		if err != nil || !found || !pb.present(body) {
 			continue
 		}
-		bp.Features = append(bp.Features, Feature{pr.name, pr.impact, pr.detail})
+		bp.Features = append(bp.Features, Feature{pb.name, pb.impact, pb.detail})
 	}
 	if targetExists {
+		pr.phase(PhaseTarget)
 		_ = dst.List(ctx, name, "", "", func(pg client.ListPage) error {
 			bp.TargetObjects += int64(len(pg.Objects))
 			return nil

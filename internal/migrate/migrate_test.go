@@ -7,11 +7,13 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/server"
@@ -234,4 +236,45 @@ func readVersion(t *testing.T, c *client.Client, b, k, vid string) (string, erro
 	defer rc.Close()
 	data, err := io.ReadAll(rc)
 	return string(data), err
+}
+
+func TestPlanProgress(t *testing.T) {
+	ctx := context.Background()
+	src, dst := newServer(t), newServer(t)
+	for _, b := range []string{"plan-a", "plan-b"} {
+		src.MakeBucket(ctx, b)
+	}
+	src.SetVersioning(ctx, "plan-b", "Enabled")
+	for i := 0; i < 25; i++ {
+		s := strings.Repeat("x", i)
+		src.PutObject(ctx, "plan-a", fmt.Sprintf("k%02d", i), strings.NewReader(s), int64(len(s)), client.PutOptions{})
+	}
+	src.PutObject(ctx, "plan-b", "v", strings.NewReader("1"), 1, client.PutOptions{})
+	src.PutObject(ctx, "plan-b", "v", strings.NewReader("2"), 1, client.PutOptions{})
+	var got []PlanProgress
+	_, err := MakePlan(ctx, src, dst, PlanOptions{Progress: func(p PlanProgress) { got = append(got, p) }, ProgressInterval: time.Nanosecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	phases := map[string][]string{}
+	var done []PlanProgress
+	for _, p := range got {
+		phases[p.Bucket] = append(phases[p.Bucket], p.Phase)
+		if p.Phase == PhaseDone {
+			done = append(done, p)
+		}
+		if p.Buckets != 2 {
+			t.Errorf("progress %+v", p)
+		}
+	}
+	if len(done) != 2 || done[0].Bucket != "plan-a" || done[0].Index != 1 || done[0].Objects != 25 || done[0].Bytes != 300 ||
+		done[1].Bucket != "plan-b" || done[1].Index != 2 || done[1].Objects != 1 {
+		t.Fatalf("done reports %+v", done)
+	}
+	if p := phases["plan-a"]; p[0] != PhaseObjects || p[len(p)-1] != PhaseDone {
+		t.Errorf("phases of a: %v", p)
+	}
+	if !strings.Contains(strings.Join(phases["plan-b"], ","), PhaseVersions) {
+		t.Errorf("phases of b: %v", phases["plan-b"])
+	}
 }

@@ -75,7 +75,7 @@ func (a *App) runImport(args []string, o importOptions) error {
 	}
 	defer stop()
 	if o.plan {
-		p, err := migrate.MakePlan(a.Ctx, src, dst.c, migrate.PlanOptions{Buckets: o.run.Buckets, Sample: o.sample})
+		p, err := migrate.MakePlan(a.Ctx, src, dst.c, migrate.PlanOptions{Buckets: o.run.Buckets, Sample: o.sample, Progress: a.planProgress(), ProgressInterval: 5 * time.Second})
 		if err != nil {
 			return err
 		}

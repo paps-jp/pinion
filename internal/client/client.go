@@ -653,7 +653,14 @@ func (c *Client) Versioning(ctx context.Context, bucket string) (string, error) 
 
 // CountVersions counts non-current versions and delete markers in a bucket.
 func (c *Client) CountVersions(ctx context.Context, bucket string) (noncurrent, deleteMarkers int64, err error) {
+	return c.CountVersionsProgress(ctx, bucket, nil)
+}
+
+// CountVersionsProgress is CountVersions that calls page, when not nil,
+// after every page with the number of versions and delete markers seen.
+func (c *Client) CountVersionsProgress(ctx context.Context, bucket string, page func(seen int64)) (noncurrent, deleteMarkers int64, err error) {
 	keyMarker, idMarker := "", ""
+	var seen int64
 	for {
 		q := url.Values{"versions": {""}}
 		if keyMarker != "" {
@@ -678,6 +685,10 @@ func (c *Client) CountVersions(ctx context.Context, bucket string) (noncurrent, 
 			}
 		}
 		deleteMarkers += int64(len(out.DeleteMarkers))
+		seen += int64(len(out.Versions) + len(out.DeleteMarkers))
+		if page != nil {
+			page(seen)
+		}
 		if !out.IsTruncated || out.NextKey == "" {
 			return noncurrent, deleteMarkers, nil
 		}

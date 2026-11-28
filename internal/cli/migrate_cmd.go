@@ -91,7 +91,7 @@ func runMigrate(a *App, args []string) error {
 		if _, err := fmt.Sscan(*sample, &n); err != nil {
 			return usagef("invalid --sample")
 		}
-		p, err := migrate.MakePlan(a.Ctx, src.c, dst.c, migrate.PlanOptions{Buckets: only, Sample: n})
+		p, err := migrate.MakePlan(a.Ctx, src.c, dst.c, migrate.PlanOptions{Buckets: only, Sample: n, Progress: a.planProgress(), ProgressInterval: 5 * time.Second})
 		if err != nil {
 			return err
 		}
@@ -209,4 +209,43 @@ func printPlan(w io.Writer, p *migrate.Plan, srcAlias, dstAlias, next string) {
 	section("Will NOT be migrated:", p.NotMigrated)
 	section("Manual steps:", p.ManualSteps)
 	fmt.Fprintf(w, "\nNext: %s   (resumable; add --dry-run to preview)\n", next)
+}
+
+// planProgress prints MakePlan's progress to stderr (stdout keeps only the
+// plan): a line every few seconds and one when a bucket is done; JSON lines
+// with --output json.
+func (a *App) planProgress() func(migrate.PlanProgress) {
+	return func(p migrate.PlanProgress) {
+		if a.JSON {
+			a.printJSON(a.Stderr, map[string]any{"type": "progress", "progress": p})
+			return
+		}
+		el := p.Elapsed.Round(time.Second)
+		switch p.Phase {
+		case migrate.PhaseDone:
+			fmt.Fprintf(a.Stderr, "scanned  %s (%d/%d): %s objects, %s in %s\n", p.Bucket, p.Index, p.Buckets, thousands(p.Objects), humanSize(p.Bytes), el)
+		case migrate.PhaseVersions:
+			fmt.Fprintf(a.Stderr, "scanning %s (%d/%d): counting old versions, %s seen, %s\n", p.Bucket, p.Index, p.Buckets, thousands(p.Versions), el)
+		case migrate.PhaseSample:
+			fmt.Fprintf(a.Stderr, "scanning %s (%d/%d): inspecting sampled objects, %s\n", p.Bucket, p.Index, p.Buckets, el)
+		case migrate.PhaseTarget:
+			fmt.Fprintf(a.Stderr, "scanning %s (%d/%d): counting objects on the target, %s\n", p.Bucket, p.Index, p.Buckets, el)
+		default:
+			fmt.Fprintf(a.Stderr, "scanning %s (%d/%d): %s objects, %s so far, %s\n", p.Bucket, p.Index, p.Buckets, thousands(p.Objects), humanSize(p.Bytes), el)
+		}
+	}
+}
+
+// thousands formats n with comma separators (1,234,567).
+func thousands(n int64) string {
+	s := fmt.Sprint(n)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	if neg {
+		s = "-" + s
+	}
+	return s
 }

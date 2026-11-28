@@ -6,6 +6,7 @@
 - `migrate run`, `sync` and `import` now copy bucket policies, bucket tags, lifecycle and CORS rules, the default encryption, the Object Lock configuration and the versioning status (after the objects; settings the target already has are kept), create Object Lock buckets with Object Lock, and carry over unexpired object retention and legal holds. New `config` events and the `configs` and `configErrors` summary fields report them.
 - `migrate run --versions all` no longer turns versioning on for target buckets whose source is unversioned.
 - `migrate plan` notes are up to date with what Pinion supports.
+- `migrate plan` (and `migrate import --plan`) report their progress on stderr every 5 seconds and when a bucket is done (JSON lines with `--output json`); `migrate.PlanOptions.Progress` gives it to Go callers.
 
 ## v1.0.0-rc.1 (P2)
 
