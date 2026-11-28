@@ -324,17 +324,20 @@ func (s *Store) Sealed() ([]byte, int64, error) {
 }
 
 // ImportSealed replaces the state with a sealed state from another node when
-// its revision is newer. It reports whether the state changed.
-func (s *Store) ImportSealed(sealed []byte) (bool, error) {
+// its revision is newer, or always with force (the committed state of the
+// cluster's replicated log wins over local changes). It reports whether the
+// state was replaced.
+func (s *Store) ImportSealed(sealed []byte, force bool) (bool, error) {
 	st, err := decrypt(sealed, s.rootSK)
 	if err != nil {
 		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if st.Rev <= s.st.Rev {
+	if !force && st.Rev <= s.st.Rev {
 		return false, nil
 	}
+	st.Rev = max(st.Rev, s.st.Rev)
 	old := s.st
 	s.st = st
 	if err := s.reparseLocked(); err != nil {

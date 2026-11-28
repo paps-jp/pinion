@@ -71,7 +71,7 @@ pinion stat ALIAS/BUCKET/KEY...
 Manage server aliases.
 
 ```
-pinion alias set NAME URL ACCESS_KEY SECRET_KEY | alias ls | alias rm NAME
+pinion alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] | alias ls | alias rm NAME
 ```
 
 ## pinion admin
@@ -162,6 +162,24 @@ Scrub stored data for bitrot and missing shards (read-only).
 
 ```
 pinion verify ALIAS[/BUCKET[/PREFIX]] [--no-deep]
+```
+
+## pinion dev
+
+Run a multi-node cluster in one process for learning and tests (chaos enabled).
+
+```
+pinion devUsage
+```
+
+## pinion cluster
+
+Create (init), join and inspect multi-node clusters with automatic mutual TLS.
+
+```
+pinion cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
+       pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
+       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
 ```
 
 ## pinion chaos

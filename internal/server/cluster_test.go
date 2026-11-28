@@ -92,6 +92,7 @@ func startCluster(t *testing.T, n, drivesPer int) []*testNode {
 	t.Cleanup(func() {
 		for _, nd := range nodes {
 			nd.hs.Close()
+			nd.inst.Close()
 		}
 	})
 	return nodes
@@ -187,10 +188,30 @@ func TestDistributedCluster(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPost, "/users", nil, map[string]any{"accessKey": "alice", "secretKey": "alice-secret-123", "policies": []string{"readwrite"}}, &u); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond) // IAM is pushed asynchronously
+	// IAM is replicated through the metadata Raft log.
 	alice := s3c(nodes[3].url, "alice", "alice-secret-123")
-	if got := get(t, alice, "shared", "a/obj"); !bytes.Equal(got, body) {
-		t.Fatal("alice on node 4")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, err := alice.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String("shared"), Key: aws.String("a/obj")})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("alice on node 4: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	leaders := 0
+	for _, st := range nodes[1].inst.Nodes() {
+		if st.Raft == "leader" {
+			leaders++
+		}
+		if st.Raft == "" {
+			t.Fatalf("node %s is not a Raft member", st.URL)
+		}
+	}
+	if leaders != 1 {
+		t.Fatalf("%d metadata leaders", leaders)
 	}
 
 	// Concurrent writers on different nodes are serialized by the

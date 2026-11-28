@@ -175,8 +175,23 @@ func runAlias(a *App, args []string) error {
 	}
 	switch args[0] {
 	case "set":
+		fl := newFlags()
+		caFile := fl.String("ca", "")
+		pos, err := fl.Parse(args[1:])
+		if err != nil {
+			return err
+		}
+		args = append([]string{"set"}, pos...)
 		if len(args) != 5 {
-			return usagef("alias set needs NAME URL ACCESS_KEY SECRET_KEY")
+			return usagef("alias set needs NAME URL ACCESS_KEY SECRET_KEY [--ca FILE]")
+		}
+		if *caFile != "" {
+			if abs, err := filepath.Abs(*caFile); err == nil {
+				*caFile = abs
+			}
+			if _, err := os.Stat(*caFile); err != nil {
+				return usagef("--ca: %v", err)
+			}
 		}
 		if strings.ContainsAny(args[1], `/\:`) {
 			return usagef("alias names must not contain '/', '\\' or ':'")
@@ -184,7 +199,7 @@ func runAlias(a *App, args []string) error {
 		if _, err := client.New(args[2], args[3], args[4], ""); err != nil {
 			return usagef("%v", err)
 		}
-		cf.Aliases[args[1]] = Alias{URL: args[2], AccessKey: args[3], SecretKey: args[4]}
+		cf.Aliases[args[1]] = Alias{URL: args[2], AccessKey: args[3], SecretKey: args[4], CAFile: *caFile}
 		if err := a.saveConfig(cf); err != nil {
 			return err
 		}

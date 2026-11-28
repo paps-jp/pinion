@@ -674,3 +674,51 @@ func TestCLIVerifySingleDrive(t *testing.T) {
 		t.Fatalf("chaos on a single drive: %d %s", code, errs)
 	}
 }
+
+func TestCLIDevCluster(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	done := make(chan int, 1)
+	go func() {
+		done <- Main([]string{"dev", "--nodes", "3", "--drives", "2", "--address", "127.0.0.1:0", "--console-address", "off", "--no-alias", "-o", "json"},
+			Env{Stdout: pw, Stderr: io.Discard, Getenv: env.getenv, Ctx: ctx})
+		pw.Close()
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Error("dev cluster did not stop")
+		}
+	}()
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	go io.Copy(io.Discard, pr)
+	var banner struct {
+		Status   string
+		Endpoint string
+		Nodes    []string
+	}
+	if err := json.Unmarshal([]byte(line), &banner); err != nil || banner.Status != "ready" || len(banner.Nodes) != 3 {
+		t.Fatalf("banner %q: %v", line, err)
+	}
+	env.vars["MC_HOST_d"] = strings.Replace(banner.Endpoint, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	env.vars["MC_HOST_d3"] = strings.Replace(banner.Nodes[2], "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	src := filepath.Join(t.TempDir(), "x.txt")
+	os.WriteFile(src, []byte("dev cluster"), 0o644)
+	for _, s := range [][]string{{"mb", "d/devb"}, {"cp", src, "d3/devb/x.txt"}, {"chaos", "kill-drive", "d", "node3/d1"}} {
+		if code, _, errs := run(t, env, s...); code != 0 {
+			t.Fatalf("%v: %s", s, errs)
+		}
+	}
+	if code, out, errs := run(t, env, "cat", "d/devb/x.txt"); code != 0 || out != "dev cluster" {
+		t.Fatalf("cat: %q %s", out, errs)
+	}
+	if code, out, errs := run(t, env, "cluster", "status", "d", "-o", "json"); code != 0 || !strings.Contains(out, `"leader"`) {
+		t.Fatalf("cluster status: %s %s", out, errs)
+	}
+}

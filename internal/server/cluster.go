@@ -9,19 +9,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/dlock"
 	"github.com/paps-jp/pinion/internal/proto"
+	"github.com/paps-jp/pinion/internal/raft"
 	"github.com/paps-jp/pinion/internal/rpc"
 	"github.com/paps-jp/pinion/internal/storage/drive"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
@@ -35,7 +39,14 @@ import (
 type Gate struct {
 	rpc   atomic.Pointer[http.Handler]
 	ready atomic.Pointer[http.Handler]
+	join  atomic.Pointer[http.Handler]
+	// RequireClientCert rejects internal RPC calls without a verified client
+	// certificate (clusters created with `pinion cluster init`).
+	RequireClientCert bool
 }
+
+// SetJoin installs the handler of `pinion cluster join` requests.
+func (g *Gate) SetJoin(h http.Handler) { g.join.Store(&h) }
 
 // NewGate returns a gate that is not ready yet.
 func NewGate() *Gate { return &Gate{} }
@@ -47,7 +58,17 @@ func (g *Gate) SetRPC(h http.Handler) { g.rpc.Store(&h) }
 func (g *Gate) Ready(h http.Handler) { g.ready.Store(&h) }
 
 func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == clusterdir.JoinPath {
+		if h := g.join.Load(); h != nil {
+			(*h).ServeHTTP(w, r)
+			return
+		}
+	}
 	if rpc.IsRPC(r) {
+		if g.RequireClientCert && (r.TLS == nil || len(r.TLS.VerifiedChains) == 0) {
+			http.Error(w, "internal RPC requires a cluster node certificate", http.StatusForbidden)
+			return
+		}
 		if h := g.rpc.Load(); h != nil {
 			(*h).ServeHTTP(w, r)
 			return
@@ -200,6 +221,12 @@ type cluster struct {
 
 	mu     sync.Mutex
 	online []bool
+	extra  map[string]*rpc.Client // members outside the endpoint list
+
+	// Cluster metadata (Raft).
+	raft      *raft.Node
+	meta      *metaFSM
+	transport *raftTransport
 }
 
 type change struct {
@@ -210,8 +237,6 @@ type change struct {
 const (
 	mPing    = "/pinion.peer.v1.Peer/Ping"
 	mChanged = "/pinion.peer.v1.Peer/Changed"
-	mIAM     = "/pinion.peer.v1.Peer/IAM"
-	mGetIAM  = "/pinion.peer.v1.Peer/GetIAM"
 	mChaos   = "/pinion.peer.v1.Peer/Chaos"
 )
 
@@ -222,7 +247,8 @@ func newCluster(cfg Config, gate *Gate) (*cluster, error) {
 	}
 	sum := sha256.Sum256([]byte(strings.Join(cfg.Drives, "\n")))
 	c := &cluster{nodes: nodes, self: self, eps: eps, hash: hex.EncodeToString(sum[:8]), log: cfg.Log,
-		key: rpc.Key(cfg.RootUser, cfg.RootPassword), locks: dlock.NewTable(), online: make([]bool, len(nodes))}
+		key: rpc.Key(cfg.RootUser, cfg.RootPassword), locks: dlock.NewTable(), online: make([]bool, len(nodes)),
+		extra: map[string]*rpc.Client{}}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)
 	}
@@ -297,36 +323,6 @@ func (c *cluster) registerPeer() {
 			in.sets[ch.set].ReloadKey(ctx, ch.bucket, ch.key)
 		}
 		return nil, nil
-	})
-	c.srv.Unary(mIAM, func(ctx context.Context, b []byte) ([]byte, error) {
-		in := c.inst.Load()
-		if in == nil {
-			return nil, rpc.Errorf(rpc.Unavailable, "starting")
-		}
-		var sealed []byte
-		proto.Decode(b, func(f proto.Field) error {
-			if f.Num == 1 {
-				sealed = f.B
-			}
-			return nil
-		})
-		if _, err := in.IAM.ImportSealed(sealed); err != nil {
-			return nil, rpc.Errorf(rpc.Internal, "import IAM: %v", err)
-		}
-		return nil, nil
-	})
-	c.srv.Unary(mGetIAM, func(ctx context.Context, _ []byte) ([]byte, error) {
-		in := c.inst.Load()
-		if in == nil {
-			return nil, rpc.Errorf(rpc.Unavailable, "starting")
-		}
-		sealed, _, err := in.IAM.Sealed()
-		if err != nil {
-			return nil, rpc.Errorf(rpc.Internal, "%v", err)
-		}
-		e := proto.NewEncoder(len(sealed) + 8)
-		e.BytesField(1, sealed)
-		return e.Bytes(), nil
 	})
 	c.srv.Unary(mChaos, func(ctx context.Context, b []byte) ([]byte, error) {
 		in := c.inst.Load()
@@ -453,45 +449,9 @@ func (c *cluster) notify(set int, bucket, key string) {
 	})
 }
 
-// shareIAM sends the sealed IAM state to the other nodes.
-func (c *cluster) shareIAM(sealed []byte) {
-	e := proto.NewEncoder(len(sealed) + 8)
-	e.BytesField(1, sealed)
-	msg := e.Bytes()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		c.peers(func(i int, cl *rpc.Client) {
-			if _, err := cl.Unary(ctx, mIAM, msg); err != nil {
-				c.log.Warn("could not send IAM changes to a node; it catches up when it reconnects", "node", c.nodes[i], "err", err)
-			}
-		})
-	}()
-}
-
-// pullIAM imports the newest IAM state of the other nodes.
-func (c *cluster) pullIAM(ctx context.Context, in *Instance) {
-	c.peers(func(i int, cl *rpc.Client) {
-		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		resp, err := cl.Unary(cctx, mGetIAM, nil)
-		if err != nil {
-			return
-		}
-		proto.Decode(resp, func(f proto.Field) error {
-			if f.Num == 1 {
-				if _, err := in.IAM.ImportSealed(f.B); err != nil {
-					c.log.Warn("could not import IAM data from a node", "node", c.nodes[i], "err", err)
-				}
-			}
-			return nil
-		})
-	})
-}
-
 // watch pings the peers; when a node comes back after being unreachable,
-// this node may have missed change notifications, so it reloads its
-// caches and IAM state.
+// this node may have missed change notifications, so it reloads its caches
+// (IAM and other cluster metadata catch up through the Raft log).
 func (c *cluster) watch(ctx context.Context, in *Instance) {
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
@@ -517,11 +477,52 @@ func (c *cluster) watch(ctx context.Context, in *Instance) {
 					}
 					s.Kick() // heal what was written while the node was away
 				}
-				c.pullIAM(ctx, in)
 				break
 			}
 		}
 	}
+}
+
+// raftDir is where this node keeps its metadata log: the first local drive.
+func (c *cluster) raftDir() string {
+	for _, e := range c.eps {
+		if e.node == c.self {
+			if abs, err := filepath.Abs(e.dir); err == nil {
+				return abs
+			}
+			return e.dir
+		}
+	}
+	return "."
+}
+
+// joinHandler serves `pinion cluster join` (CA node only).
+func (c *cluster) joinHandler(d clusterdir.Dir) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "use POST", http.StatusMethodNotAllowed)
+			return
+		}
+		var req clusterdir.JoinRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		resp, err := d.HandleJoin(req)
+		if err != nil {
+			c.log.Warn("join refused", "node", req.Node, "remote", r.RemoteAddr, "err", err)
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		base, _ := clusterdir.NodeBase(req.Node)
+		if err := c.addMember(r.Context(), base); err != nil {
+			http.Error(w, "could not add the node to the cluster metadata: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		c.log.Info("node joined the cluster", "node", base)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	})
 }
 
 // NodeStatus describes one node.
@@ -529,6 +530,8 @@ type NodeStatus struct {
 	URL    string `json:"url"`
 	Online bool   `json:"online"`
 	Self   bool   `json:"self,omitempty"`
+	// Role in the metadata Raft group: leader, voter, learner or "".
+	Raft string `json:"raft,omitempty"`
 }
 
 // Nodes returns the nodes of a distributed pool (nil on a single node).
@@ -543,8 +546,20 @@ func (c *cluster) status() []NodeStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := make([]NodeStatus, len(c.nodes))
+	var st raft.Status
+	if c.raft != nil {
+		st = c.raft.Status()
+	}
 	for i, n := range c.nodes {
 		out[i] = NodeStatus{URL: n, Online: c.online[i], Self: i == c.self}
+		switch {
+		case st.Leader == n:
+			out[i].Raft = "leader"
+		case st.Config.IsVoter(n):
+			out[i].Raft = "voter"
+		case st.Config.IsMember(n):
+			out[i].Raft = "learner"
+		}
 	}
 	return out
 }

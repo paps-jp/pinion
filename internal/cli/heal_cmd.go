@@ -210,7 +210,11 @@ func runChaos(a *App, args []string) error {
 		}
 		fmt.Fprintf(a.Stdout, "%-10s %-8s %-8s %s\n", "DRIVE", "MODE", "ONLINE", "ENDPOINT")
 		for _, d := range out.Drives {
-			fmt.Fprintf(a.Stdout, "%-10v %-8v %-8v %v\n", d["drive"], d["mode"], d["online"], d["endpoint"])
+			mode := d["mode"]
+			if mode == nil {
+				mode = "-" // owned by another node
+			}
+			fmt.Fprintf(a.Stdout, "%-10v %-8v %-8v %v\n", d["drive"], mode, d["online"], d["endpoint"])
 		}
 		return nil
 	}

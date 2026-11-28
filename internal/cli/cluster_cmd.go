@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+
+	"github.com/paps-jp/pinion/internal/clusterdir"
+	"github.com/paps-jp/pinion/internal/topology"
+)
+
+const clusterUsage = `cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
+       pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
+       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL`
+
+// runCluster creates and inspects multi-node clusters.
+func runCluster(a *App, args []string) error {
+	fl := newFlags()
+	advertise := fl.String("advertise", "")
+	dirFlag := fl.String("cluster-dir", a.env("PINION_CLUSTER_DIR"))
+	pos, err := fl.Parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return usagef("missing cluster subcommand")
+	}
+	d := a.clusterDir(*dirFlag)
+	switch pos[0] {
+	case "init":
+		if *advertise == "" || len(pos) < 2 {
+			return usagef("expected --advertise https://HOST:PORT and the pool endpoints (e.g. https://node{1...4}:9000/data{1...4})")
+		}
+		pool, err := topology.ExpandEllipses(pos[1:])
+		if err != nil {
+			return usagef("%v", err)
+		}
+		tok, err := clusterdir.Init(d, *advertise, pool)
+		if err != nil {
+			return err
+		}
+		c, _ := d.Load()
+		nodes := poolNodes(pool)
+		a.emit(map[string]any{"clusterId": c.ClusterID, "dir": d.Path, "token": tok, "nodes": nodes},
+			fmt.Sprintf("Cluster %s created in %s (%d nodes, %d drives).\n\n"+
+				"1. Start this node:            pinion server\n"+
+				"2. On every other node, run:   pinion cluster join %s --advertise https://THAT-NODE:PORT\n"+
+				"   then:                       pinion server\n\n"+
+				"The pool is formatted once all %d nodes are up. The token is secret; `pinion cluster token` issues a new one.",
+				c.ClusterID, d.Path, len(nodes), len(pool), tok, len(nodes)))
+		return nil
+	case "token":
+		tok, err := d.NewToken()
+		if err != nil {
+			return err
+		}
+		a.emit(map[string]any{"token": tok}, tok)
+		return nil
+	case "join":
+		if len(pos) != 2 || *advertise == "" {
+			return usagef("expected TOKEN and --advertise https://HOST:PORT")
+		}
+		c, err := clusterdir.Join(a.Ctx, d, pos[1], *advertise)
+		if err != nil {
+			return err
+		}
+		a.emit(map[string]any{"clusterId": c.ClusterID, "dir": d.Path, "self": c.Self},
+			fmt.Sprintf("Joined cluster %s as %s. Start the node with: pinion server", c.ClusterID, c.Self))
+		return nil
+	case "status":
+		if len(pos) != 2 {
+			return usagef("expected ALIAS")
+		}
+		c, err := a.adminClient(pos[1])
+		if err != nil {
+			return err
+		}
+		var st struct {
+			Self  string `json:"self"`
+			Nodes []struct {
+				URL    string `json:"url"`
+				Online bool   `json:"online"`
+				Self   bool   `json:"self"`
+				Raft   string `json:"raft"`
+			} `json:"nodes"`
+			Metadata map[string]any             `json:"metadata"`
+			Members  map[string]json.RawMessage `json:"members"`
+		}
+		if err := c.Admin(a.Ctx, http.MethodGet, "/cluster", nil, nil, &st); err != nil {
+			return err
+		}
+		if a.JSON {
+			a.printJSON(a.Stdout, st)
+			return nil
+		}
+		fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s\n", "NODE", "ONLINE", "METADATA")
+		for _, n := range st.Nodes {
+			mark := ""
+			if n.Self {
+				mark = "  (answering)"
+			}
+			role := n.Raft
+			if role == "" {
+				role = "-"
+			}
+			fmt.Fprintf(a.Stdout, "%-34s %-8v %-9s%s\n", n.URL, n.Online, role, mark)
+		}
+		fmt.Fprintf(a.Stdout, "\nmetadata log: leader %v, term %v, commit %v\n", st.Metadata["leader"], st.Metadata["term"], st.Metadata["commit"])
+		return nil
+	case "remove", "leave":
+		if len(pos) != 3 {
+			return usagef("expected ALIAS NODE_URL")
+		}
+		c, err := a.adminClient(pos[1])
+		if err != nil {
+			return err
+		}
+		if err := c.Admin(a.Ctx, http.MethodPost, "/cluster/remove?node="+url.QueryEscape(pos[2]), nil, nil, nil); err != nil {
+			return err
+		}
+		a.emit(map[string]any{"removed": pos[2]}, "Removed "+pos[2]+" from the cluster metadata.")
+		return nil
+	}
+	return usagef("unknown cluster subcommand %q", pos[0])
+}
+
+func poolNodes(pool []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range pool {
+		if b, err := clusterdir.NodeBase(e); err == nil && !seen[b] {
+			seen[b] = true
+			out = append(out, b)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

@@ -157,6 +157,20 @@ pinion chaos revive local d3
   ```
 
   ノード間の通信は、S3 と同じポートで HTTP/2 を使います（TLS を設定すると HTTPS になり、`--certs-dir` の証明書と `CAs/` を使って相手を検証します）。リクエストには root の認証情報から作った鍵で署名するため、全ノードで同じ `PINION_ROOT_USER` / `PINION_ROOT_PASSWORD` を使ってください。最初のノードが空のドライブをまとめて初期化し、ほかのノードはそれを待ちます。書き込みは過半数のノードから取るロックで直列化します。ノードが落ちても、残りのドライブで読み書きを続けます。戻ってきたノードは、留守の間に書かれたデータを自動修復で取り込みます。
+- 証明書を手作業で配らずにクラスタを作るには、`pinion cluster init` と `pinion cluster join` を使います。最初のノードがクラスタ専用の CA を作り、参加するノードには参加トークン（CA の指紋と一回限りの秘密を含む）を渡すだけで、ノード証明書が自動で発行されます。ノード間の通信は相互 TLS（mTLS）になり、証明書を持たない相手からの内部 RPC は拒否します。
+
+  ```sh
+  # node1
+  pinion cluster init --advertise https://node1:9000 https://node{1...4}:9000/data{1...4}
+  pinion server
+  # node2〜node4（node1 が表示したトークンを使う）
+  pinion cluster join pinion-join-... --advertise https://node2:9000
+  pinion server
+  pinion cluster status local                 # ノードとメタデータ（Raft）の状態
+  ```
+
+  IAM などのクラスタ全体の設定は、自前実装の Raft で全ノードに複製します（投票するノードは最大 5 台で、それ以外は learner）。オブジェクトのデータとバケットの設定は、イレイジャーコーディングされたドライブに保存します。
+- `pinion dev --nodes 4 --drives 4` は、1 つのプロセスの中で 4 ノード × 4 ドライブのクラスタを起動します（ノードごとに別のポートを使い、本物と同じ内部 RPC で通信します）。`pinion chaos kill-drive local node2/d3` で障害を起こし、`pinion verify` と `pinion admin heal` で修復の様子を確かめられます。
 - ドライブの状態と修復の進み具合は、`pinion admin info`、Console の「保護レベル」ページ、メトリクス（`pinion_drive_online`）で確認できます。1 ドライブのサーバーでも `pinion verify` で MD5 による破損検査ができます（修復はできないため、別の場所のコピーから戻してください）。
 
 ## ユーザーと権限（IAM）

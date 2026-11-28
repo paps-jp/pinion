@@ -56,6 +56,11 @@ type Handler struct {
 	}
 	// Chaos enables fault injection (nil when disabled).
 	Chaos Chaos
+	// Cluster manages the nodes of a distributed pool (nil on one node).
+	Cluster interface {
+		Status(ctx context.Context) map[string]any
+		Remove(ctx context.Context, node string) error
+	}
 
 	jobs healJobs
 }
@@ -191,6 +196,30 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.heal(w, r, id, "heal")
 	case res == "verify" && name == "" && m == http.MethodPost:
 		return h.heal(w, r, id, "verify")
+	case res == "cluster":
+		if err := h.allow(id, "admin:Cluster"); err != nil {
+			return err
+		}
+		if h.Cluster == nil {
+			return errf(http.StatusNotFound, "NotClustered", "Start the server with http(s)://node/path endpoints or `pinion cluster init`.",
+				"this server is a single node")
+		}
+		switch {
+		case name == "" && m == http.MethodGet:
+			writeJSON(w, http.StatusOK, h.Cluster.Status(r.Context()))
+			return nil
+		case name == "remove" && m == http.MethodPost:
+			node := r.URL.Query().Get("node")
+			if node == "" {
+				return errf(http.StatusBadRequest, "InvalidRequest", "Pass ?node=https://host:port.", "missing node")
+			}
+			if err := h.Cluster.Remove(r.Context(), node); err != nil {
+				return errf(http.StatusConflict, "ClusterChange", "Check `pinion cluster status`; membership changes need a metadata quorum.", "%v", err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		}
+		return errf(http.StatusNotFound, "NotFound", "", "no such cluster endpoint")
 	case res == "chaos" && name == "":
 		return h.chaos(w, r, id, body)
 	case res == "config" && name == "backup" && m == http.MethodGet:

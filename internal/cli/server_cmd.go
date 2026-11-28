@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/console"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/hooks"
@@ -162,6 +164,21 @@ func (a *App) registerLocalAlias(url, user, pass, caFile string) (bool, error) {
 	return true, a.saveConfig(cf)
 }
 
+// clusterDir returns the cluster directory: the flag, or ~/.pinion/cluster.
+func (a *App) clusterDir(flag string) clusterdir.Dir {
+	if flag != "" {
+		return clusterdir.Dir{Path: flag}
+	}
+	return clusterdir.Dir{Path: filepath.Join(a.configDir(), "cluster")}
+}
+
+func clusterDirPath(d *clusterdir.Dir) string {
+	if d == nil {
+		return ""
+	}
+	return d.Path
+}
+
 func runServer(a *App, args []string) error {
 	fl := newFlags()
 	addr := fl.String("address", a.env("PINION_ADDRESS", "MINIO_ADDRESS"), "a")
@@ -176,9 +193,30 @@ func runServer(a *App, args []string) error {
 	selfSigned := fl.Bool("tls")
 	noAlias := fl.Bool("no-alias")
 	trashDefault := fl.String("trash-default", a.env("PINION_TRASH_DEFAULT"))
+	clusterDirFlag := fl.String("cluster-dir", a.env("PINION_CLUSTER_DIR"))
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
+	}
+	// A cluster created with `pinion cluster init/join` provides the pool,
+	// the listen port and the node certificates.
+	var cdir *clusterdir.Dir
+	var ccfg clusterdir.Config
+	if d := a.clusterDir(*clusterDirFlag); d.Exists() {
+		if ccfg, err = d.Load(); err != nil {
+			return err
+		}
+		cdir = &d
+		if len(pos) == 0 {
+			pos = ccfg.Pool
+		}
+		if *addr == "" {
+			if u, err := url.Parse(ccfg.Self); err == nil {
+				*addr = ":" + u.Port()
+			}
+		}
+	} else if *clusterDirFlag != "" {
+		return fmt.Errorf("%s holds no cluster (run `pinion cluster init` or `pinion cluster join`)", *clusterDirFlag)
 	}
 	if *addr == "" {
 		*addr = ":9000"
@@ -275,13 +313,31 @@ func runServer(a *App, args []string) error {
 		return err
 	}
 	var rpcTLS *tls.Config
-	if tlsCfg != nil {
+	gate := server.NewGate()
+	if cdir != nil {
+		// Mutual TLS between nodes with the cluster certificates.
+		ctls, err := cdir.ServerTLS()
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		if tlsCfg == nil {
+			tlsCfg, caFile = ctls, cdir.CAFile()
+			tlsInfo = "cluster certificate (CA " + cdir.CAFile() + ")"
+		} else {
+			tlsCfg.ClientAuth, tlsCfg.ClientCAs = ctls.ClientAuth, ctls.ClientCAs
+		}
+		if rpcTLS, err = cdir.ClientTLS(); err != nil {
+			ln.Close()
+			return err
+		}
+		gate.RequireClientCert = true
+	} else if tlsCfg != nil {
 		if rpcTLS, err = server.RPCClientTLS(tlsCfg, *certsDir); err != nil {
 			ln.Close()
 			return err
 		}
 	}
-	gate := server.NewGate()
 	mainSrv := &http.Server{Handler: gate, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	server.ConfigureHTTP2(mainSrv)
 	errc := make(chan error, 2)
@@ -294,7 +350,7 @@ func runServer(a *App, args []string) error {
 		errc <- mainSrv.Serve(ln)
 	}()
 	inst, err := server.New(ctx, server.Config{
-		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS,
+		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,

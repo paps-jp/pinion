@@ -17,11 +17,13 @@ import (
 
 	"github.com/paps-jp/pinion/internal/admin"
 	"github.com/paps-jp/pinion/internal/auth"
+	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/raft"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
@@ -44,6 +46,12 @@ type Config struct {
 	Gate *Gate
 	// RPCTLS configures TLS for calls to other nodes (https endpoints).
 	RPCTLS *tls.Config
+	// ClusterDir is set for clusters created with `pinion cluster init/join`:
+	// the node certificates come from there, nodes must present them for
+	// the internal RPC (mutual TLS), and Bootstrap is the initial metadata
+	// membership (empty for joined nodes).
+	ClusterDir string
+	Bootstrap  []string
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -162,7 +170,7 @@ func (in *Instance) DriveStatus(ctx context.Context) []erasure.DriveStatus {
 }
 
 // New builds a server instance.
-func New(ctx context.Context, cfg Config) (*Instance, error) {
+func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	var cl *cluster
 	if IsDistributed(cfg.Drives) {
 		if cfg.Gate == nil || cfg.Address == "" {
@@ -171,6 +179,21 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		var err error
 		if cl, err = newCluster(cfg, cfg.Gate); err != nil {
 			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				cl.close() // release the metadata log when startup fails
+			}
+		}()
+		boot := staticConfig(cl.nodes)
+		if cfg.ClusterDir != "" {
+			boot = raft.Config{Voters: cfg.Bootstrap}
+		}
+		if err := cl.startRaft(cl.raftDir(), boot, cfg.Fsync); err != nil {
+			return nil, err
+		}
+		if cfg.ClusterDir != "" {
+			cfg.Gate.SetJoin(cl.joinHandler(clusterdir.Dir{Path: cfg.ClusterDir}))
 		}
 	}
 	lay, err := openLayout(ctx, cfg, cl)
@@ -191,8 +214,14 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		Mirrors:       mirrors,
 		RootAccessKey: cfg.RootUser, RootSecretKey: cfg.RootPassword, OldRootSecret: cfg.RootPasswordOld,
 		OnSave: func(sealed []byte) {
-			if cl != nil {
-				cl.shareIAM(sealed)
+			if cl != nil && cl.raft != nil {
+				// Replicate through the metadata log (asynchronously: the
+				// store lock is held here and the log applies to the store).
+				go func() {
+					if err := cl.setMeta(context.Background(), "iam", sealed); err != nil {
+						cl.log.Warn("IAM change not replicated", "err", err)
+					}
+				}()
 			}
 		},
 	})
@@ -219,8 +248,7 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval,
 		cluster: cl, localDrives: lay.localDrives}
 	if cl != nil {
-		cl.inst.Store(in)
-		cl.pullIAM(ctx, in)
+		cl.attach(in)
 	}
 	h.ExtraMetrics = in.writeMetrics
 	h.Hooks = cfg.Hooks
@@ -244,6 +272,9 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 	if cfg.Chaos && len(lay.chaos) > 0 {
 		in.chaosCtl = &chaosControl{in}
 		adm.Chaos = in.chaosCtl
+	}
+	if cl != nil {
+		adm.Cluster = clusterAdmin{cl}
 	}
 	h.Admin = adm
 	for _, b := range cfg.Buckets {
@@ -516,6 +547,13 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 	w.Counter("pinion_lifecycle_errors_total", "Lifecycle scan errors.", float64(t.Errors))
 }
 
+// Close stops the metadata log (distributed pools) and releases files.
+func (in *Instance) Close() {
+	if in.cluster != nil {
+		in.cluster.close()
+	}
+}
+
 // Start runs the background workers (lifecycle scanner, notification
 // delivery) until ctx is done.
 func (in *Instance) Start(ctx context.Context) {
@@ -532,6 +570,7 @@ func (in *Instance) Start(ctx context.Context) {
 			interval = 0 // the first node runs the periodic scan
 		}
 		go in.cluster.watch(ctx, in)
+		go in.cluster.promote(ctx)
 	}
 	size := 0
 	if in.Erasure != nil {

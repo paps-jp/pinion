@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// Raft messages between the nodes of a cluster (internal/raft), sent over
+// the internal RPC at /pinion.raft.v1.Raft/<Method>. Also the record format
+// of the on-disk log (Entry) and snapshot (Snapshot).
+syntax = "proto3";
+
+package pinion.raft.v1;
+
+message Config {
+  repeated string voters = 1;
+  repeated string learners = 2;
+}
+
+message Entry {
+  uint64 index = 1;
+  uint64 term = 2;
+  uint64 type = 3; // 0 normal, 1 config (data = Config), 2 no-op
+  bytes data = 4;
+}
+
+message Snapshot {
+  uint64 index = 1;
+  uint64 term = 2;
+  Config config = 3;
+  bytes data = 4;
+}
+
+message Message {
+  uint64 type = 1; // 1 vote, 2 vote resp, 3 pre-vote, 4 pre-vote resp, 5 append, 6 append resp, 7 snapshot
+  string from = 2;
+  string to = 3;
+  uint64 term = 4;
+  uint64 index = 5;
+  uint64 log_term = 6;
+  repeated Entry entries = 7;
+  uint64 commit = 8;
+  bool reject = 9;
+  Snapshot snapshot = 10;
+}
+
+// Metadata commands (Propose data): op 1 = set, 2 = delete.
+message MetaCommand {
+  uint64 op = 1;
+  string key = 2;
+  bytes value = 3;
+}
+
+message ProposeResponse { uint64 index = 1; }
+
+message Empty {}
+
+service Raft {
+  rpc Message(Message) returns (Empty);      // one-way delivery
+  rpc Propose(MetaCommand) returns (ProposeResponse); // forwarded to the leader
+  rpc Config(Config) returns (Empty);        // membership change via the leader
+}

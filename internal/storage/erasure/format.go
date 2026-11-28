@@ -188,10 +188,17 @@ func LoadPoolOptions(ctx context.Context, drives []drive.Drive, setSize, parity 
 	// At least half of the drives must agree (drives with another layout are
 	// rejected below, so half cannot be outvoted).
 	if v := votes[ref.Erasure.fingerprint(ref.DeploymentID)]; v*2 < n {
-		if len(pf.Offline) > 0 {
+		switch {
+		case len(pf.Offline) > 0:
 			return nil, fmt.Errorf("%w: only %d of %d drives are reachable and formatted", ErrWaitForDrives, v, n)
+		case unformatted > 0 && !o.CanFormat:
+			// Another node is formatting the pool right now.
+			return nil, fmt.Errorf("%w: the pool is being formatted (%d of %d drives done)", ErrWaitForDrives, v, n)
+		case unformatted == 0:
+			return nil, fmt.Errorf("only %d of %d drives agree on the pool layout; refusing to start (check the drive list and order)", v, n)
 		}
-		return nil, fmt.Errorf("only %d of %d drives agree on the pool layout; refusing to start (check the drive list and order)", v, n)
+		// The formatting node itself: finish an interrupted format below
+		// (empty drives get their identity from the recorded layout).
 	}
 	lay := ref.Erasure
 	if len(lay.Sets)*setSize != n || len(lay.Sets[0]) != setSize {

@@ -43,6 +43,9 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/rpc` | internal RPC: gRPC-compatible framing over HTTP/2 (TLS or h2c), HMAC-signed requests |
 | `internal/proto` | minimal protobuf wire encoder/decoder; contracts in `proto/` |
 | `internal/dlock` | distributed locks: majority leases with refresh and expiry |
+| `internal/raft` | Raft consensus (PreVote, CheckQuorum, single-server membership changes, snapshots) as a deterministic core plus a node with file storage |
+| `internal/clusterdir` | `pinion cluster init/join`: cluster CA, join tokens, node certificates (mutual TLS) |
+| `internal/server` (cluster.go, meta.go) | distributed nodes: endpoints, RPC gate, peers, the metadata key-value store replicated with Raft |
 | `internal/erasure` | Reed–Solomon codec over GF(2^8) and the bitrot-protected shard stream format |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
 | `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |
