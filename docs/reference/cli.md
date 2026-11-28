@@ -1,0 +1,204 @@
+# CLI reference
+
+Generated from `internal/cli/cli.go`. Every command accepts `--output json` (one JSON document per line) and `--insecure`. Exit codes: 0 success, 1 error, 2 usage error. Unknown commands run `pinion-<name>` from PATH (CLI plugins).
+
+## pinion server
+
+Start the S3 server (default data dir ~/.pinion/data).
+
+```
+pinion server [flags] [DIR]
+```
+
+## pinion mb
+
+Make buckets (optionally with the trash enabled).
+
+```
+pinion mb [--ignore-existing] [--trash 7d] ALIAS/BUCKET...
+```
+
+## pinion rb
+
+Remove buckets.
+
+```
+pinion rb [--force] [--dry-run] ALIAS/BUCKET...
+```
+
+## pinion ls
+
+List buckets, objects or object versions.
+
+```
+pinion ls [--recursive] [--versions] ALIAS[/BUCKET[/PREFIX]]
+```
+
+## pinion cp
+
+Copy files and objects (local <-> remote, remote -> remote).
+
+```
+pinion cp [--recursive] SOURCE... TARGET
+```
+
+## pinion rm
+
+Remove objects.
+
+```
+pinion rm [--recursive --force] [--dry-run] ALIAS/BUCKET/KEY...
+```
+
+## pinion cat
+
+Write objects to stdout.
+
+```
+pinion cat ALIAS/BUCKET/KEY...
+```
+
+## pinion stat
+
+Show object metadata.
+
+```
+pinion stat ALIAS/BUCKET/KEY...
+```
+
+## pinion alias
+
+Manage server aliases.
+
+```
+pinion alias set NAME URL ACCESS_KEY SECRET_KEY | alias ls | alias rm NAME
+```
+
+## pinion admin
+
+Manage users, groups, policies, service accounts and configuration backups.
+
+```
+pinion admin info ALIAS
+       pinion admin user    add ALIAS ACCESS_KEY [SECRET_KEY] [--policy p1,p2] | ls ALIAS | info ALIAS AK | rm ALIAS AK
+                            | enable ALIAS AK | disable ALIAS AK | set-policy ALIAS AK p1,p2
+       pinion admin group   add ALIAS NAME [--members a,b] [--policy p1,p2] | ls ALIAS | info ALIAS NAME | rm ALIAS NAME
+                            | set-members ALIAS NAME a,b | set-policy ALIAS NAME p1,p2 | enable|disable ALIAS NAME
+       pinion admin policy  ls ALIAS | info ALIAS NAME | create ALIAS NAME FILE | rm ALIAS NAME
+                            | attach ALIAS NAME --user U | --group G | detach ALIAS NAME --user U | --group G
+       pinion admin svcacct add ALIAS [--parent USER] [--name N] [--policy FILE] [--expiry 24h] | ls ALIAS [--parent USER]
+                            | info ALIAS AK | rm ALIAS AK | enable|disable ALIAS AK
+       pinion admin backup-config  ALIAS --out FILE --passphrase-env VAR
+       pinion admin restore-config ALIAS FILE --passphrase-env VAR
+```
+
+## pinion migrate
+
+Migrate buckets and objects from MinIO or any S3 server (plan, run, sync).
+
+```
+pinion migrate plan SOURCE TARGET [--buckets a,b] [--sample 50]
+       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
+       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--dry-run] [--remove] [--verbose]
+
+SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
+the migration to one bucket. Objects are copied over the S3 API, so any S3
+compatible source works. run and sync are resumable: objects that are already
+up to date on the target are skipped.
+```
+
+## pinion trash
+
+Keep deleted and overwritten data recoverable for N days.
+
+```
+pinion trash enable|disable|info ALIAS/BUCKET [--days 7d]
+```
+
+## pinion restore
+
+Rewind objects to their state at a point in time.
+
+```
+pinion restore ALIAS/BUCKET[/PREFIX] --at TIME | --ago 1h [--dry-run]
+```
+
+## pinion lifecycle
+
+Manage lifecycle rules (expiration).
+
+```
+pinion lifecycle get|set|rm ALIAS/BUCKET [FILE] | lifecycle run ALIAS [--at TIME]
+```
+
+## pinion status
+
+Show the protection level and the next steps to improve it.
+
+```
+pinion status ALIAS
+```
+
+## pinion apply
+
+Apply a declarative configuration (buckets, policies, users, groups).
+
+```
+pinion apply -f pinion.yaml ALIAS [--plan]
+```
+
+## pinion diff
+
+Show what `pinion apply` would change.
+
+```
+pinion diff -f pinion.yaml ALIAS
+```
+
+## pinion doctor
+
+Diagnose connectivity, clocks, TLS, protection and local disks.
+
+```
+pinion doctor [ALIAS] [--data-dir DIR] [--port 9000]
+```
+
+## pinion events
+
+Bucket event notifications (webhooks), replay and dead-letter retry.
+
+```
+pinion events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS
+```
+
+## pinion plugin
+
+CLI plugins (pinion-<name> on PATH) and plugin manifests.
+
+```
+pinion plugin list | plugin validate FILE | plugin apis
+```
+
+## pinion mcp
+
+Serve the Model Context Protocol over stdio for AI agents (read-only by default).
+
+```
+pinion mcp ALIAS [--allow-write]
+```
+
+## pinion wait
+
+Wait until a server is ready (for CI pipelines).
+
+```
+pinion wait [--timeout 60s] URL|ALIAS
+```
+
+## pinion version
+
+Print version information, or manage bucket versioning.
+
+```
+pinion version | version enable|suspend|info ALIAS/BUCKET
+```

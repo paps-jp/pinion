@@ -145,6 +145,8 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 
 ## AI エージェント・自動化に向けた作り
 
+- `pinion mcp ALIAS`：AI エージェント向けの MCP サーバー（標準入出力）。既定は読み取り専用で、`--allow-write` を付けると書き込みでき、削除は dry-run と確認の2段階になります。詳しくは [docs/ai-agents.md](docs/ai-agents.md) を見てください。
+- AI が読みやすいドキュメント：[docs/llms.txt](docs/llms.txt)、[CLI](docs/reference/cli.md)、[環境変数](docs/reference/environment.md)、[エラーコード](docs/reference/errors.md) のリファレンス。
 - すべてのコマンドで `--output json` が使えます。終了コードは 0（成功）、1（エラー）、2（使い方の誤り）です。
 - エラーには、対処方法を書いた `hint` を付けます。XML の `<Hint>` 要素と `X-Pinion-Hint` ヘッダーの両方で返します。
 - 破壊的な操作には安全装置を付けています。`rm --recursive` は `--force` を付けないと実行できず、`--dry-run` で事前に確認できます。

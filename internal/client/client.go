@@ -850,3 +850,10 @@ func (c *Client) DeleteCORS(ctx context.Context, bucket string) error {
 func (c *Client) PutNotification(ctx context.Context, bucket string, xmlDoc []byte) error {
 	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"notification": {""}}, http.Header{"Content-Type": {"application/xml"}}, xmlDoc, nil)
 }
+
+// PresignGet returns a presigned GET URL for an object.
+func (c *Client) PresignGet(bucket, key string, expires time.Duration) string {
+	u := *c.Endpoint
+	u.Path = "/" + bucket + "/" + key
+	return auth.Presign(http.MethodGet, &u, c.AccessKey, c.SecretKey, c.Region, time.Now(), expires)
+}

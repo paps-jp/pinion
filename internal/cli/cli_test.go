@@ -507,3 +507,94 @@ func TestCLIEventsAndPlugins(t *testing.T) {
 		t.Fatalf("plugin list: %s", out)
 	}
 }
+
+func mcpSession(t *testing.T, env testEnv, args []string, reqs ...string) []map[string]any {
+	t.Helper()
+	var out bytes.Buffer
+	in := strings.NewReader(strings.Join(reqs, "\n") + "\n")
+	code := Main(args, Env{Stdin: in, Stdout: &out, Stderr: io.Discard, Getenv: env.getenv, Ctx: context.Background()})
+	if code != 0 {
+		t.Fatalf("mcp exited %d", code)
+	}
+	return jsonLines(t, out.String())
+}
+
+func TestCLIMCP(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	url := startDevServer(t, env, "--buckets", "notes")
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	f := filepath.Join(t.TempDir(), "a.md")
+	os.WriteFile(f, []byte("# 議事録\nhello"), 0o644)
+	run(t, env, "cp", f, "t/notes/docs/a.md")
+
+	res := mcpSession(t, env, []string{"mcp", "t"},
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_objects","arguments":{"bucket":"notes","prefix":"docs/"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_object_text","arguments":{"bucket":"notes","key":"docs/a.md"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"docs/a.md","confirm":true}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_object_text","arguments":{"bucket":"notes","key":"missing"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"nope"}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"presign_get","arguments":{"bucket":"notes","key":"docs/a.md","expiresSeconds":60}}}`,
+	)
+	if len(res) != 8 { // the notification gets no response
+		t.Fatalf("responses: %d %v", len(res), res)
+	}
+	init := res[0]["result"].(map[string]any)
+	if init["protocolVersion"] != "2025-06-18" || !strings.Contains(init["instructions"].(string), "Read-only") {
+		t.Fatalf("initialize: %v", init)
+	}
+	var names []string
+	for _, tl := range res[1]["result"].(map[string]any)["tools"].([]any) {
+		m := tl.(map[string]any)
+		names = append(names, m["name"].(string))
+		if m["annotations"].(map[string]any)["readOnlyHint"] != true {
+			t.Fatalf("read-only server lists a write tool: %v", m["name"])
+		}
+	}
+	if strings.Contains(strings.Join(names, ","), "delete_object") || !strings.Contains(strings.Join(names, ","), "list_objects") {
+		t.Fatalf("tools: %v", names)
+	}
+	text := func(r map[string]any) (string, bool) {
+		rr := r["result"].(map[string]any)
+		return rr["content"].([]any)[0].(map[string]any)["text"].(string), rr["isError"].(bool)
+	}
+	if s, isErr := text(res[2]); isErr || !strings.Contains(s, "docs/a.md") {
+		t.Fatalf("list_objects: %s", s)
+	}
+	if s, isErr := text(res[3]); isErr || s != "# 議事録\nhello" {
+		t.Fatalf("get_object_text: %q", s)
+	}
+	if res[4]["error"] == nil {
+		t.Fatalf("delete on a read-only server must fail: %v", res[4])
+	}
+	if s, isErr := text(res[5]); !isErr || !strings.Contains(s, "NoSuchKey") {
+		t.Fatalf("missing object: %q", s)
+	}
+	if res[6]["error"].(map[string]any)["code"].(float64) != -32601 {
+		t.Fatalf("unknown method: %v", res[6])
+	}
+	if s, isErr := text(res[7]); isErr || !strings.Contains(s, "X-Amz-Signature=") {
+		t.Fatalf("presign: %q", s)
+	}
+
+	// With --allow-write, deletes need confirm=true.
+	res = mcpSession(t, env, []string{"mcp", "t", "--allow-write"},
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"docs/a.md"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"put_object_text","arguments":{"bucket":"notes","key":"agent/out.txt","text":"done"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"docs/a.md","confirm":true}}}`,
+	)
+	if s, _ := text(res[0]); !strings.HasPrefix(s, "Dry run") {
+		t.Fatalf("delete without confirm: %q", s)
+	}
+	if s, isErr := text(res[1]); isErr || !strings.Contains(s, "Wrote notes/agent/out.txt") {
+		t.Fatalf("put_object_text: %q", s)
+	}
+	if s, isErr := text(res[2]); isErr || !strings.HasPrefix(s, "Deleted") {
+		t.Fatalf("confirmed delete: %q", s)
+	}
+	if code, _, _ := run(t, env, "cat", "t/notes/docs/a.md"); code == 0 {
+		t.Fatal("object still exists after confirmed delete")
+	}
+}

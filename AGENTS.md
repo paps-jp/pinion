@@ -47,6 +47,7 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/notify` | bucket notifications: webhook targets, persistent queue, retries, DLQ, replay |
 | `internal/hooks` | built-in write hooks (webhook) |
 | `internal/plugin` | plugin manifest validation |
+| `internal/mcp` | MCP server (stdio JSON-RPC); tools are defined in `internal/cli/mcp_cmd.go` |
 | `internal/ext` | extension points (backend registry, event sinks) — experimental |
 | `internal/s3err` | S3 error codes with machine-readable hints |
 | `internal/client` | minimal S3 client used by the CLI |
@@ -72,6 +73,12 @@ docker build -t pinion:dev .
    `internal/storage/disk`, keeping `ClusterLayer` the only cross-set code.
 5. Add an integration test in `internal/s3/integration_test.go` that uses
    the AWS SDK (and minio-go when MinIO clients behave differently).
+
+## Generated docs
+
+`docs/reference/cli.md` and `docs/reference/errors.md` are generated from the
+command table and the error definitions; regenerate them with `python scripts/gen-docs.py .` when you add a
+command or an error code.
 
 ## Errors
 

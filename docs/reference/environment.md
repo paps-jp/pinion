@@ -1,0 +1,34 @@
+# Environment variables
+
+`PINION_*` variables are the primary names. MinIO names in the right column are accepted as aliases so existing deployments keep working.
+
+| Variable | MinIO alias | Purpose |
+|---|---|---|
+| `PINION_ROOT_USER` / `PINION_ROOT_PASSWORD` | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` (`MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`) | Root credentials (user ≥ 3, password ≥ 8 characters). Without them a key is generated into `~/.pinion/credentials.json`. |
+| `PINION_ROOT_PASSWORD_OLD` | `MINIO_ROOT_PASSWORD_OLD` | Previous root password, set once after a change to re-encrypt IAM data. |
+| `PINION_VOLUMES` | `MINIO_VOLUMES` | Data directory (space or comma separated; `{1...N}` expansion). |
+| `PINION_ADDRESS` | `MINIO_ADDRESS` | Listen address (default `:9000`). |
+| `PINION_REGION` | `MINIO_REGION`, `MINIO_SITE_REGION` | Region name (default `us-east-1`). |
+| `PINION_DOMAIN` | `MINIO_DOMAIN` | Domains for virtual-host style requests (`bucket.domain`). |
+| `PINION_CERTS_DIR` | `MINIO_CERTS_DIR` | Directory with `public.crt` and `private.key`. |
+| `PINION_TLS_CERT` / `PINION_TLS_KEY` | | Certificate and key files (override the certs directory). |
+| `PINION_BUCKETS` | | Buckets to create at startup (comma separated). |
+| `PINION_SEED` | | Directory to load at startup: `<dir>/<bucket>/<key...>`. |
+| `PINION_DEV` | | `1` behaves like `--dev` (temporary data, fixed dev credentials, no fsync). |
+| `PINION_FSYNC` | | `1`/`0` overrides fsync (on by default outside dev mode). |
+| `PINION_TRASH_DEFAULT` | | Enable the trash (e.g. `7d`) on every new bucket. |
+| `PINION_SCANNER_INTERVAL` | | Lifecycle scan period (Go duration, default `1h`). |
+| `PINION_CORS_ALLOW_ALL` | | `1` answers every cross-origin request (development only). |
+| `PINION_PROMETHEUS_TOKEN` | | Bearer token required by the metrics endpoints. |
+| `PINION_PROMETHEUS_AUTH_TYPE` | `MINIO_PROMETHEUS_AUTH_TYPE` | `public` disables metrics authentication. |
+| `PINION_NOTIFY_WEBHOOK_ENABLE_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENABLE_<ID>` | `on` enables webhook target `<ID>` (ARN `arn:pinion:sqs::<id>:webhook`). |
+| `PINION_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | `MINIO_NOTIFY_WEBHOOK_ENDPOINT_<ID>` | Webhook URL. |
+| `PINION_NOTIFY_WEBHOOK_AUTH_TOKEN_<ID>` | `MINIO_NOTIFY_WEBHOOK_AUTH_TOKEN_<ID>` | Sent as `Authorization: Bearer <token>`. |
+| `PINION_HOOK_PUT_ENDPOINT` | | Write hook asked before PUT / copy / multipart create. |
+| `PINION_HOOK_PUT_AUTH_TOKEN` | | Bearer token for the hook. |
+| `PINION_HOOK_PUT_BUCKETS` / `PINION_HOOK_PUT_PREFIX` | | Limit the hook to bucket patterns / a key prefix. |
+| `PINION_HOOK_TIMEOUT` / `PINION_HOOK_FAIL` | | Hook timeout (default `2s`) and `open`/`closed` (default) on failure. |
+| `PINION_EVENT_LOG` | | `1` logs every bucket event. |
+| `PINION_LOG_LEVEL` / `PINION_LOG_FORMAT` | | `debug`/`info`/`warn`/`error`; `json` for JSON logs. |
+| `PINION_CONFIG_DIR` | | CLI configuration directory (default `~/.pinion`). |
+| `PINION_HOST_<alias>` | `MC_HOST_<alias>` | Alias as `http(s)://ACCESS_KEY:SECRET_KEY@host:port`. |

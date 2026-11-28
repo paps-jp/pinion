@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,18 @@ func TestSkew(t *testing.T) {
 	v := &Verifier{Creds: StaticProvider{"ak": "secretsecret"}}
 	if _, err := v.Verify(r); s3err.As(err).Code != "RequestTimeTooSkewed" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestPresignRoundTrip(t *testing.T) {
+	u, _ := url.Parse("http://localhost:9000/bucket/dir/a b+c.txt")
+	signed := Presign("GET", u, "ak", "secretsecret", "us-east-1", time.Now(), time.Hour)
+	v := &Verifier{Creds: StaticProvider{"ak": "secretsecret"}}
+	if _, err := v.Verify(httptest.NewRequest("GET", signed, nil)); err != nil {
+		t.Fatalf("verify presigned: %v (%s)", err, signed)
+	}
+	tampered := strings.Replace(signed, "a%20b", "x%20b", 1)
+	if _, err := v.Verify(httptest.NewRequest("GET", tampered, nil)); s3err.As(err).Code != "SignatureDoesNotMatch" {
+		t.Fatalf("tampered: %v", err)
 	}
 }

@@ -44,7 +44,7 @@ func def(code string, status int, msg, hint string) *Error {
 // Canonical error values. Use WithMessage/WithHint to customise.
 var (
 	AccessDenied = def("AccessDenied", http.StatusForbidden, "Access Denied.",
-		"Anonymous access is not supported yet; sign the request with an access key.")
+		"Sign the request with an access key that has the required permission, or allow anonymous access with a bucket policy.")
 	InvalidAccessKeyID = def("InvalidAccessKeyId", http.StatusForbidden,
 		"The AWS Access Key Id you provided does not exist in our records.",
 		"Check PINION_ROOT_USER (or MINIO_ROOT_USER) on the server and the access key configured in your client.")

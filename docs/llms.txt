@@ -1,0 +1,28 @@
+# Pinion
+
+> Pinion is an S3-compatible, MinIO-compatible object storage server and CLI in a single Go binary (MIT OR Apache-2.0). It supports SigV4, versioning, lifecycle, IAM and bucket policies, notifications, TLS, Prometheus metrics, `pinion migrate` from MinIO, and an MCP server for AI agents.
+
+Key facts for agents:
+- Start: `pinion server` (data in ~/.pinion/data, alias "local" registered); CI: `pinion server --dev`.
+- Every CLI command supports `--output json`; exit codes 0 ok, 1 error, 2 usage.
+- Errors carry an actionable hint (`<Hint>` in XML, `X-Pinion-Hint` header, `hint` in JSON output).
+- Destructive commands have safety rails: `rm --recursive` needs `--force`, `--dry-run` previews, the trash keeps deleted data, `pinion restore --at` rewinds.
+- AI agents should use a scoped key (built-in policies `agent-readonly`, `agent-sandbox`) and `pinion mcp ALIAS` (read-only unless `--allow-write`).
+
+## Docs
+
+- [README (Japanese)](../README.md): overview, quick start, features
+- [AI agents](ai-agents.md): MCP server, safe keys, hooks
+- [CLI reference](reference/cli.md): every command and its usage
+- [Environment variables](reference/environment.md): server and CLI settings, MinIO aliases
+- [Error codes](reference/errors.md): S3 and admin API errors with hints
+- [Migration from MinIO](migration-from-minio.md): `pinion migrate plan|run|sync`, `--versions all`
+- [Admin API (OpenAPI 3.1)](api/admin-v1.json): users, groups, policies, service accounts, backups, notifications, lifecycle
+- [pinion.yaml schema](schema/pinion.schema.json): declarative configuration for `pinion apply`
+- [Plugin manifest schema](schema/pinion-plugin.schema.json)
+
+## Optional
+
+- [Design study (Japanese)](design-study.md): architecture, roadmap (P0-P3)
+- [MinIO xl.meta feasibility study (Japanese)](research/minio-xlmeta-feasibility.md)
+- [AGENTS.md](../AGENTS.md): rules for contributors and coding agents (clean room, stdlib only)

@@ -73,6 +73,7 @@ func init() {
 		{"doctor", "doctor [ALIAS] [--data-dir DIR] [--port 9000]", "Diagnose connectivity, clocks, TLS, protection and local disks", runDoctor},
 		{"events", "events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS", "Bucket event notifications (webhooks), replay and dead-letter retry", runEvents},
 		{"plugin", "plugin list | plugin validate FILE | plugin apis", "CLI plugins (pinion-<name> on PATH) and plugin manifests", runPlugin},
+		{"mcp", "mcp ALIAS [--allow-write]", "Serve the Model Context Protocol over stdio for AI agents (read-only by default)", runMCP},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
 		{"version", "version | version enable|suspend|info ALIAS/BUCKET", "Print version information, or manage bucket versioning", runVersion},
 	}
