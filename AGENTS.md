@@ -39,6 +39,10 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/storage/erasure` | erasure-coded set backend on N drives (format v3): quorum metadata, shard files, multipart |
 | `internal/storage/objmeta` | meta.json model, versioning rules and the listing index shared by the backends |
 | `internal/storage/drive` | `Drive` interface (file operations) and the local implementation |
+| `internal/storage/drive` (remote.go) | drives of other nodes over the internal RPC; `Service` exposes local drives |
+| `internal/rpc` | internal RPC: gRPC-compatible framing over HTTP/2 (TLS or h2c), HMAC-signed requests |
+| `internal/proto` | minimal protobuf wire encoder/decoder; contracts in `proto/` |
+| `internal/dlock` | distributed locks: majority leases with refresh and expiry |
 | `internal/erasure` | Reed–Solomon codec over GF(2^8) and the bitrot-protected shard stream format |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
 | `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |

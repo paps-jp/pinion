@@ -113,10 +113,27 @@ type formatRead struct {
 	foreign string // non-erasure format description
 }
 
+// ErrWaitForDrives reports that the pool cannot be loaded yet because drives
+// (or the node that formats a fresh pool) are not reachable; distributed
+// nodes retry until they are.
+var ErrWaitForDrives = errors.New("waiting for drives")
+
+// PoolOptions configures LoadPoolOptions.
+type PoolOptions struct {
+	// CanFormat allows formatting a fresh pool (in a distributed pool only
+	// the first node does, the others wait for its format).
+	CanFormat bool
+}
+
 // LoadPool reads or initializes the formats of a pool of drives split into
 // sets of setSize drives. parity is used for a fresh pool (an existing pool
 // keeps its recorded parity unless the caller overrides it per object).
 func LoadPool(ctx context.Context, drives []drive.Drive, setSize, parity int) (*PoolFormat, error) {
+	return LoadPoolOptions(ctx, drives, setSize, parity, PoolOptions{CanFormat: true})
+}
+
+// LoadPoolOptions is LoadPool with options.
+func LoadPoolOptions(ctx context.Context, drives []drive.Drive, setSize, parity int, o PoolOptions) (*PoolFormat, error) {
 	n := len(drives)
 	if setSize < 2 || n%setSize != 0 {
 		return nil, fmt.Errorf("invalid set size %d for %d drives", setSize, n)
@@ -160,14 +177,20 @@ func LoadPool(ctx context.Context, drives []drive.Drive, setSize, parity int) (*
 	}
 	if ref == nil {
 		if len(pf.Offline) > 0 {
-			return nil, fmt.Errorf("cannot format a new pool while %d drive(s) are unreachable (first: %s)",
-				len(pf.Offline), drives[pf.Offline[0]])
+			return nil, fmt.Errorf("%w: cannot format a new pool while %d drive(s) are unreachable (first: %s)",
+				ErrWaitForDrives, len(pf.Offline), drives[pf.Offline[0]])
+		}
+		if !o.CanFormat {
+			return nil, fmt.Errorf("%w: the drives are empty; waiting for the first node to format the pool", ErrWaitForDrives)
 		}
 		return freshPool(ctx, drives, setSize, parity)
 	}
 	// At least half of the drives must agree (drives with another layout are
 	// rejected below, so half cannot be outvoted).
 	if v := votes[ref.Erasure.fingerprint(ref.DeploymentID)]; v*2 < n {
+		if len(pf.Offline) > 0 {
+			return nil, fmt.Errorf("%w: only %d of %d drives are reachable and formatted", ErrWaitForDrives, v, n)
+		}
 		return nil, fmt.Errorf("only %d of %d drives agree on the pool layout; refusing to start (check the drive list and order)", v, n)
 	}
 	lay := ref.Erasure

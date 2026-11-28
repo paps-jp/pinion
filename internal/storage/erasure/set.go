@@ -63,6 +63,18 @@ type Options struct {
 	// OnPartial is called when a write reached the quorum but missed some
 	// drives, or a read found a damaged shard; the key needs healing.
 	OnPartial func(bucket, key string)
+
+	// Distributed mode: other nodes write to the same drives, so cached
+	// state (buckets, the listing index, uploads) is refreshed from the
+	// drives on a miss and through OnChange notifications.
+	Distributed bool
+	// Locker serializes writes to a key across nodes (nil: in-process locks).
+	Locker interface {
+		Lock(ctx context.Context, resource string) (func(), error)
+	}
+	// OnChange is called after a bucket (key == "") or a key changed, so
+	// other nodes can refresh their caches.
+	OnChange func(bucket, key string)
 }
 
 // Set is an erasure-coded storage.SetBackend.
@@ -224,6 +236,26 @@ func objDir(b, key string) string {
 	return bucketDir(b) + "/objects/" + h[:2] + "/" + h
 }
 
+// lock serializes writers of a key (across nodes when a Locker is set).
+func (s *Set) lock(ctx context.Context, b, key string) (func(), error) {
+	if s.opts.Locker != nil {
+		unlock, err := s.opts.Locker.Lock(ctx, fmt.Sprintf("set%d/%s/%s", s.index, b, key))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", storage.ErrWriteQuorum, err)
+		}
+		return unlock, nil
+	}
+	m := s.lockFor(b, key)
+	m.Lock()
+	return m.Unlock, nil
+}
+
+func (s *Set) changed(bucket, key string) {
+	if s.opts.OnChange != nil {
+		s.opts.OnChange(bucket, key)
+	}
+}
+
 func (s *Set) lockFor(b, key string) *sync.Mutex {
 	h := fnv.New32a()
 	h.Write([]byte(b))
@@ -234,12 +266,105 @@ func (s *Set) lockFor(b, key string) *sync.Mutex {
 
 func (s *Set) getBucket(name string) (*bucket, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	b, ok := s.buckets[name]
-	if !ok {
-		return nil, storage.ErrBucketNotFound
+	s.mu.RUnlock()
+	if ok {
+		return b, nil
 	}
+	if s.opts.Distributed {
+		// Another node may have created it.
+		if b, err := s.loadBucket(context.Background(), name); err == nil && b != nil {
+			return b, nil
+		}
+	}
+	return nil, storage.ErrBucketNotFound
+}
+
+// loadBucket reads one bucket (and its index) from the drives and caches
+// it; it returns nil when no quorum of drives has the bucket.
+func (s *Set) loadBucket(ctx context.Context, name string) (*bucket, error) {
+	v := s.vote(ctx, bucketDir(name)+"/bucket.json")
+	if v.votes() < s.readQuorum() {
+		return nil, nil
+	}
+	var bf bucketFile
+	if err := json.Unmarshal(v.raw, &bf); err != nil {
+		return nil, fmt.Errorf("parse bucket metadata of %s: %w", name, err)
+	}
+	b := &bucket{info: storage.BucketInfo{Name: bf.Name, Created: bf.Created}, idx: &objmeta.Index{}, cfg: bf.Config}
+	es, err := s.scanObjects(ctx, bf.Name)
+	if err != nil {
+		return nil, err
+	}
+	b.idx.Load(es)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.buckets[name]; ok {
+		return cur, nil
+	}
+	s.buckets[name] = b
 	return b, nil
+}
+
+// ReloadBucket refreshes a bucket from the drives after another node
+// created, deleted or reconfigured it.
+func (s *Set) ReloadBucket(ctx context.Context, name string) {
+	v := s.vote(ctx, bucketDir(name)+"/bucket.json")
+	if v.votes() < s.readQuorum() {
+		if v.missing > len(s.drives)-s.readQuorum() {
+			s.mu.Lock()
+			delete(s.buckets, name)
+			s.mu.Unlock()
+		}
+		return
+	}
+	var bf bucketFile
+	if json.Unmarshal(v.raw, &bf) != nil {
+		return
+	}
+	s.mu.RLock()
+	b, ok := s.buckets[name]
+	s.mu.RUnlock()
+	if !ok {
+		_, _ = s.loadBucket(ctx, name)
+		return
+	}
+	b.cfgMu.Lock()
+	b.cfg = bf.Config
+	b.cfgMu.Unlock()
+}
+
+// ReloadKey refreshes the listing index entry of a key.
+func (s *Set) ReloadKey(ctx context.Context, bucketName, key string) {
+	s.mu.RLock()
+	b, ok := s.buckets[bucketName]
+	s.mu.RUnlock()
+	if !ok {
+		return
+	}
+	st, err := s.readMeta(ctx, bucketName, key)
+	if err != nil {
+		return
+	}
+	if len(st.m.Versions) == 0 {
+		b.idx.Del(key)
+	} else {
+		b.idx.Put(objmeta.EntryOf(st.m))
+	}
+}
+
+// ReloadAll rebuilds every cached bucket and index from the drives (after
+// this node was cut off from its peers and may have missed changes).
+func (s *Set) ReloadAll(ctx context.Context) error {
+	fresh := &Set{index: s.index, drives: s.drives, opts: s.opts, buckets: map[string]*bucket{}}
+	fresh.heal.init()
+	if err := fresh.loadBuckets(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.buckets = fresh.buckets
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Set) partial(bucket, key string) {
@@ -533,6 +658,7 @@ func (s *Set) MakeBucket(ctx context.Context, name string) error {
 		return err
 	}
 	s.buckets[name] = b
+	defer s.changed(name, "")
 	return nil
 }
 
@@ -566,6 +692,7 @@ func (s *Set) DeleteBucket(ctx context.Context, name string) error {
 		return storage.ErrWriteQuorum
 	}
 	delete(s.buckets, name)
+	defer s.changed(name, "")
 	return nil
 }
 
@@ -621,6 +748,7 @@ func (s *Set) PutBucketConfig(ctx context.Context, name string, cfg storage.Buck
 		b.cfgMu.Unlock()
 		return err
 	}
+	s.changed(name, "")
 	return nil
 }
 

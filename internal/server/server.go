@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,7 +13,6 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/admin"
@@ -33,7 +33,17 @@ import (
 
 // Config is the resolved server configuration.
 type Config struct {
+	// Drives are local directories, or http(s)://host:port/path endpoints
+	// of a distributed pool (the same list, in the same order, on every node).
 	Drives []string
+	// Address is the S3 listen address (host:port) of this node; it
+	// identifies the node's own endpoints in a distributed pool.
+	Address string
+	// Gate serves the internal RPC while the server starts (required for a
+	// distributed pool; see NewGate).
+	Gate *Gate
+	// RPCTLS configures TLS for calls to other nodes (https endpoints).
+	RPCTLS *tls.Config
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -91,6 +101,12 @@ type Instance struct {
 	sets    []*erasure.Set
 	chaos   []*drive.Chaos
 	heal    time.Duration
+	// Distributed pool state (nil on a single node).
+	cluster  *cluster
+	chaosCtl *chaosControl
+	// localDrives maps pool-wide drive indexes owned by this node to the
+	// index in chaos.
+	localDrives map[int]int
 }
 
 // ErasureInfo describes an erasure-coded pool.
@@ -147,7 +163,17 @@ func (in *Instance) DriveStatus(ctx context.Context) []erasure.DriveStatus {
 
 // New builds a server instance.
 func New(ctx context.Context, cfg Config) (*Instance, error) {
-	lay, err := openLayout(ctx, cfg)
+	var cl *cluster
+	if IsDistributed(cfg.Drives) {
+		if cfg.Gate == nil || cfg.Address == "" {
+			return nil, errors.New("a distributed pool needs the listen address and the RPC gate (internal error)")
+		}
+		var err error
+		if cl, err = newCluster(cfg, cfg.Gate); err != nil {
+			return nil, err
+		}
+	}
+	lay, err := openLayout(ctx, cfg, cl)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +190,11 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		Path:          filepath.Join(root, ".pinion.sys", "config", "iam.json"),
 		Mirrors:       mirrors,
 		RootAccessKey: cfg.RootUser, RootSecretKey: cfg.RootPassword, OldRootSecret: cfg.RootPasswordOld,
+		OnSave: func(sealed []byte) {
+			if cl != nil {
+				cl.shareIAM(sealed)
+			}
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load IAM data: %w", err)
@@ -184,8 +215,13 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		MetricsToken:     cfg.MetricsToken,
 	}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
-	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.roots,
-		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval}
+	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints,
+		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval,
+		cluster: cl, localDrives: lay.localDrives}
+	if cl != nil {
+		cl.inst.Store(in)
+		cl.pullIAM(ctx, in)
+	}
 	h.ExtraMetrics = in.writeMetrics
 	h.Hooks = cfg.Hooks
 	if len(cfg.NotifyTargets) > 0 {
@@ -206,7 +242,8 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		adm.Notify = in.Notifier
 	}
 	if cfg.Chaos && len(lay.chaos) > 0 {
-		adm.Chaos = chaosControl{in}
+		in.chaosCtl = &chaosControl{in}
+		adm.Chaos = in.chaosCtl
 	}
 	h.Admin = adm
 	for _, b := range cfg.Buckets {
@@ -224,53 +261,85 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 
 // layout is the opened storage.
 type layout struct {
-	layer   *storage.ClusterLayer
-	roots   []string // local drive directories
-	erasure *ErasureInfo
-	sets    []*erasure.Set
-	chaos   []*drive.Chaos
+	layer     *storage.ClusterLayer
+	roots     []string // local drive directories
+	endpoints []string // every drive of the pool (directories or URLs)
+	erasure   *ErasureInfo
+	sets      []*erasure.Set
+	chaos     []*drive.Chaos
+	// localDrives maps pool indexes of local drives to their chaos index.
+	localDrives map[int]int
 }
 
-func openLayout(ctx context.Context, cfg Config) (*layout, error) {
+func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 	if len(cfg.Drives) == 0 {
 		return nil, errors.New("no data directory given")
 	}
-	var roots []string
-	for _, d := range cfg.Drives {
-		if strings.HasPrefix(d, "http://") || strings.HasPrefix(d, "https://") {
-			return nil, errors.New("distributed (multi-node) mode is not available yet; give local directories")
-		}
-		root, err := filepath.Abs(d)
+	lay := &layout{localDrives: map[int]int{}}
+	var drives []drive.Drive
+	if cl != nil {
+		var err error
+		drives, lay.roots, lay.chaos, err = cl.drives(cfg)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(root, 0o755); err != nil {
-			return nil, fmt.Errorf("create data directory: %w", err)
+		lay.endpoints = append(lay.endpoints, cfg.Drives...)
+		k := 0
+		for i, e := range cl.eps {
+			if e.node == cl.self {
+				lay.localDrives[i] = k
+				k++
+			}
 		}
-		roots = append(roots, root)
+	} else {
+		for _, d := range cfg.Drives {
+			root, err := filepath.Abs(d)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				return nil, fmt.Errorf("create data directory: %w", err)
+			}
+			lay.roots = append(lay.roots, root)
+		}
+		lay.endpoints = lay.roots
+		if len(lay.roots) == 1 {
+			root := lay.roots[0]
+			f, ok, err := disk.ReadFormat(root)
+			if err != nil {
+				return nil, err
+			}
+			depID := topology.NewID()
+			if ok {
+				depID = f.DeploymentID
+			}
+			topo := topology.NewSingleDrive(root, depID)
+			factory, err := ext.Backend("disk")
+			if err != nil {
+				return nil, err
+			}
+			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync})
+			if err != nil {
+				return nil, err
+			}
+			lay.layer = storage.NewClusterLayer(topo, []storage.SetBackend{set})
+			return lay, nil
+		}
+		for i, r := range lay.roots {
+			d, err := drive.NewLocal(r, cfg.Fsync)
+			if err != nil {
+				return nil, err
+			}
+			drives = append(drives, d)
+			if cfg.Chaos {
+				c := drive.NewChaos(d)
+				lay.chaos = append(lay.chaos, c)
+				drives[i] = c
+			}
+			lay.localDrives[i] = i
+		}
 	}
-	if len(roots) == 1 {
-		root := roots[0]
-		f, ok, err := disk.ReadFormat(root)
-		if err != nil {
-			return nil, err
-		}
-		depID := topology.NewID()
-		if ok {
-			depID = f.DeploymentID
-		}
-		topo := topology.NewSingleDrive(root, depID)
-		factory, err := ext.Backend("disk")
-		if err != nil {
-			return nil, err
-		}
-		set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync})
-		if err != nil {
-			return nil, err
-		}
-		return &layout{layer: storage.NewClusterLayer(topo, []storage.SetBackend{set}), roots: roots}, nil
-	}
-	setSize, err := erasure.SetSize(len(roots))
+	setSize, err := erasure.SetSize(len(drives))
 	if err != nil {
 		return nil, err
 	}
@@ -278,21 +347,12 @@ func openLayout(ctx context.Context, cfg Config) (*layout, error) {
 	if parity == 0 {
 		parity = erasure.DefaultParity(setSize)
 	}
-	drives := make([]drive.Drive, len(roots))
-	var chaos []*drive.Chaos
-	for i, r := range roots {
-		d, err := drive.NewLocal(r, cfg.Fsync)
-		if err != nil {
-			return nil, err
-		}
-		drives[i] = d
-		if cfg.Chaos {
-			c := drive.NewChaos(d)
-			chaos = append(chaos, c)
-			drives[i] = c
-		}
+	var pf *erasure.PoolFormat
+	if cl != nil {
+		pf, err = cl.loadPool(ctx, drives, setSize, parity)
+	} else {
+		pf, err = erasure.LoadPool(ctx, drives, setSize, parity)
 	}
-	pf, err := erasure.LoadPool(ctx, drives, setSize, parity)
 	if err != nil {
 		return nil, err
 	}
@@ -302,27 +362,37 @@ func openLayout(ctx context.Context, cfg Config) (*layout, error) {
 	if parity < 1 || parity > setSize/2 {
 		return nil, fmt.Errorf("parity EC:%d is invalid for sets of %d drives (1 to %d)", parity, setSize, setSize/2)
 	}
-	topo := topology.NewErasure(roots, setSize, parity, pf.DeploymentID)
-	info := &ErasureInfo{Sets: len(roots) / setSize, SetSize: setSize, Parity: parity}
+	topo := topology.NewErasure(lay.endpoints, setSize, parity, pf.DeploymentID)
+	info := &ErasureInfo{Sets: len(drives) / setSize, SetSize: setSize, Parity: parity}
 	for _, i := range pf.Fresh {
-		info.FreshDrives = append(info.FreshDrives, roots[i])
+		if _, local := lay.localDrives[i]; local {
+			info.FreshDrives = append(info.FreshDrives, lay.endpoints[i])
+		}
 	}
 	if cfg.Log != nil {
 		for _, i := range pf.Offline {
-			cfg.Log.Warn("drive offline at startup", "drive", roots[i])
+			cfg.Log.Warn("drive offline at startup", "drive", lay.endpoints[i])
 		}
 	}
 	var backends []storage.SetBackend
-	var sets []*erasure.Set
 	for si := 0; si < info.Sets; si++ {
-		s, err := erasure.Open(ctx, si, drives[si*setSize:(si+1)*setSize], erasure.Options{Parity: parity, Log: cfg.Log})
+		o := erasure.Options{Parity: parity, Log: cfg.Log}
+		if cl != nil {
+			set := si
+			o.Distributed = true
+			o.Locker = cl.locker
+			o.OnChange = func(bucket, key string) { cl.notify(set, bucket, key) }
+		}
+		s, err := erasure.Open(ctx, si, drives[si*setSize:(si+1)*setSize], o)
 		if err != nil {
 			return nil, fmt.Errorf("open erasure set %d: %w", si+1, err)
 		}
-		sets = append(sets, s)
+		lay.sets = append(lay.sets, s)
 		backends = append(backends, s)
 	}
-	return &layout{layer: storage.NewClusterLayer(topo, backends), roots: roots, erasure: info, sets: sets, chaos: chaos}, nil
+	lay.erasure = info
+	lay.layer = storage.NewClusterLayer(topo, backends)
+	return lay, nil
 }
 
 func (in *Instance) ensureBucket(ctx context.Context, b string) error {
@@ -391,6 +461,9 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 		m["driveStatus"] = in.DriveStatus(ctx)
 		m["heal"] = in.HealStats()
 	}
+	if in.cluster != nil {
+		m["nodes"] = in.cluster.status()
+	}
 	return m
 }
 
@@ -402,24 +475,26 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 	w.Gauge("pinion_build_info", "Build information.", 1, "version", version.Version, "commit", version.Commit)
 	w.Gauge("pinion_protection_level", "Data protection level 0-4 (docs/design-study.md 7.4).", float64(in.Protection().Level))
 	w.Gauge("pinion_iam_users", "Number of IAM users.", float64(len(in.IAM.ListUsers())))
-	online := map[string]bool{}
-	for _, ds := range in.DriveStatus(ctx) {
-		online[ds.Endpoint] = ds.Online
-	}
-	for _, d := range in.Drives {
+	if in.Erasure == nil {
+		d := in.Drive
 		if total, free, err := metrics.DiskUsage(d); err == nil {
 			w.Gauge("pinion_drive_total_bytes", "Drive capacity.", float64(total), "drive", d)
 			w.Gauge("pinion_drive_free_bytes", "Free bytes on the drive.", float64(free), "drive", d)
 			w.Gauge("minio_node_drive_total_bytes", "Drive capacity (MinIO-compatible name).", float64(total), "drive", d)
 			w.Gauge("minio_node_drive_free_bytes", "Free bytes (MinIO-compatible name).", float64(free), "drive", d)
 		}
-		if in.Erasure != nil {
-			up := 0.0
-			if online[d] {
-				up = 1
-			}
-			w.Gauge("pinion_drive_online", "1 when the drive is online.", up, "drive", d)
+	}
+	for i, ds := range in.DriveStatus(ctx) {
+		d := in.Drives[i]
+		up := 0.0
+		if ds.Online {
+			up = 1
+			w.Gauge("pinion_drive_total_bytes", "Drive capacity.", float64(ds.Total), "drive", d)
+			w.Gauge("pinion_drive_free_bytes", "Free bytes on the drive.", float64(ds.Free), "drive", d)
+			w.Gauge("minio_node_drive_total_bytes", "Drive capacity (MinIO-compatible name).", float64(ds.Total), "drive", d)
+			w.Gauge("minio_node_drive_free_bytes", "Free bytes (MinIO-compatible name).", float64(ds.Free), "drive", d)
 		}
+		w.Gauge("pinion_drive_online", "1 when the drive is online.", up, "drive", d)
 	}
 	bs, _ := in.Layer.ListBuckets(ctx)
 	w.Gauge("pinion_buckets", "Number of buckets.", float64(len(bs)))
@@ -451,14 +526,25 @@ func (in *Instance) Start(ctx context.Context) {
 			fresh[d] = true
 		}
 	}
-	for _, s := range in.sets {
+	interval := in.heal
+	if in.cluster != nil {
+		if in.cluster.self != 0 {
+			interval = 0 // the first node runs the periodic scan
+		}
+		go in.cluster.watch(ctx, in)
+	}
+	size := 0
+	if in.Erasure != nil {
+		size = in.Erasure.SetSize
+	}
+	for si, s := range in.sets {
 		full := false
-		for _, d := range s.Drives() {
-			if fresh[d.String()] {
+		for i := range s.Drives() {
+			if fresh[in.Drives[si*size+i]] {
 				full = true
 			}
 		}
-		s.StartHealing(ctx, in.heal, full)
+		s.StartHealing(ctx, interval, full)
 	}
 	if in.Notifier != nil {
 		in.Notifier.Start(ctx)

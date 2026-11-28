@@ -262,8 +262,40 @@ func runServer(a *App, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(a.Ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Listen first: in a distributed pool the other nodes must reach this
+	// node's drives while the pool format is negotiated. Until the server is
+	// ready, the gate answers S3 requests with 503.
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", *addr, err)
+	}
+	tlsCfg, tlsInfo, caFile, err := a.serverTLS(*certsDir, *selfSigned, *dev)
+	if err != nil {
+		ln.Close()
+		return err
+	}
+	var rpcTLS *tls.Config
+	if tlsCfg != nil {
+		if rpcTLS, err = server.RPCClientTLS(tlsCfg, *certsDir); err != nil {
+			ln.Close()
+			return err
+		}
+	}
+	gate := server.NewGate()
+	mainSrv := &http.Server{Handler: gate, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+	server.ConfigureHTTP2(mainSrv)
+	errc := make(chan error, 2)
+	go func() {
+		if tlsCfg != nil {
+			mainSrv.TLSConfig = tlsCfg
+			errc <- mainSrv.ServeTLS(ln, "", "")
+			return
+		}
+		errc <- mainSrv.Serve(ln)
+	}()
 	inst, err := server.New(ctx, server.Config{
-		Drives: drives, Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
+		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS,
+		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
@@ -272,16 +304,10 @@ func runServer(a *App, args []string) error {
 		NotifyTargets: a.notifyTargets(), Hooks: hooks,
 	})
 	if err != nil {
+		_ = mainSrv.Close()
 		return err
 	}
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return fmt.Errorf("listen on %s: %w", *addr, err)
-	}
-	tlsCfg, tlsInfo, caFile, err := a.serverTLS(*certsDir, *selfSigned, *dev)
-	if err != nil {
-		return err
-	}
+	gate.Ready(inst.Handler)
 	url := localURL(ln.Addr().String())
 	if tlsCfg != nil {
 		url = "https" + strings.TrimPrefix(url, "http")
@@ -297,7 +323,7 @@ func runServer(a *App, args []string) error {
 	if *consoleAddr != "" {
 		if cln, err = net.Listen("tcp", *consoleAddr); err != nil {
 			if consoleExplicit {
-				_ = ln.Close()
+				_ = mainSrv.Close()
 				return fmt.Errorf("listen on %s (console): %w", *consoleAddr, err)
 			}
 			log.Warn("the web console is disabled: its port is in use (set --console-address)", "address", *consoleAddr, "err", err)
@@ -312,23 +338,19 @@ func runServer(a *App, args []string) error {
 	a.printBanner(inst, url, consoleURL, user, pass, credSource, *dev, aliasSet, tlsInfo)
 
 	inst.Start(ctx)
-	servers := []*http.Server{{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}}
-	listeners := []net.Listener{ln}
+	servers := []*http.Server{mainSrv}
 	if cln != nil {
-		servers = append(servers, &http.Server{Handler: console.New(inst.Handler, inst.IAM, *region, log),
-			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute})
-		listeners = append(listeners, cln)
-	}
-	errc := make(chan error, len(servers))
-	for i, hs := range servers {
-		go func(hs *http.Server, l net.Listener) {
+		cs := &http.Server{Handler: console.New(inst.Handler, inst.IAM, *region, log),
+			ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
+		servers = append(servers, cs)
+		go func() {
 			if tlsCfg != nil {
-				hs.TLSConfig = tlsCfg
-				errc <- hs.ServeTLS(l, "", "")
+				cs.TLSConfig = tlsCfg
+				errc <- cs.ServeTLS(cln, "", "")
 				return
 			}
-			errc <- hs.Serve(l)
-		}(hs, listeners[i])
+			errc <- cs.Serve(cln)
+		}()
 	}
 	select {
 	case err := <-errc:
@@ -357,6 +379,9 @@ func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, cr
 		}
 		if inst.Erasure != nil {
 			v["erasure"] = inst.Erasure
+		}
+		if nodes := inst.Nodes(); len(nodes) > 0 {
+			v["nodes"] = nodes
 		}
 		if consoleURL != "" {
 			v["console"] = consoleURL
@@ -389,6 +414,11 @@ func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, cr
 		}
 	} else {
 		fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
+	}
+	for i, n := range inst.Nodes() {
+		if n.Self {
+			fmt.Fprintf(w, "  Nodes      : %d (this is node%d, %s)\n", len(inst.Nodes()), i+1, n.URL)
+		}
 	}
 	if tlsInfo != "" {
 		fmt.Fprintf(w, "  TLS        : %s\n", tlsInfo)

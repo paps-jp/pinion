@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// Internal RPC between the nodes of a distributed pool: file operations on a
+// drive owned by another node. Served at /pinion.storage.v1.Drive/<Method>
+// with gRPC framing over HTTP/2 (TLS or h2c); requests carry the
+// X-Pinion-Rpc-Time and X-Pinion-Rpc-Signature headers (HMAC-SHA256 of
+// "<path>\n<unix time>" with a key derived from the root credentials).
+// Pinion encodes these messages by hand (internal/proto); this file is the
+// contract.
+syntax = "proto3";
+
+package pinion.storage.v1;
+
+message Request {
+  string drive = 1; // drive path as written in the endpoint list
+  string path = 2;  // slash-separated, relative to the drive root
+  string dst = 3;   // Rename target
+  bytes data = 4;   // WriteFile content
+  int64 off = 5;    // Open offset
+  int64 n = 6;      // Open length (-1 = to the end)
+}
+
+message Data { bytes data = 1; }
+
+message Entry {
+  string name = 1;
+  bool dir = 2;
+}
+
+message Entries { repeated Entry entries = 1; }
+
+message FileInfo {
+  int64 size = 1;
+  int64 mtime_unix_nano = 2;
+  bool dir = 3;
+}
+
+message DriveInfo {
+  string endpoint = 1;
+  uint64 total = 2;
+  uint64 free = 3;
+  bool online = 4;
+}
+
+message Empty {}
+
+// Status codes: NOT_FOUND (5) for a missing file, UNAVAILABLE (14) for an
+// offline drive, FAILED_PRECONDITION (9) for an unknown drive.
+service Drive {
+  rpc ReadFile(Request) returns (Data);
+  rpc WriteFile(Request) returns (Empty);
+  // The first message is a Request (drive, path); the rest are Data chunks.
+  rpc Create(stream Data) returns (Empty);
+  rpc Open(Request) returns (stream Data);
+  rpc Rename(Request) returns (Empty);
+  rpc Remove(Request) returns (Empty);
+  rpc List(Request) returns (Entries);
+  rpc Stat(Request) returns (FileInfo);
+  rpc Info(Request) returns (DriveInfo);
+}

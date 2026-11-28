@@ -111,3 +111,34 @@ func Fingerprint(c *x509.Certificate) string {
 	s := sha256.Sum256(c.Raw)
 	return hex.EncodeToString(s[:])
 }
+
+// RPCClientTLS returns the TLS configuration a node uses to call the other
+// nodes: the system roots plus this node's own certificate (clusters often
+// share one certificate) and the CAs in certsDir/CAs.
+func RPCClientTLS(serverCfg *tls.Config, certsDir string) (*tls.Config, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	for _, c := range serverCfg.Certificates {
+		for _, der := range c.Certificate {
+			if cert, err := x509.ParseCertificate(der); err == nil {
+				pool.AddCert(cert)
+			}
+		}
+	}
+	if certsDir != "" {
+		ents, err := os.ReadDir(filepath.Join(certsDir, "CAs"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		for _, e := range ents {
+			raw, err := os.ReadFile(filepath.Join(certsDir, "CAs", e.Name()))
+			if err != nil {
+				return nil, err
+			}
+			pool.AppendCertsFromPEM(raw)
+		}
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, nil
+}

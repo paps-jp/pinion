@@ -103,6 +103,7 @@ type Store struct {
 	mu      sync.RWMutex
 	path    string
 	mirrors []string
+	onSave  func(sealed []byte)
 	rootAK  string
 	rootSK  string
 	st      State
@@ -117,7 +118,10 @@ type Options struct {
 	Path string // file to persist to; empty keeps state in memory
 	// Mirrors are extra copies (one per drive of an erasure pool). Every
 	// save writes all copies; Open uses the newest readable one.
-	Mirrors       []string
+	Mirrors []string
+	// OnSave receives the sealed state after every change (multi-node
+	// deployments forward it to the other nodes). It must not block.
+	OnSave        func(sealed []byte)
 	RootAccessKey string
 	RootSecretKey string
 	OldRootSecret string // previous root secret, to re-encrypt after a change
@@ -126,7 +130,7 @@ type Options struct {
 
 // Open loads (or creates) the store.
 func Open(o Options) (*Store, error) {
-	s := &Store{path: o.Path, mirrors: o.Mirrors, rootAK: o.RootAccessKey, rootSK: o.RootSecretKey, st: emptyState(), now: o.Now}
+	s := &Store{path: o.Path, mirrors: o.Mirrors, onSave: o.OnSave, rootAK: o.RootAccessKey, rootSK: o.RootSecretKey, st: emptyState(), now: o.Now}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -281,6 +285,14 @@ func (s *Store) saveLocked() error {
 	if err != nil {
 		return err
 	}
+	if s.onSave != nil {
+		s.onSave(ct)
+	}
+	return s.persistLocked(ct)
+}
+
+// persistLocked writes the sealed state to every copy.
+func (s *Store) persistLocked(ct []byte) error {
 	var firstErr error
 	ok := 0
 	for _, p := range append([]string{s.path}, s.mirrors...) {
@@ -296,6 +308,45 @@ func (s *Store) saveLocked() error {
 		return firstErr
 	}
 	return nil
+}
+
+// Sealed returns the current state encrypted under the root secret, as
+// stored on disk, and its revision.
+func (s *Store) Sealed() ([]byte, int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pt, err := json.Marshal(s.st)
+	if err != nil {
+		return nil, 0, err
+	}
+	ct, err := Seal(pt, s.rootSK)
+	return ct, s.st.Rev, err
+}
+
+// ImportSealed replaces the state with a sealed state from another node when
+// its revision is newer. It reports whether the state changed.
+func (s *Store) ImportSealed(sealed []byte) (bool, error) {
+	st, err := decrypt(sealed, s.rootSK)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st.Rev <= s.st.Rev {
+		return false, nil
+	}
+	old := s.st
+	s.st = st
+	if err := s.reparseLocked(); err != nil {
+		s.st = old
+		return false, err
+	}
+	if s.path != "" {
+		if err := s.persistLocked(sealed); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 func writeSealed(path string, ct []byte) error {
@@ -989,6 +1040,7 @@ func (s *Store) Import(raw []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.st
+	st.Rev = old.Rev // keep counting up so other nodes accept the restore
 	s.st = st
 	if err := s.saveLocked(); err != nil {
 		s.st = old

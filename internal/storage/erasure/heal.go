@@ -88,10 +88,16 @@ func (s *Set) StartHealing(ctx context.Context, interval time.Duration, full boo
 			defer t.Stop()
 			tick = t.C
 		}
+		// Keys that could not be healed (a drive or node still down) stay
+		// queued and are retried periodically and when Kick is called.
+		retry := time.NewTicker(30 * time.Second)
+		defer retry.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-retry.C:
+				s.drainQueue(ctx)
 			case <-tick:
 				s.healAll(ctx)
 			case <-s.heal.wake:
@@ -128,9 +134,33 @@ func (s *Set) drainQueue(ctx context.Context) {
 			return
 		}
 		it := s.healDir(ctx, k[0], objDir(k[0], k[1]), storage.HealOptions{})
-		if it.State == storage.HealFailed {
-			s.opts.Log.Warn("heal failed", "bucket", it.Bucket, "key", it.Key, "detail", it.Detail)
+		if it.State == storage.HealFailed || s.anyOffline(ctx) {
+			// Retry later; the drive may come back.
+			h.mu.Lock()
+			h.pending[k] = true
+			h.mu.Unlock()
+			if it.State == storage.HealFailed {
+				s.opts.Log.Debug("heal deferred", "bucket", it.Bucket, "key", it.Key, "detail", it.Detail)
+			}
 		}
+	}
+}
+
+// anyOffline reports whether a drive of the set is unreachable.
+func (s *Set) anyOffline(ctx context.Context) bool {
+	for _, st := range s.DriveStatus(ctx) {
+		if !st.Online {
+			return true
+		}
+	}
+	return false
+}
+
+// Kick heals the queued keys now (e.g. after a node or drive came back).
+func (s *Set) Kick() {
+	select {
+	case s.heal.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -318,9 +348,12 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 	if err != nil {
 		return it
 	}
-	l := s.lockFor(bucketName, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucketName, key)
+	if err != nil {
+		it.State, it.Detail = storage.HealFailed, err.Error()
+		return it
+	}
+	defer unlock()
 	v = s.vote(ctx, dir+"/"+metaFile)
 	rq := s.readQuorum()
 	if v.votes() < rq {
@@ -346,6 +379,7 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 		}
 		s.removeAll(ctx, dir)
 		b.idx.Del(key)
+		s.changed(bucketName, key)
 		it.State, it.Detail = storage.HealRemoved, fmt.Sprintf("dangling: metadata on %d drive(s) only", present)
 		return it
 	}

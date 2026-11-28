@@ -75,6 +75,17 @@ func (s *Set) loadUploads(ctx context.Context) error {
 }
 
 func (s *Set) upload(bucket, key, id string) (*upload, error) {
+	if s.opts.Distributed {
+		// Another node may have created, completed or aborted it.
+		u, err := s.readUpload(context.Background(), id)
+		if err != nil {
+			return nil, err
+		}
+		if u.Bucket != bucket || u.Key != key {
+			return nil, storage.ErrUploadNotFound
+		}
+		return u, nil
+	}
 	s.upMu.Lock()
 	defer s.upMu.Unlock()
 	u, ok := s.uploads[id]
@@ -82,6 +93,25 @@ func (s *Set) upload(bucket, key, id string) (*upload, error) {
 		return nil, storage.ErrUploadNotFound
 	}
 	return u, nil
+}
+
+// readUpload reads upload.json by quorum.
+func (s *Set) readUpload(ctx context.Context, id string) (*upload, error) {
+	if id == "" || strings.ContainsAny(id, "/\\.") {
+		return nil, storage.ErrUploadNotFound
+	}
+	v := s.vote(ctx, uploadDir(id)+"/upload.json")
+	if v.votes() < s.readQuorum() {
+		if len(s.drives)-v.missing < s.readQuorum() {
+			return nil, storage.ErrUploadNotFound
+		}
+		return nil, storage.ErrReadQuorum
+	}
+	var u upload
+	if err := json.Unmarshal(v.raw, &u); err != nil {
+		return nil, err
+	}
+	return &u, nil
 }
 
 func (s *Set) NewMultipartUpload(ctx context.Context, bucket, key string, opts storage.PutOptions) (storage.UploadInfo, error) {
@@ -134,9 +164,11 @@ func (s *Set) PutObjectPart(ctx context.Context, bucket, key, id string, n int, 
 	if sums != nil {
 		pi.Checksums = sums()
 	}
-	l := s.lockFor(bucket, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucket, key)
+	if err != nil {
+		return storage.PartInfo{}, err
+	}
+	defer unlock()
 	if _, err := s.upload(bucket, key, id); err != nil { // completed or aborted meanwhile
 		return storage.PartInfo{}, err
 	}
@@ -231,7 +263,32 @@ func (s *Set) ListParts(ctx context.Context, bucket, key, id string) ([]storage.
 	return out, nil
 }
 
-func (s *Set) ListUploads(_ context.Context, bucket, prefix string) ([]storage.UploadInfo, error) {
+func (s *Set) ListUploads(ctx context.Context, bucket, prefix string) ([]storage.UploadInfo, error) {
+	if s.opts.Distributed {
+		var mu sync.Mutex
+		ids := map[string]bool{}
+		s.each(ctx, func(_ int, d drive.Drive) error {
+			ents, err := d.List(ctx, mpDir)
+			if err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for _, e := range ents {
+				if e.Dir {
+					ids[e.Name] = true
+				}
+			}
+			return nil
+		})
+		var out []storage.UploadInfo
+		for id := range ids {
+			if u, err := s.readUpload(ctx, id); err == nil && u.Bucket == bucket && strings.HasPrefix(u.Key, prefix) {
+				out = append(out, u.UploadInfo)
+			}
+		}
+		return out, nil
+	}
 	s.upMu.Lock()
 	defer s.upMu.Unlock()
 	var out []storage.UploadInfo
@@ -244,9 +301,11 @@ func (s *Set) ListUploads(_ context.Context, bucket, prefix string) ([]storage.U
 }
 
 func (s *Set) AbortMultipartUpload(ctx context.Context, bucket, key, id string) error {
-	l := s.lockFor(bucket, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucket, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, err := s.upload(bucket, key, id); err != nil {
 		return err
 	}
@@ -262,9 +321,11 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
-	l := s.lockFor(bucket, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucket, key)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	defer unlock()
 	u, err := s.upload(bucket, key, id)
 	if err != nil {
 		return storage.ObjectInfo{}, err

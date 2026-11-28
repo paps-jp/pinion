@@ -117,9 +117,11 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 	if len(sums) > 0 {
 		v.ChecksumType = "FULL_OBJECT"
 	}
-	l := s.lockFor(bucketName, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucketName, key)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	defer unlock()
 	return s.commitLocked(ctx, b, key, v, opts, []move{{src: tmp, dst: file}}, dataErrs)
 }
 
@@ -178,6 +180,7 @@ func (s *Set) commitLocked(ctx context.Context, b *bucket, key string, v objmeta
 	}
 	b.idx.Put(objmeta.EntryOf(m))
 	s.removeData(ctx, dir, objmeta.UnreferencedFiles(removed, m.Versions))
+	s.changed(b.info.Name, key)
 	return v.Info(b.info.Name, key, true), nil
 }
 
@@ -211,6 +214,7 @@ func (s *Set) commitMetaLocked(ctx context.Context, b *bucket, m *objmeta.Meta, 
 	} else {
 		b.idx.Put(objmeta.EntryOf(m))
 	}
+	s.changed(b.info.Name, m.Key)
 	return nil
 }
 
@@ -283,9 +287,11 @@ func (s *Set) DeleteObject(ctx context.Context, bucketName, key string, opts sto
 	if err != nil {
 		return storage.DeleteResult{}, err
 	}
-	l := s.lockFor(bucketName, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucketName, key)
+	if err != nil {
+		return storage.DeleteResult{}, err
+	}
+	defer unlock()
 	st, err := s.readMeta(ctx, bucketName, key)
 	if err != nil {
 		return storage.DeleteResult{}, err
@@ -308,9 +314,11 @@ func (s *Set) PutObjectTags(ctx context.Context, bucketName, key, vid string, ta
 	if err != nil {
 		return err
 	}
-	l := s.lockFor(bucketName, key)
-	l.Lock()
-	defer l.Unlock()
+	unlock, err := s.lock(ctx, bucketName, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, ok := b.idx.Get(key); !ok {
 		return storage.ErrObjectNotFound
 	}

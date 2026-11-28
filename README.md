@@ -76,7 +76,7 @@ addr, _ := ctr.ConnectionString(ctx) // minio-go の minio.New(addr, ...) にそ
 | `minio server /data --console-address :9001` | そのまま動きます | `--console-address` で Web Console の待ち受け先を指定できます（既定は `:9001`） |
 | `/minio/health/live`、`/minio/health/ready` | 同じ URL | `/pinion/health/*` でも応答します |
 | `MC_HOST_<alias>` | そのまま使えます | `PINION_HOST_<alias>` も使えます |
-| `server /data{1...4}`（複数ドライブ） | そのまま動きます | Reed–Solomon のイレイジャーコーディングで保存します。パリティは `MINIO_STORAGE_CLASS_STANDARD=EC:N`（`PINION_` も可）で変えられます。複数ノードの分散構成は P2 で対応予定です |
+| `server /data{1...4}`、`server http://node{1...4}/data{1...4}` | そのまま動きます | Reed–Solomon のイレイジャーコーディングで保存します。パリティは `MINIO_STORAGE_CLASS_STANDARD=EC:N`（`PINION_` も可）で変えられます。ディスク上の形式は MinIO と互換がないため、既存のデータは `pinion migrate` で移します |
 | ディスク上のデータ形式（`xl.meta`） | 互換なし | 移行は `mc mirror` や rclone で S3 API 経由のコピーを行います |
 
 ## MinIO からの移行
@@ -149,6 +149,14 @@ pinion chaos revive local d3
 - ドライブの台数から、2〜16 台ずつのセット（Erasure Set）に分けます。パリティ数は `PINION_STORAGE_CLASS_STANDARD=EC:N`（`MINIO_STORAGE_CLASS_STANDARD` も可）で変えられます。
 - データは 1 MiB ごとに Reed–Solomon で符号化し、ブロックごとに SHA-256 を付けて保存します。読み出し時に壊れたブロックを見つけると、残りのドライブから復元して返し、自動修復の待ち行列に入れます。
 - 書き込みの途中でドライブが落ちた場合や、ドライブを空のディスクに交換した場合は、自動修復（Heal）で元に戻ります。全体の確認は `PINION_HEAL_INTERVAL`（既定は 24 時間）ごとに行います。
+- 複数ノードで動かすときは、全ノードに同じエンドポイントの一覧を同じ順番で渡します（MinIO と同じ書き方です）。
+
+  ```sh
+  # 4 台のノード（node1〜node4）で、それぞれ 4 台のドライブを使う
+  pinion server http://node{1...4}:9000/data{1...4}
+  ```
+
+  ノード間の通信は、S3 と同じポートで HTTP/2 を使います（TLS を設定すると HTTPS になり、`--certs-dir` の証明書と `CAs/` を使って相手を検証します）。リクエストには root の認証情報から作った鍵で署名するため、全ノードで同じ `PINION_ROOT_USER` / `PINION_ROOT_PASSWORD` を使ってください。最初のノードが空のドライブをまとめて初期化し、ほかのノードはそれを待ちます。書き込みは過半数のノードから取るロックで直列化します。ノードが落ちても、残りのドライブで読み書きを続けます。戻ってきたノードは、留守の間に書かれたデータを自動修復で取り込みます。
 - ドライブの状態と修復の進み具合は、`pinion admin info`、Console の「保護レベル」ページ、メトリクス（`pinion_drive_online`）で確認できます。1 ドライブのサーバーでも `pinion verify` で MD5 による破損検査ができます（修復はできないため、別の場所のコピーから戻してください）。
 
 ## ユーザーと権限（IAM）
@@ -181,7 +189,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・レプリケーション（P2）、複数ノードの分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・レプリケーション（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

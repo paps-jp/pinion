@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// Coordination between the nodes of a distributed pool.
+syntax = "proto3";
+
+package pinion.peer.v1;
+
+message PingResponse {
+  string endpoints_hash = 1; // every node must run with the same endpoint list
+  int64 node = 2;            // 0-based index of the node in that list
+}
+
+message Changed {
+  int64 set = 1;
+  string bucket = 2;
+  string key = 3; // empty: the bucket itself changed
+}
+
+message SealedIAM { bytes sealed = 1; } // encrypted under the root secret
+
+message Empty {}
+
+service Peer {
+  rpc Ping(Empty) returns (PingResponse);
+  rpc Changed(Changed) returns (Empty);
+  rpc IAM(SealedIAM) returns (Empty);
+  rpc GetIAM(Empty) returns (SealedIAM);
+  // Chaos takes and returns JSON (fault injection is a development tool).
+  rpc Chaos(Empty) returns (Empty);
+}

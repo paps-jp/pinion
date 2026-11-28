@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// Distributed lock leases (internal/dlock). A writer holds a lock when a
+// majority of the nodes granted it; leases expire unless refreshed.
+syntax = "proto3";
+
+package pinion.lock.v1;
+
+message LockRequest {
+  string resource = 1;
+  string owner = 2;
+  int64 ttl_ms = 3;
+}
+
+message Granted { bool granted = 1; }
+
+message Empty {}
+
+service Locker {
+  rpc Lock(LockRequest) returns (Granted);
+  rpc Refresh(LockRequest) returns (Granted);
+  rpc Unlock(LockRequest) returns (Empty);
+}
