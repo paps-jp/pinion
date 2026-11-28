@@ -79,6 +79,8 @@ type Set struct {
 
 	upMu    sync.Mutex
 	uploads map[string]*upload
+
+	heal healState
 }
 
 type bucket struct {
@@ -113,6 +115,7 @@ func Open(ctx context.Context, index int, drives []drive.Drive, opts Options) (*
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
 	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{}}
+	s.heal.init()
 	s.each(ctx, func(_ int, d drive.Drive) error {
 		if err := d.Remove(ctx, tmpDir); err != nil {
 			return err
@@ -240,6 +243,7 @@ func (s *Set) getBucket(name string) (*bucket, error) {
 }
 
 func (s *Set) partial(bucket, key string) {
+	s.queue(bucket, key)
 	if s.opts.OnPartial != nil {
 		s.opts.OnPartial(bucket, key)
 	}
@@ -255,9 +259,13 @@ type fileVote struct {
 	have    []bool // drive holds the winning content
 	present []bool // drive holds some content
 	raws    [][]byte
+	errs    []error // per drive: nil, not found, or a drive error
 	missing int
 	failed  int
 }
+
+// online reports whether drive p answered (with the file or not found).
+func (v fileVote) online(p int) bool { return v.errs[p] == nil || drive.IsNotFound(v.errs[p]) }
 
 func (s *Set) vote(ctx context.Context, path string) fileVote {
 	n := len(s.drives)
@@ -269,6 +277,7 @@ func (s *Set) vote(ctx context.Context, path string) fileVote {
 		}
 		return err
 	})
+	v.errs = errs
 	counts := map[string]int{}
 	for p, err := range errs {
 		switch {

@@ -36,7 +36,13 @@ type Config struct {
 	Drives []string
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
-	Parity       int
+	Parity int
+	// Chaos wraps every drive of an erasure pool for fault injection
+	// (`pinion chaos`); enabled by --dev or PINION_CHAOS=1.
+	Chaos bool
+	// HealInterval is the period of the background integrity scan of
+	// erasure pools (0 disables it; partial writes are healed regardless).
+	HealInterval time.Duration
 	RootUser     string
 	RootPassword string
 	// RootPasswordOld re-encrypts IAM data after a root password change.
@@ -83,6 +89,8 @@ type Instance struct {
 	// Erasure is set when the server runs an erasure-coded pool.
 	Erasure *ErasureInfo
 	sets    []*erasure.Set
+	chaos   []*drive.Chaos
+	heal    time.Duration
 }
 
 // ErasureInfo describes an erasure-coded pool.
@@ -108,6 +116,23 @@ func (in *Instance) Protection() ProtectionLevel {
 	}
 	e := in.Erasure
 	return ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
+}
+
+// HealStats sums the healing counters of every erasure set.
+func (in *Instance) HealStats() erasure.HealStats {
+	var t erasure.HealStats
+	for _, s := range in.sets {
+		h := s.HealStats()
+		t.Queued += h.Queued
+		t.Checked += h.Checked
+		t.Healed += h.Healed
+		t.Failed += h.Failed
+		t.Removed += h.Removed
+		if h.LastRun.After(t.LastRun) {
+			t.LastRun = h.LastRun
+		}
+	}
+	return t
 }
 
 // DriveStatus reports the health of every drive of an erasure pool (nil for
@@ -160,7 +185,7 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 	}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
 	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.roots,
-		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets}
+		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval}
 	h.ExtraMetrics = in.writeMetrics
 	h.Hooks = cfg.Hooks
 	if len(cfg.NotifyTargets) > 0 {
@@ -179,6 +204,9 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 	}}
 	if in.Notifier != nil {
 		adm.Notify = in.Notifier
+	}
+	if cfg.Chaos && len(lay.chaos) > 0 {
+		adm.Chaos = chaosControl{in}
 	}
 	h.Admin = adm
 	for _, b := range cfg.Buckets {
@@ -200,6 +228,7 @@ type layout struct {
 	roots   []string // local drive directories
 	erasure *ErasureInfo
 	sets    []*erasure.Set
+	chaos   []*drive.Chaos
 }
 
 func openLayout(ctx context.Context, cfg Config) (*layout, error) {
@@ -250,12 +279,18 @@ func openLayout(ctx context.Context, cfg Config) (*layout, error) {
 		parity = erasure.DefaultParity(setSize)
 	}
 	drives := make([]drive.Drive, len(roots))
+	var chaos []*drive.Chaos
 	for i, r := range roots {
 		d, err := drive.NewLocal(r, cfg.Fsync)
 		if err != nil {
 			return nil, err
 		}
 		drives[i] = d
+		if cfg.Chaos {
+			c := drive.NewChaos(d)
+			chaos = append(chaos, c)
+			drives[i] = c
+		}
 	}
 	pf, err := erasure.LoadPool(ctx, drives, setSize, parity)
 	if err != nil {
@@ -287,7 +322,7 @@ func openLayout(ctx context.Context, cfg Config) (*layout, error) {
 		sets = append(sets, s)
 		backends = append(backends, s)
 	}
-	return &layout{layer: storage.NewClusterLayer(topo, backends), roots: roots, erasure: info, sets: sets}, nil
+	return &layout{layer: storage.NewClusterLayer(topo, backends), roots: roots, erasure: info, sets: sets, chaos: chaos}, nil
 }
 
 func (in *Instance) ensureBucket(ctx context.Context, b string) error {
@@ -354,6 +389,7 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 	if in.Erasure != nil {
 		m["erasure"] = in.Erasure
 		m["driveStatus"] = in.DriveStatus(ctx)
+		m["heal"] = in.HealStats()
 	}
 	return m
 }
@@ -409,6 +445,21 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 // delivery) until ctx is done.
 func (in *Instance) Start(ctx context.Context) {
 	go in.Scanner.Run(ctx)
+	fresh := map[string]bool{}
+	if in.Erasure != nil {
+		for _, d := range in.Erasure.FreshDrives {
+			fresh[d] = true
+		}
+	}
+	for _, s := range in.sets {
+		full := false
+		for _, d := range s.Drives() {
+			if fresh[d.String()] {
+				full = true
+			}
+		}
+		s.StartHealing(ctx, in.heal, full)
+	}
 	if in.Notifier != nil {
 		in.Notifier.Start(ctx)
 	}

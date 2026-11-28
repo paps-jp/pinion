@@ -248,6 +248,12 @@ func runServer(a *App, args []string) error {
 	if err != nil {
 		return usagef("%v", err)
 	}
+	healEvery := 24 * time.Hour
+	if v := a.env("PINION_HEAL_INTERVAL"); v != "" {
+		if healEvery, err = time.ParseDuration(v); err != nil {
+			return usagef("PINION_HEAL_INTERVAL: %v", err)
+		}
+	}
 	parity := 0
 	if v := a.env("PINION_STORAGE_CLASS_STANDARD", "MINIO_STORAGE_CLASS_STANDARD"); v != "" {
 		if parity, err = erasure.ParseStorageClass(v); err != nil {
@@ -257,7 +263,7 @@ func runServer(a *App, args []string) error {
 	ctx, stop := signal.NotifyContext(a.Ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	inst, err := server.New(ctx, server.Config{
-		Drives: drives, Parity: parity, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
+		Drives: drives, Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",

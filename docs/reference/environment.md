@@ -18,6 +18,8 @@
 | `PINION_SEED` | | Directory to load at startup: `<dir>/<bucket>/<key...>`. |
 | `PINION_DEV` | | `1` behaves like `--dev` (temporary data, fixed dev credentials, no fsync). |
 | `PINION_FSYNC` | | `1`/`0` overrides fsync (on by default outside dev mode). |
+| `PINION_HEAL_INTERVAL` | | Period of the background integrity check of erasure pools (Go duration, default `24h`; `0` disables it — partial writes are still healed). |
+| `PINION_CHAOS` | | `1` allows fault injection with `pinion chaos` (always allowed with `--dev`). Never enable it in production. |
 | `PINION_STORAGE_CLASS_STANDARD` | `MINIO_STORAGE_CLASS_STANDARD` | Erasure parity for new objects on multi-drive servers, `EC:N` (default: EC:1 for 2-3 drives per set, EC:2 for 4-5, EC:3 for 6-7, EC:4 for 8 or more). |
 | `PINION_TRASH_DEFAULT` | | Enable the trash (e.g. `7d`) on every new bucket. |
 | `PINION_SCANNER_INTERVAL` | | Lifecycle scan period (Go duration, default `1h`). |

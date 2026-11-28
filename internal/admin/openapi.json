@@ -73,6 +73,31 @@
     "/config/restore": {"post": {"summary": "Restore a backup (replaces IAM data, recreates buckets and their configuration)", "x-iam-action": "admin:ConfigRestore",
       "parameters": [{"name": "X-Pinion-Passphrase", "in": "header", "required": true, "schema": {"type": "string", "minLength": 12}}],
       "responses": {"200": {"description": "Restored"}}}},
+    "/heal": {
+      "post": {"summary": "Start a heal job: check every object and repair missing or corrupt metadata and shards (erasure pools; a single drive can only report damage)", "x-iam-action": "admin:Heal",
+        "parameters": [{"name": "bucket", "in": "query", "schema": {"type": "string"}}, {"name": "prefix", "in": "query", "schema": {"type": "string"}},
+          {"name": "deep", "in": "query", "description": "Read and verify every block (bitrot scrub)", "schema": {"type": "boolean"}},
+          {"name": "dryRun", "in": "query", "description": "Report damage without repairing it", "schema": {"type": "boolean"}}],
+        "responses": {"202": {"description": "The job (running=true)"}, "409": {"$ref": "#/components/responses/Error"}}},
+      "get": {"summary": "Status of the current or last heal/verify job: counts by state (ok, healed, damaged, failed, removed) and the items that are not ok", "x-iam-action": "admin:Heal",
+        "responses": {"200": {"description": "Job status"}, "404": {"$ref": "#/components/responses/Error"}}},
+      "delete": {"summary": "Cancel the running job", "x-iam-action": "admin:Heal", "responses": {"204": {"description": "Canceled"}}}
+    },
+    "/verify": {"post": {"summary": "Start a read-only deep scrub (a heal job with dryRun and deep); poll GET /heal", "x-iam-action": "admin:Heal",
+      "parameters": [{"name": "bucket", "in": "query", "schema": {"type": "string"}}, {"name": "prefix", "in": "query", "schema": {"type": "string"}},
+        {"name": "deep", "in": "query", "description": "deep=0 checks presence and sizes only", "schema": {"type": "boolean"}}],
+      "responses": {"202": {"description": "The job"}}}},
+    "/chaos": {
+      "get": {"summary": "Fault-injection state of every drive (servers started with --dev or PINION_CHAOS=1)", "x-iam-action": "admin:Chaos",
+        "responses": {"200": {"description": "Drives"}, "403": {"$ref": "#/components/responses/Error"}}},
+      "post": {"summary": "Inject a drive fault", "x-iam-action": "admin:Chaos",
+        "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["action", "drive"], "properties": {
+          "action": {"type": "string", "enum": ["kill-drive", "slow-drive", "corrupt", "revive"]},
+          "drive": {"type": "string", "description": "d1..dN, node1/dK or an endpoint"},
+          "delay": {"type": "string", "description": "slow-drive delay, e.g. 500ms"},
+          "count": {"type": "integer", "description": "corrupt: number of shard files (default 10)"}}}}}},
+        "responses": {"200": {"description": "Result"}, "400": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}}}
+    },
     "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
   },
   "components": {

@@ -32,13 +32,17 @@ const I18N = {
     "tpl.plain": "シンプル", "tpl.plain.d": "設定なしのバケット。",
     "prot.title": "保護レベル", "prot.current": "このサーバーは レベル {n} です", "prot.next": "次にやること",
     "prot.l0": "1 ノード・1 ドライブ", "prot.l0.d": "冗長性なし。ディスクが壊れるとデータを失います。",
-    "prot.l1": "1 ノード・複数ドライブの EC", "prot.l1.d": "ディスクの故障に耐えます（P2 で対応予定）。",
+    "prot.l1": "1 ノード・複数ドライブの EC", "prot.l1.d": "ディスクの故障に耐えます。",
     "prot.l2": "複数ノードの EC", "prot.l2.d": "ディスクとノードの故障に耐えます（P2 で対応予定）。",
     "prot.l3": "+ ゴミ箱 + 別拠点へのレプリケーション", "prot.l3.d": "誤削除と拠点の障害からも守ります。",
     "prot.l4": "+ 書き換えできないコピー（Object Lock）", "prot.l4.d": "ランサムウェアからも守ります（3-2-1 ルール）。",
     "prot.trashOff": "{name}：ゴミ箱を有効にする", "prot.offsite": "別の S3 へコピーを取る：pinion migrate run local OTHER --versions all",
     "prot.backupCfg": "IAM とバケット設定をバックアップする：pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS",
     "prot.buckets": "バケットごとの状態", "prot.enable7": "7 日で有効にする",
+    "drives.title": "ドライブ", "drives.online": "稼働中", "drives.offline": "停止", "drives.free": "空き",
+    "heal.title": "自動修復（Heal）", "heal.stats": "確認 {checked} 件・修復 {healed} 件・失敗 {failed} 件・待ち {queued} 件",
+    "heal.last": "最後の全体確認：{t}", "heal.never": "全体確認はまだ実行されていません",
+    "prot.ec": "ドライブを 4 台以上にしてイレイジャーコーディングを使う：pinion server /data{1...4}",
     "users.title": "ユーザー", "users.add": "ユーザーを追加", "users.ak": "アクセスキー（ユーザー名）", "users.policy": "ポリシー",
     "users.created": "ユーザーを作成しました。シークレットキーは今だけ表示されます：", "users.enable": "有効にする", "users.disable": "無効にする",
     "users.copy": "コピー", "users.none": "IAM ユーザーはまだいません（root だけです）。", "users.noadmin": "ユーザー管理には admin 権限が必要です。",
@@ -72,13 +76,17 @@ const I18N = {
     "tpl.plain": "Plain", "tpl.plain.d": "A bucket without extra settings.",
     "prot.title": "Protection level", "prot.current": "This server is at level {n}", "prot.next": "Next steps",
     "prot.l0": "1 node, 1 drive", "prot.l0.d": "No redundancy: a disk failure loses data.",
-    "prot.l1": "1 node, erasure-coded drives", "prot.l1.d": "Survives disk failures (planned for P2).",
+    "prot.l1": "1 node, erasure-coded drives", "prot.l1.d": "Survives disk failures.",
     "prot.l2": "Erasure coding across nodes", "prot.l2.d": "Survives disk and node failures (planned for P2).",
     "prot.l3": "+ trash + offsite replication", "prot.l3.d": "Also protects against mistakes and site outages.",
     "prot.l4": "+ immutable copy (Object Lock)", "prot.l4.d": "Also protects against ransomware (3-2-1 rule).",
     "prot.trashOff": "{name}: enable the trash", "prot.offsite": "Keep a copy on another S3: pinion migrate run local OTHER --versions all",
     "prot.backupCfg": "Back up IAM and bucket settings: pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS",
     "prot.buckets": "Buckets", "prot.enable7": "Enable (7 days)",
+    "drives.title": "Drives", "drives.online": "online", "drives.offline": "offline", "drives.free": "free",
+    "heal.title": "Healing", "heal.stats": "{checked} checked, {healed} healed, {failed} failed, {queued} queued",
+    "heal.last": "Last full check: {t}", "heal.never": "No full check has run yet",
+    "prot.ec": "Use 4 or more drives for erasure coding: pinion server /data{1...4}",
     "users.title": "Users", "users.add": "Add user", "users.ak": "Access key (user name)", "users.policy": "Policy",
     "users.created": "User created. The secret key is shown only now:", "users.enable": "Enable", "users.disable": "Disable",
     "users.copy": "Copy", "users.none": "No IAM users yet (only root).", "users.noadmin": "Managing users requires admin rights.",
@@ -366,11 +374,30 @@ async function viewProtection(main) {
       try { await api("POST", "/buckets/" + enc(b.name) + "/trash", { days: 7 }); toast(t("trash.saved")); render(); } catch (e) { showErr(e); }
     } }, t("prot.enable7"))));
   }
+  if (level < 1) next.append(h("li", { class: "mono" }, t("prot.ec")));
   if (level < 3) next.append(h("li", { class: "mono" }, t("prot.offsite")));
   next.append(h("li", { class: "mono" }, t("prot.backupCfg")));
   main.append(h("section", { class: "panel" }, h("h1", {}, t("prot.title")),
     h("p", {}, h("strong", {}, t("prot.current", { n: level })), " ", allTrash ? h("span", { class: "badge on" }, t("trash.title") + " ✓") : ""),
     info.server && info.server.protection ? h("p", { class: "muted" }, info.server.protection) : "", levels));
+  const srv = info.server || {};
+  if (srv.driveStatus && srv.driveStatus.length) {
+    const tbody = h("tbody");
+    for (const d of srv.driveStatus) {
+      tbody.append(h("tr", {},
+        h("td", { class: "nowrap" }, "d" + String(d.set * srv.erasure.setSize + d.index + 1)),
+        h("td", { class: "mono path" }, d.endpoint),
+        h("td", { class: "nowrap" }, d.online ? h("span", { class: "badge on" }, t("drives.online"))
+          : h("span", { class: "badge danger", title: d.error || "" }, t("drives.offline"))),
+        h("td", { class: "num nowrap" }, d.online ? fmtSize(d.free) + " " + t("drives.free") : "")));
+    }
+    const hs = srv.heal || {};
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("drives.title")),
+      h("table", { class: "drives" }, tbody),
+      h("h2", {}, t("heal.title")),
+      h("p", {}, t("heal.stats", { checked: hs.checked || 0, healed: hs.healed || 0, failed: hs.failed || 0, queued: hs.queued || 0 })),
+      h("p", { class: "muted" }, hs.lastRun ? t("heal.last", { t: new Date(hs.lastRun).toLocaleString() }) : t("heal.never"))));
+  }
   main.append(h("section", { class: "panel" }, h("h2", {}, t("prot.next")), next));
 }
 

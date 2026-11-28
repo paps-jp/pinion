@@ -134,6 +134,23 @@ pinion status local                          # 保護レベルと、次に取る
 - ライフサイクル：Expiration（Days / Date / ExpiredObjectDeleteMarker）、NoncurrentVersionExpiration（NoncurrentDays / NewerNoncurrentVersions）、AbortIncompleteMultipartUpload、Prefix・タグ・サイズでの絞り込みに対応しています。走査の間隔は `PINION_SCANNER_INTERVAL`（既定は 1 時間）で変えられ、`pinion lifecycle run local` ですぐに実行することもできます。
 - CORS はバケットごとのルール（PutBucketCors）で判定します。開発用に、すべて許可する `PINION_CORS_ALLOW_ALL=1` も用意しています。
 
+## 複数ドライブ（イレイジャーコーディング・自動修復・障害の練習）
+
+```sh
+pinion server /data{1...4}                 # 4 台のドライブに分散して保存（既定は EC:2 = 2 台まで壊れても読める）
+pinion verify local                        # 全データを読み、ビットロット（静かな破損）や欠けを検査（読むだけ）
+pinion admin heal local --deep             # 欠けや破損を、残りのドライブから作り直す
+pinion server --dev /tmp/d{1...4}          # 練習用。dev モードでは障害を注入できる
+pinion chaos kill-drive local d3           # ドライブ 3 を止める（読み書きは続く）
+pinion chaos corrupt local d2              # ドライブ 2 のデータを壊す → verify で検出、heal で修復
+pinion chaos revive local d3
+```
+
+- ドライブの台数から、2〜16 台ずつのセット（Erasure Set）に分けます。パリティ数は `PINION_STORAGE_CLASS_STANDARD=EC:N`（`MINIO_STORAGE_CLASS_STANDARD` も可）で変えられます。
+- データは 1 MiB ごとに Reed–Solomon で符号化し、ブロックごとに SHA-256 を付けて保存します。読み出し時に壊れたブロックを見つけると、残りのドライブから復元して返し、自動修復の待ち行列に入れます。
+- 書き込みの途中でドライブが落ちた場合や、ドライブを空のディスクに交換した場合は、自動修復（Heal）で元に戻ります。全体の確認は `PINION_HEAL_INTERVAL`（既定は 24 時間）ごとに行います。
+- ドライブの状態と修復の進み具合は、`pinion admin info`、Console の「保護レベル」ページ、メトリクス（`pinion_drive_online`）で確認できます。1 ドライブのサーバーでも `pinion verify` で MD5 による破損検査ができます（修復はできないため、別の場所のコピーから戻してください）。
+
 ## ユーザーと権限（IAM）
 
 ```sh

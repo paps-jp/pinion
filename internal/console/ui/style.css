@@ -44,6 +44,9 @@ tr:last-child td { border-bottom: none; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
 .badge.on { color: var(--ok); border-color: var(--ok); }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
+.badge.danger { color: var(--danger); border-color: var(--danger); }
+.nowrap { white-space: nowrap; }
+table.drives td.path { word-break: break-all; font-size: 12px; }
 .login { max-width: 380px; margin: 60px auto; }
 .login label { display: block; margin: 12px 0 4px; color: var(--muted); }
 .login input { width: 100%; }

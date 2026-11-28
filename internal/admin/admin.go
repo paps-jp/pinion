@@ -54,6 +54,10 @@ type Handler struct {
 	Lifecycle interface {
 		ScanOnce(ctx context.Context, at time.Time) lifecycle.Stats
 	}
+	// Chaos enables fault injection (nil when disabled).
+	Chaos Chaos
+
+	jobs healJobs
 }
 
 type apiError struct {
@@ -183,6 +187,12 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		}
 		writeJSON(w, http.StatusOK, h.Lifecycle.ScanOnce(r.Context(), at))
 		return nil
+	case res == "heal" && name == "":
+		return h.heal(w, r, id, "heal")
+	case res == "verify" && name == "" && m == http.MethodPost:
+		return h.heal(w, r, id, "verify")
+	case res == "chaos" && name == "":
+		return h.chaos(w, r, id, body)
 	case res == "config" && name == "backup" && m == http.MethodGet:
 		return h.backup(w, r, id)
 	case res == "config" && name == "restore" && m == http.MethodPost:

@@ -70,6 +70,8 @@ func init() {
 		{"status", "status ALIAS", "Show the protection level and the next steps to improve it", runStatus},
 		{"apply", "apply -f pinion.yaml ALIAS [--plan]", "Apply a declarative configuration (buckets, policies, users, groups)", runApply},
 		{"diff", "diff -f pinion.yaml ALIAS", "Show what `pinion apply` would change", runDiff},
+		{"verify", "verify ALIAS[/BUCKET[/PREFIX]] [--no-deep]", "Scrub stored data for bitrot and missing shards (read-only)", runVerify},
+		{"chaos", chaosUsage, "Inject drive faults into a dev or PINION_CHAOS=1 server (kill, slow, corrupt, revive)", runChaos},
 		{"doctor", "doctor [ALIAS] [--data-dir DIR] [--port 9000]", "Diagnose connectivity, clocks, TLS, protection and local disks", runDoctor},
 		{"events", "events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS", "Bucket event notifications (webhooks), replay and dead-letter retry", runEvents},
 		{"plugin", "plugin list | plugin validate FILE | plugin apis", "CLI plugins (pinion-<name> on PATH) and plugin manifests", runPlugin},

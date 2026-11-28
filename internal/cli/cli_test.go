@@ -53,7 +53,7 @@ func startDevServer(t *testing.T, env testEnv, extra ...string) string {
 	if err := json.Unmarshal([]byte(line), &banner); err != nil || banner.Status != "ready" {
 		t.Fatalf("banner %q: %v", line, err)
 	}
-	if banner.RootUser != devUser || banner.RootPassword != devPassword || banner.ProtectionLevel != 0 {
+	if banner.RootUser != devUser || banner.RootPassword != devPassword || banner.ProtectionLevel < 0 {
 		t.Fatalf("banner: %+v", banner)
 	}
 	return banner.Endpoint
@@ -596,5 +596,81 @@ func TestCLIMCP(t *testing.T) {
 	}
 	if code, _, _ := run(t, env, "cat", "t/notes/docs/a.md"); code == 0 {
 		t.Fatal("object still exists after confirmed delete")
+	}
+}
+
+func TestCLIHealVerifyChaos(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	base := t.TempDir()
+	var drives []string
+	for i := 1; i <= 4; i++ {
+		drives = append(drives, filepath.Join(base, "disk"+string(rune('0'+i))))
+	}
+	url := startDevServer(t, env, drives...)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	src := filepath.Join(t.TempDir(), "f.bin")
+	os.WriteFile(src, bytes.Repeat([]byte("pinion heal "), 200000), 0o644)
+	for _, s := range [][]string{{"mb", "t/data"}, {"cp", src, "t/data/a.bin"}, {"cp", src, "t/data/b.bin"}} {
+		if code, _, errs := run(t, env, s...); code != 0 {
+			t.Fatalf("%v: %s", s, errs)
+		}
+	}
+	// Kill a drive: data is still served; revive it.
+	if code, out, errs := run(t, env, "chaos", "kill-drive", "t", "node1/d1"); code != 0 || !strings.Contains(out, "offline") {
+		t.Fatalf("kill: %s %s", out, errs)
+	}
+	if code, out, _ := run(t, env, "cat", "t/data/a.bin"); code != 0 || len(out) != 12*200000 {
+		t.Fatalf("cat with a dead drive: %d %d", code, len(out))
+	}
+	code, out, _ := run(t, env, "chaos", "status", "t", "-o", "json")
+	if code != 0 || !strings.Contains(out, `"mode":"offline"`) {
+		t.Fatalf("status: %s", out)
+	}
+	run(t, env, "chaos", "revive", "t", "d1")
+	// Corrupt a drive: verify reports it (exit 1), heal repairs it.
+	if code, out, errs := run(t, env, "chaos", "corrupt", "t", "d2", "--count", "5", "-o", "json"); code != 0 || jsonLines(t, out)[0]["corruptedFiles"].(float64) != 2 {
+		t.Fatalf("corrupt: %s %s", out, errs)
+	}
+	code, out, errs := run(t, env, "verify", "t/data", "-o", "json")
+	if code != ExitError || !strings.Contains(errs, "damaged") {
+		t.Fatalf("verify damaged: %d %s %s", code, out, errs)
+	}
+	if j := jsonLines(t, out)[0]; j["counts"].(map[string]any)["damaged"].(float64) != 2 {
+		t.Fatalf("verify counts: %s", out)
+	}
+	if code, out, errs := run(t, env, "admin", "heal", "t", "--deep"); code != 0 || !strings.Contains(out, "healed=2") {
+		t.Fatalf("heal: %s %s", out, errs)
+	}
+	if code, out, errs := run(t, env, "verify", "t"); code != 0 || !strings.Contains(out, "intact") {
+		t.Fatalf("verify after heal: %s %s", out, errs)
+	}
+	if code, out, _ := run(t, env, "admin", "info", "t", "-o", "json"); code != 0 || !strings.Contains(out, `"driveStatus"`) {
+		t.Fatalf("info: %s", out)
+	}
+}
+
+func TestCLIVerifySingleDrive(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	dir := t.TempDir()
+	url := startDevServer(t, env, dir)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	src := filepath.Join(t.TempDir(), "f.txt")
+	os.WriteFile(src, []byte("hello verify"), 0o644)
+	run(t, env, "mb", "t/vbk")
+	run(t, env, "cp", src, "t/vbk/f.txt")
+	if code, out, errs := run(t, env, "verify", "t"); code != 0 {
+		t.Fatalf("verify: %s %s", out, errs)
+	}
+	filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && strings.HasPrefix(fi.Name(), "d-") {
+			os.WriteFile(p, []byte("hello VERIFY"), 0o644)
+		}
+		return nil
+	})
+	if code, out, errs := run(t, env, "verify", "t"); code != ExitError || !strings.Contains(errs, "damaged") {
+		t.Fatalf("verify bitrot on a single drive: %d %s %s", code, out, errs)
+	}
+	if code, _, errs := run(t, env, "chaos", "kill-drive", "t", "d1"); code != ExitError || !strings.Contains(errs, "ChaosDisabled") {
+		t.Fatalf("chaos on a single drive: %d %s", code, errs)
 	}
 }

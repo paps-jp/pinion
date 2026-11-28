@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Regenerates docs/reference/cli.md and docs/reference/errors.md: python scripts/gen-docs.py .
+import glob
 import re
 import sys
 import os
@@ -12,7 +13,8 @@ def read(p):
 
 
 consts = {}
-for f in ['internal/cli/admin_cmd.go', 'internal/cli/migrate_cmd.go']:
+for f in sorted(glob.glob(os.path.join(root, 'internal/cli/*.go'))):
+    f = os.path.relpath(f, root)
     for m in re.finditer(r'const (\w+) = `([^`]*)`', read(f), re.S):
         consts[m.group(1)] = m.group(2)
 

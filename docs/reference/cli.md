@@ -90,6 +90,7 @@ pinion admin info ALIAS
                             | info ALIAS AK | rm ALIAS AK | enable|disable ALIAS AK
        pinion admin backup-config  ALIAS --out FILE --passphrase-env VAR
        pinion admin restore-config ALIAS FILE --passphrase-env VAR
+       pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status
 ```
 
 ## pinion migrate
@@ -153,6 +154,22 @@ Show what `pinion apply` would change.
 
 ```
 pinion diff -f pinion.yaml ALIAS
+```
+
+## pinion verify
+
+Scrub stored data for bitrot and missing shards (read-only).
+
+```
+pinion verify ALIAS[/BUCKET[/PREFIX]] [--no-deep]
+```
+
+## pinion chaos
+
+Inject drive faults into a dev or PINION_CHAOS=1 server (kill, slow, corrupt, revive).
+
+```
+pinion chaos kill-drive|slow-drive|corrupt|revive ALIAS DRIVE [--delay 500ms] [--count 10] | chaos status ALIAS
 ```
 
 ## pinion doctor

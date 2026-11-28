@@ -338,3 +338,99 @@ func VerifyShard(rd io.Reader, l Layout) error {
 	}
 	return nil
 }
+
+// RebuildOptions configures RebuildShards.
+type RebuildOptions struct {
+	Layout Layout
+	Open   ShardOpener
+	// Targets receives the rebuilt shard files, by shard index.
+	Targets map[int]io.Writer
+	// Skip marks shards that must not be read (the ones being rebuilt are
+	// skipped automatically).
+	Skip []bool
+	// OnBad is called when a source shard fails; it may be nil.
+	OnBad func(shard int, err error)
+}
+
+// RebuildShards regenerates whole shard files from the remaining shards,
+// block by block, verifying every source block.
+func (c *Coder) RebuildShards(o RebuildOptions) error {
+	n := c.k + c.m
+	l := o.Layout
+	skip := make([]bool, n)
+	for i := range skip {
+		_, target := o.Targets[i]
+		skip[i] = target || i < len(o.Skip) && o.Skip[i]
+	}
+	streams := make([]io.ReadCloser, n)
+	defer func() {
+		for _, s := range streams {
+			if s != nil {
+				s.Close()
+			}
+		}
+	}()
+	bad := func(i int, err error) {
+		if streams[i] != nil {
+			streams[i].Close()
+			streams[i] = nil
+		}
+		if !skip[i] {
+			skip[i] = true
+			if o.OnBad != nil {
+				o.OnBad(i, err)
+			}
+		}
+	}
+	shards := make([][]byte, n)
+	var hdr [HashSize]byte
+	for b := int64(0); b < l.Blocks(); b++ {
+		slen := l.ShardLen(b)
+		for i := range shards {
+			shards[i] = nil
+		}
+		have := 0
+		for i := 0; i < n && have < c.k; i++ {
+			if skip[i] {
+				continue
+			}
+			if streams[i] == nil {
+				off := l.ShardOffset(b)
+				s, err := o.Open(i, off, l.ShardFileSize()-off)
+				if err != nil {
+					bad(i, err)
+					continue
+				}
+				streams[i] = s
+			}
+			buf := make([]byte, HashSize+slen)
+			if _, err := io.ReadFull(streams[i], buf); err != nil {
+				bad(i, err)
+				continue
+			}
+			sum := sha256.Sum256(buf[HashSize:])
+			if string(sum[:]) != string(buf[:HashSize]) {
+				bad(i, ErrBitrot)
+				continue
+			}
+			shards[i] = buf[HashSize:]
+			have++
+		}
+		if have < c.k {
+			return ErrTooFewShards
+		}
+		if err := c.Reconstruct(shards); err != nil {
+			return err
+		}
+		for i, w := range o.Targets {
+			hdr = sha256.Sum256(shards[i])
+			if _, err := w.Write(hdr[:]); err != nil {
+				return err
+			}
+			if _, err := w.Write(shards[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

@@ -432,3 +432,26 @@ func (c *ClusterLayer) BucketUsage(bucket string) (objects, bytes int64, err err
 	}
 	return objects, bytes, nil
 }
+
+// Heal runs Heal on every set that supports it. It returns ErrNotHealable
+// when no set does.
+func (c *ClusterLayer) Heal(ctx context.Context, opts HealOptions, fn func(HealItem)) error {
+	any := false
+	for _, s := range c.sets {
+		h, ok := s.(Healer)
+		if !ok {
+			continue
+		}
+		any = true
+		if err := h.Heal(ctx, opts, fn); err != nil {
+			return err
+		}
+	}
+	if !any {
+		return ErrNotHealable
+	}
+	return nil
+}
+
+// ErrNotHealable is returned by Heal when the backend cannot verify data.
+var ErrNotHealable = errors.New("the storage backend does not support healing")

@@ -219,3 +219,38 @@ type SetBackend interface {
 	AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error
 	CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []CompletePart, opts PutOptions) (ObjectInfo, error)
 }
+
+// HealOptions selects what Heal checks.
+type HealOptions struct {
+	Bucket string
+	Prefix string
+	// Deep reads and verifies every stored block (bitrot scrub) instead of
+	// checking file presence and sizes.
+	Deep bool
+	// DryRun reports damage without repairing it.
+	DryRun bool
+}
+
+// Heal states.
+const (
+	HealOK      = "ok"      // nothing to do
+	HealHealed  = "healed"  // repaired
+	HealDamaged = "damaged" // damage found, not repaired (dry run, or no redundancy)
+	HealFailed  = "failed"  // could not be repaired (not enough healthy drives)
+	HealRemoved = "removed" // leftover of an interrupted write was removed
+)
+
+// HealItem reports the state of one key (or bucket when Key is empty).
+type HealItem struct {
+	Bucket string   `json:"bucket"`
+	Key    string   `json:"key,omitempty"`
+	State  string   `json:"state"`
+	Drives []string `json:"drives,omitempty"` // drives that were (or need to be) repaired
+	Detail string   `json:"detail,omitempty"`
+}
+
+// Healer is implemented by backends that can verify and repair stored data.
+// fn is called for every checked item.
+type Healer interface {
+	Heal(ctx context.Context, opts HealOptions, fn func(HealItem)) error
+}
