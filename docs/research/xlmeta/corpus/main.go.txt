@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Corpus generator: writes known objects to a MinIO server through the S3 API
+// and records the ground truth (black-box research; no MinIO source used).
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"os"
+
+	minio "github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/tags"
+)
+
+type truth struct {
+	Bucket, Key, VersionID, MD5, ETag, ContentType, LastModified string
+	Size                                                       int64
+	Meta, Tags                                                 map[string]string
+	DeleteMarker, IsLatest                                     bool
+}
+
+func main() {
+	endpoint := os.Args[1]
+	ctx := context.Background()
+	mc, err := minio.New(endpoint, &minio.Options{Creds: credentials.NewStaticV4("observer", "observer-secret", "")})
+	must(err)
+	rng := rand.New(rand.NewSource(42))
+	data := func(n int) []byte { b := make([]byte, n); rng.Read(b); return b }
+
+	for _, b := range []string{"corpus", "versioned"} {
+		must(mc.MakeBucket(ctx, b, minio.MakeBucketOptions{}))
+	}
+	must(mc.EnableVersioning(ctx, "versioned"))
+	put := func(b, k string, d []byte, o minio.PutObjectOptions) {
+		_, err := mc.PutObject(ctx, b, k, bytes.NewReader(d), int64(len(d)), o)
+		must(err)
+	}
+	put("corpus", "tiny.txt", []byte("hello world"), minio.PutObjectOptions{ContentType: "text/plain",
+		UserMetadata: map[string]string{"color": "blue"}, UserTags: map[string]string{"env": "prod"}, CacheControl: "max-age=60"})
+	put("corpus", "empty", nil, minio.PutObjectOptions{})
+	put("corpus", "small-100k.bin", data(100<<10), minio.PutObjectOptions{})
+	put("corpus", "small-200k.bin", data(200<<10), minio.PutObjectOptions{})
+	put("corpus", "mid-1.5m.bin", data(3<<19), minio.PutObjectOptions{DisableMultipart: true})
+	put("corpus", "big-10m.bin", data(10<<20+123), minio.PutObjectOptions{DisableMultipart: true})
+	put("corpus", "multi-17m.bin", data(17<<20+7), minio.PutObjectOptions{PartSize: 5 << 20})
+	put("corpus", "日本語/キー.txt", []byte("unicode key"), minio.PutObjectOptions{})
+	put("corpus", "dir/sub/a.txt", []byte("nested"), minio.PutObjectOptions{})
+	for _, v := range []string{"v1", "v2-longer", "v3-latest"} {
+		put("versioned", "doc.txt", []byte(v), minio.PutObjectOptions{})
+	}
+	put("versioned", "doc-big.bin", data(2<<20), minio.PutObjectOptions{DisableMultipart: true})
+	put("versioned", "doc-big.bin", data(3<<20), minio.PutObjectOptions{DisableMultipart: true})
+	put("versioned", "gone.txt", []byte("deleted later"), minio.PutObjectOptions{})
+	must(mc.RemoveObject(ctx, "versioned", "gone.txt", minio.RemoveObjectOptions{}))
+
+	// Ground truth: read every version back through the S3 API.
+	var out []truth
+	for _, b := range []string{"corpus", "versioned"} {
+		for o := range mc.ListObjects(ctx, b, minio.ListObjectsOptions{Recursive: true, WithVersions: true, WithMetadata: true}) {
+			must(o.Err)
+			t := truth{Bucket: b, Key: o.Key, VersionID: o.VersionID, ETag: o.ETag, Size: o.Size,
+				LastModified: o.LastModified.UTC().Format("2006-01-02T15:04:05.000000000Z"), DeleteMarker: o.IsDeleteMarker, IsLatest: o.IsLatest}
+			if !o.IsDeleteMarker {
+				obj, err := mc.GetObject(ctx, b, o.Key, minio.GetObjectOptions{VersionID: o.VersionID})
+				must(err)
+				h := md5.New()
+				buf := new(bytes.Buffer)
+				_, err = buf.ReadFrom(obj)
+				must(err)
+				h.Write(buf.Bytes())
+				t.MD5 = hex.EncodeToString(h.Sum(nil))
+				st, err := obj.Stat()
+				must(err)
+				t.ContentType = st.ContentType
+				t.Meta = st.UserMetadata
+				if tg, err := mc.GetObjectTagging(ctx, b, o.Key, minio.GetObjectTaggingOptions{VersionID: o.VersionID}); err == nil {
+					t.Tags = tg.ToMap()
+				}
+				obj.Close()
+			}
+			out = append(out, t)
+		}
+	}
+	_ = tags.NewTags
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	must(enc.Encode(out))
+	fmt.Fprintf(os.Stderr, "%d entries\n", len(out))
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}

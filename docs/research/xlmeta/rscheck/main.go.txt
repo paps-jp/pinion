@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Checks whether the parity shards written by MinIO match klauspost/reedsolomon
+// with default options, and whether a lost data shard can be rebuilt.
+// Inputs are shard files observed on disk (black-box research).
+//
+//	go run . DM DN BLOCK SIZE shard1 shard2 ... (files ordered by shard index 1..DM+DN)
+package main
+
+import (
+	"bytes"
+	"crypto/md5"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"strconv"
+
+	"github.com/klauspost/reedsolomon"
+)
+
+const hashLen = 32
+
+func main() {
+	m, _ := strconv.Atoi(os.Args[1])
+	n, _ := strconv.Atoi(os.Args[2])
+	block, _ := strconv.Atoi(os.Args[3])
+	size, _ := strconv.Atoi(os.Args[4])
+	files := os.Args[5:]
+	raw := make([][]byte, len(files))
+	for i, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			panic(err)
+		}
+		raw[i] = b
+	}
+	enc, err := reedsolomon.New(m, n)
+	if err != nil {
+		panic(err)
+	}
+	full := (block + m - 1) / m
+	var rebuilt bytes.Buffer
+	parityOK, blocks := 0, 0
+	for off, left := 0, size; left > 0; {
+		bs := min(block, left)
+		ss := (bs + m - 1) / m
+		shards := make([][]byte, m+n)
+		for i := range shards {
+			shards[i] = append([]byte(nil), raw[i][off+hashLen:off+hashLen+ss]...)
+		}
+		// 1) parity written by MinIO == parity computed by klauspost defaults?
+		check := make([][]byte, m+n)
+		for i := 0; i < m; i++ {
+			check[i] = shards[i]
+		}
+		for i := m; i < m+n; i++ {
+			check[i] = make([]byte, ss)
+		}
+		if err := enc.Encode(check); err != nil {
+			panic(err)
+		}
+		same := true
+		for i := m; i < m+n; i++ {
+			same = same && bytes.Equal(check[i], shards[i])
+		}
+		if same {
+			parityOK++
+		}
+		blocks++
+		// 2) drop data shard 1 and as many others as parity allows, rebuild
+		lost := append([][]byte(nil), shards...)
+		for i := 0; i < n; i++ {
+			lost[i] = nil
+		}
+		if err := enc.ReconstructData(lost); err != nil {
+			panic(err)
+		}
+		piece := bytes.Join(lost[:m], nil)
+		rebuilt.Write(piece[:bs])
+		off += hashLen + full
+		left -= bs
+	}
+	sum := md5.Sum(rebuilt.Bytes())
+	fmt.Printf("blocks=%d parity-matches=%d rebuilt-with-%d-data-shards-lost md5=%s\n", blocks, parityOK, n, hex.EncodeToString(sum[:]))
+}
