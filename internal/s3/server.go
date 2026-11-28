@@ -21,6 +21,7 @@ import (
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/kms"
+	"github.com/paps-jp/pinion/internal/mcp"
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/s3err"
@@ -74,6 +75,10 @@ type Server struct {
 	Telemetry *otel.Telemetry
 	// OIDC verifies web identity tokens for STS (optional).
 	OIDC WebIdentity
+	// Dev marks a development server (health answers carry X-Pinion-Dev).
+	Dev bool
+	// MCP serves the Model Context Protocol at /pinion/mcp (optional).
+	MCP MCPHandler
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -217,6 +222,10 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		s.serveSTS(q)
 		return
 	}
+	if r.URL.Path == mcp.Path && s.MCP != nil {
+		s.serveMCP(q)
+		return
+	}
 	res, err := s.Auth.Verify(r)
 	if err != nil {
 		q.writeError(err)
@@ -249,6 +258,9 @@ var healthPaths = map[string]bool{
 func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) bool {
 	if !healthPaths[r.URL.Path] || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		return false
+	}
+	if s.Dev {
+		w.Header().Set("X-Pinion-Dev", "true")
 	}
 	live := strings.HasSuffix(r.URL.Path, "/live")
 	if !live && s.Ready != nil && !s.Ready() {

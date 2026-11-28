@@ -5,7 +5,13 @@
 
 const I18N = {
   ja: {
-    "nav.buckets": "バケット", "nav.setup": "セットアップ", "nav.protection": "保護レベル", "nav.users": "ユーザー",
+    "nav.buckets": "バケット", "nav.setup": "セットアップ", "nav.protection": "保護レベル", "nav.users": "ユーザー", "nav.approvals": "承認",
+    "search.placeholder": "検索（例：tag.project=x size>1MB modified<7d key^logs/）", "search.button": "検索", "search.clear": "クリア",
+    "search.results": "{n} 件（{s} 件を調べました）", "search.more": "さらに表示",
+    "approvals.title": "AI エージェントの書き込みの承認", "approvals.none": "承認待ちの依頼はありません。", "approvals.approve": "承認して実行", "approvals.reject": "却下",
+    "approvals.hint": "pinion mcp --allow-write で動く AI エージェントの書き込みは、ここで承認するまで実行されません。承認すると、エージェント自身の権限で実行されます。",
+    "approvals.all": "すべて表示", "approvals.pending": "承認待ちのみ", "approvals.confirm": "{s}\n\nこの操作を実行しますか？",
+    "col.requester": "依頼者", "col.summary": "内容", "col.expires": "期限",
     logout: "ログアウト", "login.title": "Pinion にサインイン", "login.ak": "アクセスキー", "login.sk": "シークレットキー",
     "login.submit": "サインイン", "login.hint": "サーバー起動時に表示された root の鍵か、IAM ユーザーの鍵を使います。", "login.sso": "シングルサインオン（OpenID）でサインイン", "login.or": "または",
     "buckets.title": "バケット", "buckets.empty": "バケットがまだありません。", "buckets.setup": "セットアップウィザードで作成する",
@@ -49,7 +55,13 @@ const I18N = {
     "err.network": "サーバーに接続できません", saved: "保存しました", cancel: "キャンセル", root: "root",
   },
   en: {
-    "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users",
+    "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users", "nav.approvals": "Approvals",
+    "search.placeholder": "Search (e.g. tag.project=x size>1MB modified<7d key^logs/)", "search.button": "Search", "search.clear": "Clear",
+    "search.results": "{n} match(es) ({s} scanned)", "search.more": "Show more",
+    "approvals.title": "Approve AI agent writes", "approvals.none": "No requests are waiting.", "approvals.approve": "Approve and run", "approvals.reject": "Reject",
+    "approvals.hint": "Writes by AI agents running pinion mcp --allow-write wait here until someone approves them; they then run with the agent's own permissions.",
+    "approvals.all": "Show all", "approvals.pending": "Pending only", "approvals.confirm": "{s}\n\nRun this action?",
+    "col.requester": "Requester", "col.summary": "Action", "col.expires": "Expires",
     logout: "Sign out", "login.title": "Sign in to Pinion", "login.ak": "Access key", "login.sk": "Secret key",
     "login.submit": "Sign in", "login.hint": "Use the root key printed when the server started, or an IAM user's key.", "login.sso": "Sign in with single sign-on (OpenID)", "login.or": "or",
     "buckets.title": "Buckets", "buckets.empty": "No buckets yet.", "buckets.setup": "Create one with the setup wizard",
@@ -302,6 +314,31 @@ async function viewBucket(main, bucket, prefix) {
     } catch (e) { showErr(e); }
   }
 
+  const sq = h("input", { type: "search", class: "grow", "aria-label": t("search.button"), placeholder: t("search.placeholder") });
+  const results = h("div");
+  async function runSearch(after) {
+    const q = sq.value.trim();
+    if (!after) results.replaceChildren();
+    if (!q) return;
+    try {
+      const res = await api("GET", "/search?bucket=" + enc(bucket) + "&q=" + enc(q) + (after ? "&after=" + enc(after) : ""));
+      const tb = h("tbody");
+      for (const o of res.objects) {
+        tb.append(h("tr", {}, h("td", { class: "mono" }, o.key), h("td", { class: "num" }, fmtSize(o.size)),
+          h("td", { class: "hide-sm" }, fmtDate(o.modified)),
+          h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
+          h("td", { class: "num" }, h("a", { href: "api/buckets/" + enc(bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));
+      }
+      results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned })),
+        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", { class: "num" }, t("col.size")),
+          h("th", { class: "hide-sm" }, t("col.modified")), h("th", { class: "hide-sm" }), h("th", {}))), tb));
+      if (res.truncated) results.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); runSearch(res.next); } }, t("search.more")));
+    } catch (e) { results.append(h("p", { class: "error" }, e.message + (e.hint ? " — " + e.hint : ""))); }
+  }
+  panel.append(h("form", { class: "row search", onsubmit: (ev) => { ev.preventDefault(); runSearch(); } }, sq,
+    h("button", { type: "submit" }, t("search.button")),
+    h("button", { type: "button", class: "ghost", onclick: () => { sq.value = ""; results.replaceChildren(); } }, t("search.clear"))), results);
+
   const data = await api("GET", "/buckets/" + enc(bucket) + "/objects?prefix=" + enc(prefix));
   const tbody = h("tbody");
   for (const p of data.prefixes) {
@@ -410,6 +447,37 @@ async function viewProtection(main) {
   main.append(h("section", { class: "panel" }, h("h2", {}, t("prot.next")), next));
 }
 
+async function viewApprovals(main, all) {
+  const data = await api("GET", "/approvals" + (all ? "" : "?status=pending"));
+  const tbody = h("tbody");
+  for (const a of data.approvals || []) {
+    const actions = h("div", { class: "row" });
+    if (a.status === "pending" && me.admin) {
+      actions.append(
+        h("button", { onclick: async () => {
+          if (!confirm(t("approvals.confirm", { s: a.summary }))) return;
+          try { const r = await api("POST", "/approvals/" + enc(a.id) + "/approve"); toast(r.status === "done" ? r.result : r.status + ": " + (r.error || ""), r.status !== "done"); render(); } catch (e) { showErr(e); }
+        } }, t("approvals.approve")),
+        h("button", { class: "danger", onclick: async () => {
+          try { await api("POST", "/approvals/" + enc(a.id) + "/reject"); toast(t("saved")); render(); } catch (e) { showErr(e); }
+        } }, t("approvals.reject")));
+    }
+    const badge = { pending: "warn", done: "on", failed: "warn" }[a.status] || "";
+    tbody.append(h("tr", {},
+      h("td", {}, h("div", {}, a.summary), h("div", { class: "muted mono" }, a.tool + " · " + a.id + (a.session ? " · " + a.session : "")),
+        a.result ? h("div", { class: "muted" }, a.result) : "", a.error ? h("div", { class: "error" }, a.error) : ""),
+      h("td", {}, a.requesterName || a.requester),
+      h("td", {}, h("span", { class: "badge " + badge }, a.status)),
+      h("td", { class: "hide-sm" }, fmtDate(a.status === "pending" ? a.expires : a.decided)),
+      h("td", { class: "num" }, actions)));
+  }
+  main.append(h("section", { class: "panel" }, h("h1", {}, t("approvals.title")), h("p", { class: "hint" }, t("approvals.hint")),
+    h("p", {}, h("a", { href: all ? "#/approvals" : "#/approvals/all" }, all ? t("approvals.pending") : t("approvals.all"))),
+    (data.approvals || []).length === 0 ? h("p", { class: "muted" }, t("approvals.none")) :
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.summary")), h("th", {}, t("col.requester")), h("th", {}, t("col.status")),
+        h("th", { class: "hide-sm" }, t("col.expires")), h("th", {}))), tbody)));
+}
+
 async function viewUsers(main) {
   if (!me || !me.admin) { main.append(h("section", { class: "panel" }, h("p", {}, t("users.noadmin")))); return; }
   const [users, pols] = await Promise.all([api("GET", "/users"), api("GET", "/policies")]);
@@ -460,6 +528,7 @@ async function render() {
   $("#nav").hidden = !me;
   $("#logout").hidden = !me;
   $("#nav-users").hidden = !(me && me.admin);
+  $("#nav-approvals").hidden = !(me && me.admin);
   $("#who").textContent = me ? me.user + (me.admin ? " (admin)" : "") : "";
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", hash.startsWith(a.getAttribute("href")) ||
     (a.getAttribute("href") === "#/buckets" && hash.startsWith("#/b/"))));
@@ -475,6 +544,7 @@ async function render() {
     else if (hash === "#/setup") viewSetup(main);
     else if (hash === "#/protection") await viewProtection(main);
     else if (hash === "#/users") await viewUsers(main);
+    else if (hash === "#/approvals" || hash === "#/approvals/all") await viewApprovals(main, hash === "#/approvals/all");
     else await viewBuckets(main);
   } catch (e) { if (e.status !== 401) { showErr(e); main.append(h("section", { class: "panel" }, h("p", { class: "error" }, e.message))); } }
 }

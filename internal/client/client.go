@@ -700,6 +700,23 @@ func (c *Client) Ready(ctx context.Context) error {
 	return nil
 }
 
+// IsDev reports whether the server runs in development mode (it marks its
+// health answers with X-Pinion-Dev).
+func (c *Client) IsDev(ctx context.Context) (bool, error) {
+	u := *c.Endpoint
+	u.Path = "/pinion/health/live"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return false, err
+	}
+	resp.Body.Close()
+	return resp.Header.Get("X-Pinion-Dev") == "true", nil
+}
+
 // Admin calls the Pinion admin API (path relative to /pinion/admin/v1).
 // in is sent as JSON (or raw when it is []byte); out receives the JSON
 // response (or the raw body when it is *[]byte).

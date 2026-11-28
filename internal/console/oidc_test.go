@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/console"
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/oidc/oidctest"
@@ -91,4 +92,49 @@ func TestConsoleSingleSignOn(t *testing.T) {
 	if me["user"] != "ops@example.com" || me["admin"] != true {
 		t.Fatalf("admin session: %v (%s)", me, resp.Request.URL)
 	}
+}
+
+func TestConsoleSearchAndApprovals(t *testing.T) {
+	b, inst := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+	b.ok("POST", "/buckets", map[string]any{"name": "docs"})
+	b.ok("PUT", "/buckets/docs/upload?key=a/report.txt", []byte("hello"))
+	b.ok("PUT", "/buckets/docs/upload?key=b/notes.txt", []byte("hi"))
+	out := b.ok("GET", "/search?bucket=docs&q="+"key%5Ea%2F", nil)
+	if objs := out["objects"].([]any); len(objs) != 1 || objs[0].(map[string]any)["key"] != "a/report.txt" {
+		t.Fatalf("search: %v", out)
+	}
+	if code, out := b.call("GET", "/search?bucket=docs&q=size~1", nil, false); code != 400 || errCode(out) != "InvalidQuery" {
+		t.Fatalf("bad query: %d %v", code, out)
+	}
+	// An agent's request shows up for the admin, who approves it.
+	ctx := context.Background()
+	if _, err := inst.IAM.AddUser("agent", "agent-secret-123", []string{"readwrite"}); err != nil {
+		t.Fatal(err)
+	}
+	ac, _ := client.New("http://pinion.test", "agent", "agent-secret-123", "us-east-1")
+	ac.HTTP = &http.Client{Transport: handlerTransport{inst.Handler}}
+	a, err := ac.RequestApproval(ctx, "delete_object", []byte(`{"bucket":"docs","key":"b/notes.txt"}`), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := b.ok("GET", "/approvals?status=pending", nil)["approvals"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["id"] != a.ID {
+		t.Fatalf("approvals: %v", list)
+	}
+	if r := b.ok("POST", "/approvals/"+a.ID+"/approve", nil); r["status"] != "done" {
+		t.Fatalf("approve: %v", r)
+	}
+	if out := b.ok("GET", "/search?bucket=docs&q=", nil); len(out["objects"].([]any)) != 1 {
+		t.Fatalf("object not deleted: %v", out)
+	}
+}
+
+type handlerTransport struct{ h http.Handler }
+
+func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	r.RemoteAddr = "127.0.0.1:1"
+	t.h.ServeHTTP(rec, r)
+	return rec.Result(), nil
 }

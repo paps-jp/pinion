@@ -259,10 +259,18 @@ pinion plugin list | plugin validate FILE | plugin apis
 
 ## pinion mcp
 
-Serve the Model Context Protocol over stdio for AI agents (read-only by default).
+Serve the Model Context Protocol for AI agents (read-only by default; writes need a person's approval).
 
 ```
-pinion mcp ALIAS [--allow-write]
+pinion mcp ALIAS [--allow-write [--no-approval]] [--session ID] | mcp approvals ALIAS [--status pending] | mcp approve|reject ALIAS ID... | mcp token ALIAS [--policy JSON-FILE] [--expiry 8h] [--allow-write]
+```
+
+## pinion search
+
+Find objects by key, size, age, content type, metadata and tags.
+
+```
+pinion search ALIAS[/BUCKET] QUERY... [--limit 100] [--all]
 ```
 
 ## pinion wait

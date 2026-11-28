@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/admin"
+	"github.com/paps-jp/pinion/internal/approval"
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/ext"
@@ -69,6 +70,9 @@ type Config struct {
 	Telemetry *otel.Telemetry
 	// OIDC enables AssumeRoleWithWebIdentity (optional).
 	OIDC *oidc.Provider
+	// Dev marks a development server (pinion server --dev, pinion dev):
+	// reported by /info so `pinion mcp --no-approval` can run.
+	Dev bool
 	// Parity is the erasure parity for new objects (0 = default for the
 	// set size, or the parity the pool was formatted with).
 	Parity int
@@ -111,11 +115,13 @@ type Config struct {
 
 // Instance is an assembled server.
 type Instance struct {
-	Layer    *storage.ClusterLayer
-	Handler  *s3.Server
-	IAM      *iam.Store
-	Scanner  *lifecycle.Scanner
-	Notifier *notify.Notifier
+	Layer   *storage.ClusterLayer
+	Handler *s3.Server
+	// Approvals gates the MCP write tools of AI agents.
+	Approvals *approval.Manager
+	IAM       *iam.Store
+	Scanner   *lifecycle.Scanner
+	Notifier  *notify.Notifier
 	// Replication copies new versions to other S3 servers.
 	Replication *replication.Replicator
 	// Drive is the first drive (the data directory of a single-drive
@@ -130,6 +136,7 @@ type Instance struct {
 	heal    time.Duration
 	// Distributed pool state (nil on a single node).
 	cluster  *cluster
+	dev      bool
 	chaosCtl *chaosControl
 	// localDrives maps pool-wide drive indexes owned by this node to the
 	// index in chaos.
@@ -344,7 +351,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	h.Events = ext.MultiSink{h.Events, repl}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
-	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
+	in := &Instance{dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval,
 		cluster: cl, localDrives: lay.localDrives}
 	if cl != nil {
@@ -377,6 +384,21 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		adm.Cluster = clusterAdmin{cl}
 	}
 	adm.KMS = kmsAdmin{keys}
+	var apb approval.Backend
+	if cl != nil {
+		apb = raftApprovals{cl}
+	} else {
+		var dirs []string
+		for _, r := range lay.roots {
+			dirs = append(dirs, filepath.Join(r, ".pinion.sys", "config", "approvals"))
+		}
+		apb = fileApprovals{dirs: dirs}
+	}
+	in.Approvals = in.newApprovals(cfg, apb)
+	adm.Approvals = in.Approvals
+	adm.PlanApproval = in.planApproval(cfg.Region)
+	h.MCP = in.mcpHTTP(cfg.Region)
+	h.Dev = cfg.Dev
 	adm.Replication = repl
 	in.kms = keys
 	h.Admin = adm
@@ -589,6 +611,9 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 		"formatVersion": topology.FormatVersion, "region": region, "uptimeSeconds": int64(time.Since(in.Started).Seconds()),
 		"drives": in.Drives, "buckets": len(bs), "users": len(in.IAM.ListUsers()),
 		"protectionLevel": prot.Level, "protection": prot.Summary,
+	}
+	if in.dev {
+		m["dev"] = true
 	}
 	if in.Erasure != nil {
 		m["erasure"] = in.Erasure

@@ -6,6 +6,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -82,6 +83,41 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		s.send(response{JSONRPC: "2.0", ID: req.ID, Result: res, Error: rerr})
 	}
 	return sc.Err()
+}
+
+// HandleMessage answers one JSON-RPC message or batch (HTTP transport).
+// It returns nil when no response is due (notifications and responses).
+func (s *Server) HandleMessage(ctx context.Context, raw []byte) []byte {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) > 0 && raw[0] == '[' {
+		var batch []json.RawMessage
+		if err := json.Unmarshal(raw, &batch); err != nil {
+			b, _ := json.Marshal(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
+			return b
+		}
+		var out []json.RawMessage
+		for _, m := range batch {
+			if r := s.HandleMessage(ctx, m); r != nil {
+				out = append(out, r)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		b, _ := json.Marshal(out)
+		return b
+	}
+	var req request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		b, _ := json.Marshal(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
+		return b
+	}
+	if len(req.ID) == 0 || req.Method == "" {
+		return nil
+	}
+	res, rerr := s.handle(ctx, req)
+	b, _ := json.Marshal(response{JSONRPC: "2.0", ID: req.ID, Result: res, Error: rerr})
+	return b
 }
 
 func (s *Server) send(r response) {

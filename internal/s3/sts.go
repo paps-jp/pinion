@@ -4,6 +4,7 @@ package s3
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/mcp"
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/s3err"
 )
@@ -355,4 +357,56 @@ func (s *Server) identity(res *auth.Result) (iam.Identity, error) {
 		return iam.Identity{}, s3err.InvalidAccessKeyID
 	}
 	return id, nil
+}
+
+// MCPHandler serves MCP over HTTP for an authenticated access key.
+type MCPHandler func(w http.ResponseWriter, r *http.Request, accessKey, sessionToken string, body io.Reader)
+
+// serveMCP authenticates a request to /pinion/mcp: SigV4, or a bearer
+// token holding temporary credentials (pinion mcp token).
+func (s *Server) serveMCP(q *request) {
+	q.api = "MCP"
+	r := q.r
+	var res *auth.Result
+	if b, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		ak, sk, tok, err := mcp.DecodeBearer(strings.TrimSpace(b))
+		if err == nil && s.IAM != nil {
+			creds, found := s.IAM.Lookup(ak)
+			switch {
+			case !found || creds.Session == nil || subtle.ConstantTimeCompare([]byte(creds.SecretKey), []byte(sk)) != 1:
+				err = errors.New("the token's credentials are not valid")
+			default:
+				err = creds.Session(tok)
+			}
+		}
+		if err != nil {
+			q.w.Header().Set("WWW-Authenticate", `Bearer realm="pinion"`)
+			http.Error(q.w, "MCP authentication failed: "+err.Error(), http.StatusUnauthorized)
+			return
+		}
+		res = &auth.Result{AccessKey: ak, SessionToken: tok, Service: "s3"}
+	} else {
+		var err error
+		if res, err = s.Auth.Verify(r); err != nil {
+			q.writeError(err)
+			return
+		}
+		if res.Anonymous {
+			q.w.Header().Set("WWW-Authenticate", `Bearer realm="pinion"`)
+			http.Error(q.w, "MCP needs a SigV4 signature or a bearer token from `pinion mcp token ALIAS`", http.StatusUnauthorized)
+			return
+		}
+	}
+	q.auth = res
+	ident, err := s.identity(res)
+	if err != nil {
+		q.writeError(err)
+		return
+	}
+	q.ident = ident
+	var body io.Reader = r.Body
+	if res.Body != nil {
+		body = res.Body
+	}
+	s.MCP(q.w, r, res.AccessKey, res.SessionToken, body)
 }

@@ -127,7 +127,7 @@ func runDev(a *App, args []string) error {
 			inst, err := server.New(ctx, server.Config{
 				Drives: drives, Address: nd.ln.Addr().String(), Gate: nd.gate,
 				RootUser: devUser, RootPassword: devPassword, Region: "us-east-1",
-				Chaos: true, HealInterval: time.Hour, Log: log,
+				Chaos: true, Dev: true, HealInterval: time.Hour, Log: log,
 			})
 			if err != nil {
 				startErr[i] = fmt.Errorf("node%d: %w", i+1, err)

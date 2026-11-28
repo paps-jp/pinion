@@ -64,7 +64,9 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/notify` | bucket notifications: webhook targets, persistent queue, retries, DLQ, replay |
 | `internal/hooks` | built-in write hooks (webhook) |
 | `internal/plugin` | plugin manifest validation |
-| `internal/mcp` | MCP server (stdio JSON-RPC); tools are defined in `internal/cli/mcp_cmd.go` |
+| `internal/mcp` | MCP server (stdio and Streamable HTTP at `/pinion/mcp`); the tools (`tools.go`) are shared by the CLI and the server. Write tools are `WriteOp`s: Plan with the agent's rights, Exec only after a person approves |
+| `internal/approval` | approval requests that gate agent writes (expiry, rate limits, audit); stored sealed in the drive roots or the Raft metadata |
+| `internal/search` | metadata search: query language (`tag.x=y size>1GB modified<7d key^p/`) and the runner over the in-memory listing index |
 | `internal/ext` | extension points (backend registry, event sinks) — experimental |
 | `internal/s3err` | S3 error codes with machine-readable hints |
 | `internal/client` | minimal S3 client used by the CLI |

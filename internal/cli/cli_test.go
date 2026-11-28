@@ -579,23 +579,76 @@ func TestCLIMCP(t *testing.T) {
 		t.Fatalf("presign: %q", s)
 	}
 
-	// With --allow-write, deletes need confirm=true.
-	res = mcpSession(t, env, []string{"mcp", "t", "--allow-write"},
+	// With --allow-write, an agent's writes wait for a person's approval.
+	code, out, errs := run(t, env, "admin", "user", "add", "t", "agent", "--policy", "readwrite", "-o", "json")
+	if code != 0 {
+		t.Fatalf("user add: %s", errs)
+	}
+	agent := jsonLines(t, out)[0]
+	env.vars["MC_HOST_ag"] = strings.Replace(url, "http://", "http://agent:"+agent["secretKey"].(string)+"@", 1)
+	res = mcpSession(t, env, []string{"mcp", "ag", "--allow-write", "--session", "run-42"},
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"docs/a.md"}}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"put_object_text","arguments":{"bucket":"notes","key":"agent/out.txt","text":"done"}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"docs/a.md","confirm":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"missing.txt"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_objects","arguments":{"query":"key^docs/ size<1KB"}}}`,
 	)
-	if s, _ := text(res[0]); !strings.HasPrefix(s, "Dry run") {
-		t.Fatalf("delete without confirm: %q", s)
+	approvalID := func(r map[string]any) string {
+		s, isErr := text(r)
+		if isErr || !strings.HasPrefix(s, "Approval required (apr-") {
+			t.Fatalf("expected an approval request: %q", s)
+		}
+		return r["result"].(map[string]any)["structuredContent"].(map[string]any)["id"].(string)
 	}
-	if s, isErr := text(res[1]); isErr || !strings.Contains(s, "Wrote notes/agent/out.txt") {
-		t.Fatalf("put_object_text: %q", s)
+	delID, putID := approvalID(res[0]), approvalID(res[1])
+	if s, isErr := text(res[2]); !isErr || !strings.Contains(s, "InvalidPlan") {
+		t.Fatalf("plan of a missing object: %q", s)
 	}
-	if s, isErr := text(res[2]); isErr || !strings.HasPrefix(s, "Deleted") {
-		t.Fatalf("confirmed delete: %q", s)
+	if s, isErr := text(res[3]); isErr || !strings.Contains(s, "docs/a.md") {
+		t.Fatalf("search_objects: %q", s)
 	}
-	if code, _, _ := run(t, env, "cat", "t/notes/docs/a.md"); code == 0 {
-		t.Fatal("object still exists after confirmed delete")
+	if code, _, _ := run(t, env, "cat", "t/notes/docs/a.md"); code != 0 {
+		t.Fatal("deleted before approval")
+	}
+	code, out, _ = run(t, env, "mcp", "approvals", "t", "--status", "pending")
+	if code != 0 || !strings.Contains(out, delID) || !strings.Contains(out, putID) || !strings.Contains(out, "agent") {
+		t.Fatalf("approvals: %s", out)
+	}
+	// The agent cannot approve its own requests.
+	if code, _, errs := run(t, env, "mcp", "approve", "ag", putID); code == 0 || !strings.Contains(errs, "AccessDenied") {
+		t.Fatalf("agent approved itself: %d %s", code, errs)
+	}
+	if code, out, errs := run(t, env, "mcp", "approve", "t", putID); code != 0 || !strings.Contains(out, "done") {
+		t.Fatalf("approve: %s %s", out, errs)
+	}
+	if code, out, _ := run(t, env, "cat", "t/notes/agent/out.txt"); code != 0 || out != "done" {
+		t.Fatalf("approved write: %q", out)
+	}
+	if code, out, _ := run(t, env, "mcp", "reject", "t", delID); code != 0 || !strings.Contains(out, "rejected") {
+		t.Fatalf("reject: %s", out)
+	}
+	if code, _, errs := run(t, env, "mcp", "approve", "t", delID); code == 0 || !strings.Contains(errs, "ApprovalDecided") {
+		t.Fatalf("approve after reject: %s", errs)
+	}
+	if code, _, _ := run(t, env, "cat", "t/notes/docs/a.md"); code != 0 {
+		t.Fatal("rejected delete ran")
+	}
+	res = mcpSession(t, env, []string{"mcp", "ag", "--allow-write"},
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"approval_status","arguments":{"id":"`+putID+`"}}}`)
+	if s, _ := text(res[0]); !strings.Contains(s, `"status": "done"`) || !strings.Contains(s, "run-42") {
+		t.Fatalf("approval_status: %s", s)
+	}
+	// --no-approval runs writes directly, on development servers only.
+	res = mcpSession(t, env, []string{"mcp", "ag", "--allow-write", "--no-approval"},
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delete_object","arguments":{"bucket":"notes","key":"docs/a.md"}}}`)
+	if s, isErr := text(res[0]); isErr || !strings.HasPrefix(s, "Deleted") {
+		t.Fatalf("direct delete: %q", s)
+	}
+	// pinion search
+	if code, out, errs := run(t, env, "search", "t/notes", "key^agent/"); code != 0 || !strings.Contains(out, "notes/agent/out.txt") || strings.Contains(out, "docs/") {
+		t.Fatalf("search: %s %s", out, errs)
+	}
+	if code, _, errs := run(t, env, "search", "t", "size>>1"); code == 0 || !strings.Contains(errs, "InvalidQuery") {
+		t.Fatalf("bad query: %s", errs)
 	}
 }
 

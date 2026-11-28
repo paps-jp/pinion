@@ -3,43 +3,44 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"os"
 	"strings"
+	"text/tabwriter"
 	"time"
-	"unicode/utf8"
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/mcp"
 	"github.com/paps-jp/pinion/internal/version"
 )
 
-func obj(props map[string]any, required ...string) map[string]any {
-	s := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
-	if len(required) > 0 {
-		s["required"] = required
-	}
-	return s
-}
+const mcpUsage = `mcp ALIAS [--allow-write [--no-approval]] [--session ID] | mcp approvals ALIAS [--status pending] | mcp approve|reject ALIAS ID... | mcp token ALIAS [--policy JSON-FILE] [--expiry 8h] [--allow-write]`
 
-func str(desc string) map[string]any  { return map[string]any{"type": "string", "description": desc} }
-func intg(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
-
-// runMCP serves the Model Context Protocol over stdio for one alias.
+// runMCP serves the Model Context Protocol over stdio for one alias, or
+// manages the approvals of agent writes.
 func runMCP(a *App, args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "approvals":
+			return runMCPApprovals(a, args[1:])
+		case "approve", "reject":
+			return runMCPDecide(a, args[0] == "approve", args[1:])
+		case "token":
+			return runMCPToken(a, args[1:])
+		}
+	}
 	fl := newFlags()
 	allowWrite := fl.Bool("allow-write")
+	noApproval := fl.Bool("no-approval")
+	session := fl.String("session", "")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return usagef("expected `pinion mcp ALIAS [--allow-write]` (configure it as a stdio MCP server in your AI client)")
+		return usagef("expected `pinion %s` (configure it as a stdio MCP server in your AI client)", mcpUsage)
 	}
 	t, err := a.parseTarget(pos[0], true)
 	if err != nil {
@@ -48,236 +49,238 @@ func runMCP(a *App, args []string) error {
 	if t.Bucket != "" {
 		return usagef("expected ALIAS, got %q", pos[0])
 	}
-	s := &mcp.Server{Name: "pinion", Version: version.Version, Tools: a.mcpTools(t, *allowWrite),
-		Instructions: "Tools for the Pinion S3 object storage at " + t.c.Endpoint.String() + ". " +
-			map[bool]string{true: "Writes are enabled; deletes need confirm=true.", false: "Read-only: no tool can change data."}[*allowWrite]}
+	if *noApproval && !*allowWrite {
+		return usagef("--no-approval only makes sense with --allow-write")
+	}
+	if *session == "" {
+		*session = a.Getenv("PINION_AGENT_SESSION")
+	}
+	tools := append(mcp.ReadTools(t.c), a.doctorTool(t))
+	mode := "Read-only: no tool can change data."
+	switch {
+	case *allowWrite && *noApproval:
+		dev, err := t.c.IsDev(a.Ctx)
+		if err != nil {
+			return fmt.Errorf("check the server for --no-approval: %w", err)
+		}
+		if !dev {
+			return usagef("--no-approval is only allowed against development servers (pinion server --dev or pinion dev); approve writes with `pinion mcp approve` instead")
+		}
+		tools = append(tools, mcp.DirectTools(t.c)...)
+		mode = "Writes run immediately (development server, approvals off)."
+	case *allowWrite:
+		tools = append(tools, mcp.GatedTools(t.c, *session)...)
+		mode = "Write tools only record a plan: a person must approve each one before it runs; then check approval_status."
+	}
+	s := &mcp.Server{Name: "pinion", Version: version.Version, Tools: tools,
+		Instructions: "Tools for the Pinion S3 object storage at " + t.c.Endpoint.String() + ". " + mode +
+			" Use search_objects to find objects by tags, metadata, size or age."}
 	return s.Serve(a.Ctx, a.Stdin, a.Stdout)
 }
 
-func decodeArgs(raw json.RawMessage, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return fmt.Errorf("invalid arguments: %w", err)
+func (a *App) doctorTool(t target) mcp.Tool {
+	return mcp.Tool{Name: "doctor", Title: "Diagnose", Description: "Run connectivity, clock, TLS, auth and protection checks with hints.", ReadOnly: true,
+		InputSchema: mcp.Object(map[string]any{}),
+		Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
+			var checks []check
+			a.remoteChecks(t.Alias, func(c check) { checks = append(checks, c) })
+			var b strings.Builder
+			for _, ch := range checks {
+				fmt.Fprintf(&b, "[%s] %s: %s", ch.Status, ch.Name, ch.Message)
+				if ch.Hint != "" && ch.Status != "ok" {
+					fmt.Fprintf(&b, " (hint: %s)", ch.Hint)
+				}
+				b.WriteByte('\n')
+			}
+			return b.String(), map[string]any{"checks": checks}, nil
+		}}
+}
+
+func (a *App) aliasClient(arg string) (*client.Client, error) {
+	t, err := a.parseTarget(arg, true)
+	if err != nil {
+		return nil, err
+	}
+	if t.Bucket != "" {
+		return nil, usagef("expected ALIAS, got %q", arg)
+	}
+	return t.c, nil
+}
+
+func runMCPApprovals(a *App, args []string) error {
+	fl := newFlags()
+	status := fl.String("status", "")
+	pos, err := fl.Parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usagef("expected `pinion mcp approvals ALIAS [--status pending]`")
+	}
+	c, err := a.aliasClient(pos[0])
+	if err != nil {
+		return err
+	}
+	list, err := c.Approvals(a.Ctx, *status)
+	if err != nil {
+		return err
+	}
+	if a.JSON {
+		for _, ap := range list {
+			a.printJSON(a.Stdout, ap)
+		}
+		return nil
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(a.Stdout, "No approval requests.")
+		return nil
+	}
+	tw := tabwriter.NewWriter(a.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSTATUS\tREQUESTER\tCREATED\tSUMMARY")
+	for _, ap := range list {
+		who := ap.RequesterName
+		if who == "" {
+			who = ap.Requester
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", ap.ID, ap.Status, who, ap.Created.Local().Format(time.DateTime), ap.Summary)
+	}
+	return tw.Flush()
+}
+
+func runMCPDecide(a *App, approve bool, args []string) error {
+	verb := map[bool]string{true: "approve", false: "reject"}[approve]
+	pos, err := newFlags().Parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 2 {
+		return usagef("expected `pinion mcp %s ALIAS ID...`", verb)
+	}
+	c, err := a.aliasClient(pos[0])
+	if err != nil {
+		return err
+	}
+	failed := 0
+	for _, id := range pos[1:] {
+		ap, err := c.DecideApproval(a.Ctx, id, approve)
+		if err != nil {
+			a.reportError(err)
+			failed++
+			continue
+		}
+		text := fmt.Sprintf("%s: %s — %s", ap.ID, ap.Status, ap.Summary)
+		switch ap.Status {
+		case "done":
+			text += "\n  " + ap.Result
+		case "failed":
+			text += "\n  error: " + ap.Error
+			failed++
+		}
+		a.emit(ap, text)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d request(s) could not be %sd or failed", failed, verb)
 	}
 	return nil
 }
 
-func jsonText(v any) string {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return string(b)
+func runSearch(a *App, args []string) error {
+	fl := newFlags()
+	limit := fl.String("limit", "100")
+	all := fl.Bool("all")
+	pos, err := fl.Parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 1 {
+		return usagef("expected `pinion %s`", searchUsage)
+	}
+	t, err := a.parseTarget(pos[0], true)
+	if err != nil {
+		return err
+	}
+	if t.Key != "" {
+		return usagef("search takes ALIAS or ALIAS/BUCKET; put key conditions in the query (key^prefix/)")
+	}
+	n := 0
+	if _, err := fmt.Sscan(*limit, &n); err != nil || n < 1 || n > 10000 {
+		return usagef("--limit must be 1-10000")
+	}
+	query := strings.Join(pos[1:], " ")
+	after, found, scanned := "", 0, 0
+	for {
+		res, err := t.c.Search(a.Ctx, t.Bucket, query, n-found, after)
+		if err != nil {
+			return err
+		}
+		scanned += res.Scanned
+		for _, o := range res.Objects {
+			found++
+			if a.JSON {
+				a.printJSON(a.Stdout, o)
+				continue
+			}
+			fmt.Fprintf(a.Stdout, "%s  %8s  %s/%s\n", o.Modified.Local().Format(time.DateTime), humanSize(o.Size), o.Bucket, o.Key)
+		}
+		if !res.Truncated || res.Next == "" || (!*all && found >= n) {
+			if !a.JSON {
+				more := ""
+				if res.Truncated {
+					more = " (more results: raise --limit or pass --all)"
+				}
+				fmt.Fprintf(a.Stderr, "%d match(es), %d object(s) scanned%s\n", found, scanned, more)
+			}
+			return nil
+		}
+		if *all {
+			n = found + 1000
+		}
+		after = res.Next
+	}
 }
 
-func (a *App) mcpTools(t target, allowWrite bool) []mcp.Tool {
-	c := t.c
-	tools := []mcp.Tool{
-		{Name: "list_buckets", Title: "List buckets", Description: "List all buckets.", ReadOnly: true, InputSchema: obj(map[string]any{}),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				bs, err := c.ListBuckets(ctx)
-				if err != nil {
-					return "", nil, err
-				}
-				out := map[string]any{"buckets": bs}
-				return jsonText(out), out, nil
-			}},
-		{Name: "list_objects", Title: "List objects", ReadOnly: true,
-			Description: "List objects and common prefixes in a bucket. Use delimiter \"/\" (default) to browse like folders, or \"\" for a flat listing.",
-			InputSchema: obj(map[string]any{"bucket": str("Bucket name"), "prefix": str("Key prefix"), "delimiter": str("Delimiter (default /)"),
-				"max": intg("Maximum entries (default 100, at most 1000)")}, "bucket"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct {
-					Bucket, Prefix string
-					Delimiter      *string
-					Max            int
-				}
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				delim := "/"
-				if in.Delimiter != nil {
-					delim = *in.Delimiter
-				}
-				if in.Max <= 0 || in.Max > 1000 {
-					in.Max = 100
-				}
-				var objs []client.Object
-				var prefixes []string
-				truncated := false
-				stop := errors.New("stop")
-				err := c.List(ctx, in.Bucket, in.Prefix, delim, func(p client.ListPage) error {
-					prefixes = append(prefixes, p.Prefixes...)
-					for _, o := range p.Objects {
-						if len(objs)+len(prefixes) >= in.Max {
-							truncated = true
-							return stop
-						}
-						objs = append(objs, o)
-					}
-					return nil
-				})
-				if err != nil && !errors.Is(err, stop) {
-					return "", nil, err
-				}
-				out := map[string]any{"objects": objs, "prefixes": prefixes, "truncated": truncated}
-				return jsonText(out), out, nil
-			}},
-		{Name: "stat_object", Title: "Object metadata", Description: "Show size, ETag, content type, metadata and tag count of an object.", ReadOnly: true,
-			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "key": str("Object key")}, "bucket", "key"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct{ Bucket, Key string }
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				oi, err := c.Stat(ctx, in.Bucket, in.Key)
-				if err != nil {
-					return "", nil, err
-				}
-				return jsonText(oi), oi, nil
-			}},
-		{Name: "get_object_text", Title: "Read a text object", ReadOnly: true,
-			Description: "Read a UTF-8 text object (at most maxBytes, default 64 KiB, limit 1 MiB). Binary objects are refused.",
-			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "key": str("Object key"), "maxBytes": intg("Maximum bytes to return")}, "bucket", "key"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct {
-					Bucket, Key string
-					MaxBytes    int
-				}
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				if in.MaxBytes <= 0 || in.MaxBytes > 1<<20 {
-					in.MaxBytes = 64 << 10
-				}
-				rc, oi, err := c.Get(ctx, in.Bucket, in.Key)
-				if err != nil {
-					return "", nil, err
-				}
-				defer rc.Close()
-				b, err := io.ReadAll(io.LimitReader(rc, int64(in.MaxBytes)))
-				if err != nil {
-					return "", nil, err
-				}
-				if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-					return "", nil, fmt.Errorf("%s/%s is not UTF-8 text (%s, %d bytes); use presign_get to download it", in.Bucket, in.Key, oi.ContentType, oi.Size)
-				}
-				suffix := ""
-				if int64(len(b)) < oi.Size {
-					suffix = fmt.Sprintf("\n\n[truncated: %d of %d bytes]", len(b), oi.Size)
-				}
-				return string(b) + suffix, nil, nil
-			}},
-		{Name: "list_versions", Title: "List object versions", Description: "List versions and delete markers under a prefix (versioned buckets).", ReadOnly: true,
-			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "prefix": str("Key prefix")}, "bucket"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct{ Bucket, Prefix string }
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				var vs []client.Version
-				err := c.ListVersions(ctx, in.Bucket, in.Prefix, func(v client.Version) error {
-					if len(vs) < 1000 {
-						vs = append(vs, v)
-					}
-					return nil
-				})
-				if err != nil {
-					return "", nil, err
-				}
-				out := map[string]any{"versions": vs}
-				return jsonText(out), out, nil
-			}},
-		{Name: "presign_get", Title: "Presigned download URL", ReadOnly: true,
-			Description: "Create a time-limited download URL for an object (default 1 hour, at most 7 days). Anyone with the URL can download the object until it expires.",
-			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "key": str("Object key"), "expiresSeconds": intg("Lifetime in seconds")}, "bucket", "key"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct {
-					Bucket, Key    string
-					ExpiresSeconds int
-				}
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				if _, err := c.Stat(ctx, in.Bucket, in.Key); err != nil {
-					return "", nil, err
-				}
-				d := time.Duration(in.ExpiresSeconds) * time.Second
-				if d <= 0 {
-					d = time.Hour
-				}
-				u := c.PresignGet(in.Bucket, in.Key, d)
-				return u, map[string]any{"url": u, "expiresAt": time.Now().Add(d).UTC()}, nil
-			}},
-		{Name: "server_status", Title: "Server status", Description: "Server version, protection level and buckets (needs admin:ServerInfo).", ReadOnly: true,
-			InputSchema: obj(map[string]any{}),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var info map[string]any
-				if err := c.Admin(ctx, http.MethodGet, "/info", nil, nil, &info); err != nil {
-					return "", nil, err
-				}
-				return jsonText(info), info, nil
-			}},
-		{Name: "doctor", Title: "Diagnose", Description: "Run connectivity, clock, TLS, auth and protection checks with hints.", ReadOnly: true,
-			InputSchema: obj(map[string]any{}),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var checks []check
-				a.remoteChecks(t.Alias, func(c check) { checks = append(checks, c) })
-				var b strings.Builder
-				for _, ch := range checks {
-					fmt.Fprintf(&b, "[%s] %s: %s", ch.Status, ch.Name, ch.Message)
-					if ch.Hint != "" && ch.Status != "ok" {
-						fmt.Fprintf(&b, " (hint: %s)", ch.Hint)
-					}
-					b.WriteByte('\n')
-				}
-				return b.String(), map[string]any{"checks": checks}, nil
-			}},
+const searchUsage = `search ALIAS[/BUCKET] QUERY... [--limit 100] [--all]`
+
+// runMCPToken creates temporary credentials for an AI client that speaks
+// MCP over HTTP (POST /pinion/mcp with Authorization: Bearer ...).
+func runMCPToken(a *App, args []string) error {
+	fl := newFlags()
+	policyFile := fl.String("policy", "")
+	expiry := fl.String("expiry", "8h")
+	write := fl.Bool("allow-write")
+	pos, err := fl.Parse(args)
+	if err != nil {
+		return err
 	}
-	if !allowWrite {
-		return tools
+	if len(pos) != 1 {
+		return usagef("expected `pinion mcp token ALIAS [--policy JSON-FILE] [--expiry 8h] [--allow-write]`")
 	}
-	return append(tools,
-		mcp.Tool{Name: "put_object_text", Title: "Write a text object", Description: "Create or overwrite a UTF-8 text object (at most 1 MiB).",
-			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "key": str("Object key"), "text": str("Content"), "contentType": str("Content type (default text/plain; charset=utf-8)")}, "bucket", "key", "text"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct{ Bucket, Key, Text, ContentType string }
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				if len(in.Text) > 1<<20 {
-					return "", nil, errors.New("text is larger than 1 MiB")
-				}
-				if in.ContentType == "" {
-					in.ContentType = "text/plain; charset=utf-8"
-				}
-				res, err := c.PutObject(ctx, in.Bucket, in.Key, strings.NewReader(in.Text), int64(len(in.Text)), client.PutOptions{ContentType: in.ContentType})
-				if err != nil {
-					return "", nil, err
-				}
-				return fmt.Sprintf("Wrote %s/%s (%d bytes, ETag %s).", in.Bucket, in.Key, len(in.Text), res.ETag), map[string]any{"etag": res.ETag}, nil
-			}},
-		mcp.Tool{Name: "delete_object", Title: "Delete an object", Destructive: true,
-			Description: "Delete an object. Without confirm=true this is a dry run that only reports what would be deleted. In buckets with the trash enabled the data stays recoverable (pinion restore).",
-			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "key": str("Object key"), "confirm": map[string]any{"type": "boolean", "description": "Set true to really delete"}}, "bucket", "key"),
-			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
-				var in struct {
-					Bucket, Key string
-					Confirm     bool
-				}
-				if err := decodeArgs(raw, &in); err != nil {
-					return "", nil, err
-				}
-				oi, err := c.Stat(ctx, in.Bucket, in.Key)
-				if err != nil {
-					return "", nil, err
-				}
-				if !in.Confirm {
-					return fmt.Sprintf("Dry run: would delete %s/%s (%d bytes). Call again with confirm=true to delete.", in.Bucket, in.Key, oi.Size),
-						map[string]any{"dryRun": true}, nil
-				}
-				if err := c.Delete(ctx, in.Bucket, in.Key); err != nil {
-					return "", nil, err
-				}
-				return fmt.Sprintf("Deleted %s/%s.", in.Bucket, in.Key), map[string]any{"dryRun": false}, nil
-			}},
-	)
+	c, err := a.aliasClient(pos[0])
+	if err != nil {
+		return err
+	}
+	d, err := time.ParseDuration(*expiry)
+	if err != nil || d < 15*time.Minute || d > 12*time.Hour {
+		return usagef("--expiry must be between 15m and 12h")
+	}
+	var policy []byte
+	if *policyFile != "" {
+		if policy, err = os.ReadFile(*policyFile); err != nil {
+			return err
+		}
+	}
+	creds, err := c.AssumeRole(a.Ctx, d, policy, "mcp")
+	if err != nil {
+		return err
+	}
+	u := *c.Endpoint
+	u.Path = mcp.Path
+	if *write {
+		u.RawQuery = "write=1"
+	}
+	token := mcp.EncodeBearer(creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)
+	out := map[string]any{"url": u.String(), "token": token, "expires": creds.Expiration}
+	a.emit(out, fmt.Sprintf("MCP endpoint : %s\nBearer token : %s\nExpires      : %s\n\nAdd it to your AI client as a Streamable HTTP MCP server with the header\n  Authorization: Bearer <token>\nThe token carries this key's rights (narrowed by --policy) until it expires.",
+		u.String(), token, creds.Expiration.Local().Format(time.DateTime)))
+	return nil
 }

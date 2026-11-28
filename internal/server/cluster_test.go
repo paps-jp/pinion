@@ -252,3 +252,67 @@ func TestDistributedCluster(t *testing.T) {
 		t.Fatal("read of a write made while a node was down")
 	}
 }
+
+// TestClusterApprovalsAndSearch: an approval requested on one node is
+// decided on another (Raft metadata), and search sees writes made on any
+// node.
+func TestClusterApprovalsAndSearch(t *testing.T) {
+	nodes := startCluster(t, 3, 2)
+	ctx := context.Background()
+	adm := func(i int) *client.Client {
+		c, _ := client.New(nodes[i].url, rootUser, rootPass, "us-east-1")
+		return c
+	}
+	if err := adm(0).MakeBucket(ctx, "work"); err != nil {
+		t.Fatal(err)
+	}
+	var u struct{ AccessKey, SecretKey string }
+	if err := adm(0).Admin(ctx, http.MethodPost, "/users", nil, map[string]any{"accessKey": "agent", "policies": []string{"readwrite"}}, &u); err != nil {
+		t.Fatal(err)
+	}
+	var agent *client.Client
+	deadline := time.Now().Add(10 * time.Second)
+	var a client.Approval
+	for {
+		agent, _ = client.New(nodes[1].url, u.AccessKey, u.SecretKey, "us-east-1")
+		var err error
+		a, err = agent.RequestApproval(ctx, "put_object_text", []byte(`{"bucket":"work","key":"plan.txt","text":"go"}`), "")
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("request on node 2: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	var list []client.Approval
+	for time.Now().Before(deadline) {
+		list, _ = adm(2).Approvals(ctx, "pending")
+		if len(list) == 1 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(list) != 1 || list[0].ID != a.ID {
+		t.Fatalf("node 3 does not see the request: %v", list)
+	}
+	if d, err := adm(2).DecideApproval(ctx, a.ID, true); err != nil || d.Status != "done" {
+		t.Fatalf("approve on node 3: %+v %v", d, err)
+	}
+	if got, _ := agent.GetApproval(ctx, a.ID); got.Status != "done" {
+		t.Fatalf("status on node 2: %+v", got)
+	}
+	if err := adm(1).PutTags(ctx, "work", "plan.txt", map[string]string{"state": "approved"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		res, err := adm(0).Search(ctx, "work", "tag.state=approved", 0, "")
+		if err == nil && len(res.Objects) == 1 && res.Objects[0].Key == "plan.txt" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("search on node 1: %+v %v", res, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

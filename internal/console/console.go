@@ -299,6 +299,22 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 		if err = c.Admin(ctx, r.Method, "/users/"+url.PathEscape(parts[1]), nil, body, nil); err == nil {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		}
+	case path == "/search" && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		var res client.SearchResult
+		if res, err = c.Search(ctx, q.Get("bucket"), q.Get("q"), 200, q.Get("after")); err == nil {
+			writeJSON(w, http.StatusOK, res)
+		}
+	case path == "/approvals" && r.Method == http.MethodGet:
+		var list []client.Approval
+		if list, err = c.Approvals(ctx, r.URL.Query().Get("status")); err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
+		}
+	case len(parts) == 3 && parts[0] == "approvals" && (parts[2] == "approve" || parts[2] == "reject") && r.Method == http.MethodPost:
+		var a client.Approval
+		if a, err = c.DecideApproval(ctx, parts[1], parts[2] == "approve"); err == nil {
+			writeJSON(w, http.StatusOK, a)
+		}
 	case path == "/policies":
 		var out any
 		if err = c.Admin(ctx, http.MethodGet, "/policies", nil, nil, &out); err == nil {

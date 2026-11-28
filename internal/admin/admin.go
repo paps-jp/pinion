@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/approval"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/notify"
@@ -68,6 +69,12 @@ type Handler struct {
 		Status(ctx context.Context) map[string]any
 		Remove(ctx context.Context, node string) error
 	}
+
+	// Approvals gates the write tools of AI agents (optional), and
+	// PlanApproval validates and describes a tool call with the
+	// requester's rights.
+	Approvals    *approval.Manager
+	PlanApproval func(ctx context.Context, accessKey, token, tool string, args json.RawMessage) (string, error)
 
 	jobs healJobs
 }
@@ -172,6 +179,10 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		}
 		writeJSON(w, http.StatusOK, info)
 		return nil
+	case res == "approvals":
+		return h.approvals(w, r, id, name, body)
+	case res == "search" && name == "" && m == http.MethodGet:
+		return h.search(w, r, id)
 	case res == "users":
 		return h.users(w, r, id, name, body)
 	case res == "groups":

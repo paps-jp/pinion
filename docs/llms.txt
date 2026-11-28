@@ -14,7 +14,8 @@ Key facts for agents:
 - Replication: `pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2`, `pinion replicate resync|status`, `pinion verify --replica`; protection level 3 = trash + replication on every bucket, 4 = + Object Lock.
 - STS on the S3 port: POST / Action=AssumeRole (signed by an IAM user) or AssumeRoleWithWebIdentity (OpenID ID token; PINION_/MINIO_IDENTITY_OPENID_CONFIG_URL, CLIENT_ID, CLAIM_NAME=policy). Temporary keys start with PTS and need X-Amz-Security-Token. The console offers OpenID single sign-on.
 - Notifications go to webhooks, Kafka or NATS (PINION_/MINIO_NOTIFY_{WEBHOOK,KAFKA,NATS}_*); OTEL_EXPORTER_OTLP_ENDPOINT exports traces, metrics and an audit log (with x-pinion-agent-session).
-- AI agents should use a scoped key (built-in policies `agent-readonly`, `agent-sandbox`) and `pinion mcp ALIAS` (read-only unless `--allow-write`).
+- AI agents should use a scoped key (built-in policies `agent-readonly`, `agent-sandbox`) and `pinion mcp ALIAS` (read-only unless `--allow-write`; even then every write tool only records a plan that a person approves with `pinion mcp approve ALIAS ID`, the console or POST /pinion/admin/v1/approvals/{id}/approve). MCP over HTTP: POST /pinion/mcp with SigV4 or `Authorization: Bearer` from `pinion mcp token ALIAS`.
+- Metadata search: `pinion search ALIAS[/BUCKET] QUERY`, GET /pinion/admin/v1/search?q=, MCP tool search_objects. Query: `tag.NAME=V meta.NAME~"a*" size>1GB modified<7d type~image/* key^prefix/`, AND/OR/NOT/(), operators = != > >= < <= ~ (glob) ^ (prefix) : (contains).
 
 ## Docs
 

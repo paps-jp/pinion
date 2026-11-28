@@ -367,7 +367,7 @@ func runServer(a *App, args []string) error {
 	}()
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
-		OIDC:   idp,
+		OIDC: idp, Dev: *dev,
 		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",

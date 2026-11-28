@@ -3,6 +3,7 @@
 package objmeta
 
 import (
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -20,18 +21,25 @@ type Entry struct {
 	VersionID string
 	// Deleted reports that the latest version is a delete marker.
 	Deleted bool
+	// ContentType, UserMeta and Tags serve metadata search (pinion search);
+	// they are rebuilt from the object metadata like the rest of the index.
+	ContentType string
+	UserMeta    map[string]string
+	Tags        map[string]string
 }
 
 // EntryOf summarizes the latest version of m (which must have versions).
 func EntryOf(m *Meta) Entry {
 	l := m.Versions[0]
-	return Entry{Key: m.Key, Size: l.Size, ETag: l.ETag, ModTime: l.ModTime, Deleted: l.DeleteMarker, VersionID: l.VersionID}
+	return Entry{Key: m.Key, Size: l.Size, ETag: l.ETag, ModTime: l.ModTime, Deleted: l.DeleteMarker, VersionID: l.VersionID,
+		ContentType: l.ContentType, UserMeta: maps.Clone(l.UserMeta), Tags: maps.Clone(l.Tags)}
 }
 
 // Info converts the entry to a listing ObjectInfo.
 func (e Entry) Info(bucket string) storage.ObjectInfo {
 	return storage.ObjectInfo{Bucket: bucket, Key: e.Key, Size: e.Size, ETag: e.ETag, ModTime: e.ModTime,
-		DeleteMarker: e.Deleted, VersionID: e.VersionID, IsLatest: true}
+		DeleteMarker: e.Deleted, VersionID: e.VersionID, IsLatest: true,
+		ContentType: e.ContentType, UserMeta: e.UserMeta, Tags: e.Tags}
 }
 
 // Index is a sorted in-memory key index for one bucket. It is rebuilt from
