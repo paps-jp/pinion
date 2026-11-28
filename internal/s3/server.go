@@ -39,6 +39,13 @@ type Server struct {
 	IAM *iam.Store
 	// Admin serves /pinion/admin/v1 (optional).
 	Admin AdminHandler
+	// CORSAllowAll answers every cross-origin request permissively
+	// (PINION_CORS_ALLOW_ALL=1; development only). Otherwise per-bucket
+	// CORS configurations apply, as in S3.
+	CORSAllowAll bool
+	// TrashDefaultDays enables versioning and the trash preset on every new
+	// bucket (pinion server --trash-default 7d).
+	TrashDefaultDays int
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -103,11 +110,6 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	h.Set("X-Amz-Request-Id", id)
 	h.Set("X-Amz-Id-2", id)
 	h.Set("Accept-Ranges", "bytes")
-	if r.Header.Get("Origin") != "" {
-		// Browser access via presigned URLs; full CORS rules arrive in P1.
-		h.Set("Access-Control-Allow-Origin", "*")
-		h.Set("Access-Control-Expose-Headers", "ETag, x-amz-request-id, x-amz-version-id")
-	}
 	defer func() {
 		lvl := slog.LevelDebug
 		if w.status >= 500 {
@@ -123,9 +125,10 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	q := &request{s: s, w: w, r: r, id: id}
 	q.bucket, q.key = s.route(r)
 	if r.Method == http.MethodOptions {
-		s.preflight(w, r)
+		s.preflightBucket(q)
 		return
 	}
+	s.corsHeaders(q)
 	res, err := s.Auth.Verify(r)
 	if err != nil {
 		q.writeError(err)
@@ -157,17 +160,6 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if err := q.dispatch(); err != nil {
 		q.writeError(err)
 	}
-}
-
-func (s *Server) preflight(w http.ResponseWriter, r *http.Request) {
-	h := w.Header()
-	h.Set("Access-Control-Allow-Origin", "*")
-	h.Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, HEAD")
-	if v := r.Header.Get("Access-Control-Request-Headers"); v != "" {
-		h.Set("Access-Control-Allow-Headers", v)
-	}
-	h.Set("Access-Control-Max-Age", "3600")
-	w.WriteHeader(http.StatusOK)
 }
 
 var healthPaths = map[string]bool{

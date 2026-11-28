@@ -38,6 +38,7 @@ func (a *App) remoteTargets(args []string) ([]target, error) {
 func runMB(a *App, args []string) error {
 	fl := newFlags()
 	ignore := fl.Bool("ignore-existing", "p")
+	trash := fl.String("trash", "")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -57,7 +58,18 @@ func runMB(a *App, args []string) error {
 		if err != nil {
 			return err
 		}
-		a.emit(map[string]any{"status": "ok", "bucket": t.String()}, fmt.Sprintf("Bucket created successfully `%s`.", t))
+		txt := fmt.Sprintf("Bucket created successfully `%s`.", t)
+		days := 0
+		if *trash != "" {
+			if days, err = parseDays(*trash); err != nil {
+				return usagef("--trash: %v", err)
+			}
+			if err := a.setTrash(t, days); err != nil {
+				return err
+			}
+			txt += fmt.Sprintf(" Trash enabled (%d days).", days)
+		}
+		a.emit(map[string]any{"status": "ok", "bucket": t.String(), "trashDays": days}, txt)
 	}
 	return nil
 }

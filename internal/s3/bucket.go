@@ -95,6 +95,9 @@ func (q *request) createBucket() error {
 	if err := q.s.Layer.MakeBucket(q.ctx(), q.bucket); err != nil {
 		return err
 	}
+	if err := q.applyTrashDefault(); err != nil {
+		return err
+	}
 	q.w.Header().Set("Location", "/"+q.bucket)
 	q.w.WriteHeader(http.StatusOK)
 	return nil

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
@@ -42,6 +43,10 @@ type Handler struct {
 	Log   *slog.Logger
 	// Info returns server information for GET /info.
 	Info func(ctx context.Context) map[string]any
+	// Lifecycle runs a lifecycle scan on demand (POST /lifecycle/run).
+	Lifecycle interface {
+		ScanOnce(ctx context.Context, at time.Time) lifecycle.Stats
+	}
 }
 
 type apiError struct {
@@ -152,6 +157,23 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.policies(w, r, id, name, body)
 	case res == "service-accounts":
 		return h.serviceAccounts(w, r, id, name, body)
+	case res == "lifecycle" && name == "run" && m == http.MethodPost:
+		if err := h.allow(id, "admin:Lifecycle"); err != nil {
+			return err
+		}
+		if h.Lifecycle == nil {
+			return errf(http.StatusNotImplemented, "NotImplemented", "", "the lifecycle scanner is not running")
+		}
+		var at time.Time
+		if v := r.URL.Query().Get("at"); v != "" {
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				return errf(http.StatusBadRequest, "InvalidRequest", "Use RFC 3339, e.g. 2026-12-01T00:00:00Z.", "invalid at: %v", err)
+			}
+			at = t
+		}
+		writeJSON(w, http.StatusOK, h.Lifecycle.ScanOnce(r.Context(), at))
+		return nil
 	case res == "config" && name == "backup" && m == http.MethodGet:
 		return h.backup(w, r, id)
 	case res == "config" && name == "restore" && m == http.MethodPost:

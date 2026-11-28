@@ -275,3 +275,68 @@ func TestCLIAdmin(t *testing.T) {
 		t.Fatalf("admin info: %s", out)
 	}
 }
+
+func TestCLITrashRestoreStatus(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	url := startDevServer(t, env)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	dir := t.TempDir()
+	put := func(key, content string) {
+		t.Helper()
+		f := filepath.Join(dir, "f")
+		os.WriteFile(f, []byte(content), 0o644)
+		if code, _, errs := run(t, env, "cp", f, "t/docs/"+key); code != 0 {
+			t.Fatal(errs)
+		}
+	}
+	cat := func(key string) (string, int) {
+		code, out, _ := run(t, env, "cat", "t/docs/"+key)
+		return out, code
+	}
+	if code, out, errs := run(t, env, "mb", "--trash", "7d", "t/docs"); code != 0 || !strings.Contains(out, "Trash enabled (7 days)") {
+		t.Fatalf("mb --trash: %s %s", out, errs)
+	}
+	put("a.txt", "one")
+	put("b.txt", "keep")
+	time.Sleep(30 * time.Millisecond)
+	when := time.Now().UTC().Format(time.RFC3339Nano)
+	time.Sleep(30 * time.Millisecond)
+	put("a.txt", "two")
+	put("new.txt", "new")
+	run(t, env, "rm", "t/docs/b.txt")
+
+	code, out, _ := run(t, env, "restore", "t/docs", "--at", when, "--dry-run", "-o", "json")
+	lines := jsonLines(t, out)
+	if code != 0 || len(lines) != 4 || lines[3]["changed"].(float64) != 3 {
+		t.Fatalf("restore --dry-run: %s", out)
+	}
+	if got, _ := cat("a.txt"); got != "two" {
+		t.Fatalf("dry run changed data: %q", got)
+	}
+	if code, _, errs := run(t, env, "restore", "t/docs", "--at", when); code != 0 {
+		t.Fatalf("restore: %s", errs)
+	}
+	if got, _ := cat("a.txt"); got != "one" {
+		t.Fatalf("a.txt = %q", got)
+	}
+	if got, _ := cat("b.txt"); got != "keep" {
+		t.Fatalf("b.txt = %q", got)
+	}
+	if _, code := cat("new.txt"); code == 0 {
+		t.Fatal("new.txt should not exist at that time")
+	}
+	if code, out, _ := run(t, env, "trash", "info", "t/docs", "-o", "json"); code != 0 || jsonLines(t, out)[0]["trashDays"].(float64) != 7 {
+		t.Fatalf("trash info: %s", out)
+	}
+	run(t, env, "mb", "t/plain")
+	code, out, _ = run(t, env, "status", "t", "-o", "json")
+	if code != 0 || !strings.Contains(out, `"trashDays":7`) || !strings.Contains(out, "pinion trash enable t/plain") {
+		t.Fatalf("status: %s", out)
+	}
+	if code, _, errs := run(t, env, "lifecycle", "run", "t"); code != 0 {
+		t.Fatalf("lifecycle run: %s", errs)
+	}
+	if code, _, _ := run(t, env, "restore", "t/plain", "--ago", "1h"); code != 1 {
+		t.Fatal("restore on an unversioned bucket must fail")
+	}
+}

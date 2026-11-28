@@ -736,3 +736,42 @@ func (c *Client) Admin(ctx context.Context, method, path string, h http.Header, 
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
+
+// GetLifecycle returns the lifecycle XML, or nil when none is configured.
+func (c *Client) GetLifecycle(ctx context.Context, bucket string) ([]byte, error) {
+	body, found, err := c.BucketSubresource(ctx, bucket, "lifecycle")
+	if err != nil || !found {
+		return nil, err
+	}
+	return body, nil
+}
+
+// PutLifecycle stores a lifecycle configuration (XML).
+func (c *Client) PutLifecycle(ctx context.Context, bucket string, xmlDoc []byte) error {
+	sum := md5.Sum(xmlDoc)
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"lifecycle": {""}}, h, xmlDoc, nil)
+}
+
+// DeleteLifecycle removes the lifecycle configuration.
+func (c *Client) DeleteLifecycle(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodDelete, bucket, "", url.Values{"lifecycle": {""}}, nil, nil, nil)
+}
+
+// CopyVersion performs a server-side copy of a specific source version.
+func (c *Client) CopyVersion(ctx context.Context, srcBucket, srcKey, srcVersion, dstBucket, dstKey string) error {
+	src := auth.URIEncode("/"+srcBucket+"/"+srcKey, false)
+	if srcVersion != "" {
+		src += "?versionId=" + url.QueryEscape(srcVersion)
+	}
+	return c.doXML(ctx, http.MethodPut, dstBucket, dstKey, nil, http.Header{"X-Amz-Copy-Source": {src}}, nil, nil)
+}
+
+// DeleteVersion deletes one object version permanently ("" = latest semantics).
+func (c *Client) DeleteVersion(ctx context.Context, bucket, key, versionID string) error {
+	var q url.Values
+	if versionID != "" {
+		q = url.Values{"versionId": {versionID}}
+	}
+	return c.doXML(ctx, http.MethodDelete, bucket, key, q, nil, nil, nil)
+}

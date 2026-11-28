@@ -19,6 +19,7 @@ import (
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
@@ -37,9 +38,15 @@ type Config struct {
 	Domains         []string
 	Buckets         []string
 	SeedDir         string
-	Fsync           bool
-	EventLog        bool
-	Log             *slog.Logger
+	// ScannerInterval is the lifecycle scan period (default 1h).
+	ScannerInterval time.Duration
+	// TrashDefaultDays enables the trash preset on every new bucket.
+	TrashDefaultDays int
+	// CORSAllowAll answers every cross-origin request (development).
+	CORSAllowAll bool
+	Fsync        bool
+	EventLog     bool
+	Log          *slog.Logger
 }
 
 // Instance is an assembled server.
@@ -47,6 +54,7 @@ type Instance struct {
 	Layer   *storage.ClusterLayer
 	Handler *s3.Server
 	IAM     *iam.Store
+	Scanner *lifecycle.Scanner
 	Drive   string
 	Started time.Time
 }
@@ -129,9 +137,13 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 		Log:     cfg.Log,
 		Events:  events,
 		IAM:     store,
+
+		CORSAllowAll:     cfg.CORSAllowAll,
+		TrashDefaultDays: cfg.TrashDefaultDays,
 	}
-	in := &Instance{Layer: layer, Handler: h, IAM: store, Drive: root, Started: time.Now()}
-	h.Admin = &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Info: func(ctx context.Context) map[string]any {
+	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
+	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Started: time.Now()}
+	h.Admin = &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {
 		return in.Info(ctx, cfg.Region)
 	}}
 	for _, b := range cfg.Buckets {

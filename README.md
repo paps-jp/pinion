@@ -67,6 +67,20 @@ pinion migrate sync minio local --remove   # 切り替え直前に差分だけ�
 
 引き継げる項目と手順の詳細は [docs/migration-from-minio.md](docs/migration-from-minio.md) にあります。
 
+## データ保護（ゴミ箱・時刻を指定した復元・保護レベル）
+
+```sh
+pinion mb --trash 7d local/docs              # 削除・上書きしたデータを 7 日間残すバケットを作る（バージョニングと自動削除）
+pinion trash enable local/photos --days 30   # 既存のバケットにゴミ箱を付ける
+pinion restore local/docs --at 2026-11-28T09:00 --dry-run   # その時刻の状態に戻すと何が変わるかを確認
+pinion restore local/docs --ago 1h                          # 1 時間前の状態に巻き戻す（パイプラインのやり直しに）
+pinion status local                          # 保護レベルと、次に取るべき手順を表示
+```
+
+- `pinion server --trash-default 7d`（または `PINION_TRASH_DEFAULT`）を付けて起動すると、新しく作るバケットすべてでゴミ箱が有効になります。
+- ライフサイクル：Expiration（Days / Date / ExpiredObjectDeleteMarker）、NoncurrentVersionExpiration（NoncurrentDays / NewerNoncurrentVersions）、AbortIncompleteMultipartUpload、Prefix・タグ・サイズでの絞り込みに対応しています。走査の間隔は `PINION_SCANNER_INTERVAL`（既定は 1 時間）で変えられ、`pinion lifecycle run local` ですぐに実行することもできます。
+- CORS はバケットごとのルール（PutBucketCors）で判定します。開発用に、すべて許可する `PINION_CORS_ALLOW_ALL=1` も用意しています。
+
 ## ユーザーと権限（IAM）
 
 ```sh
@@ -92,10 +106,11 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
 - **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
+- **ライフサイクル・CORS**：Get・Put・DeleteBucketLifecycleConfiguration、Get・Put・DeleteBucketCors、ルールに沿った事前確認（preflight）と応答ヘッダー
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：Lifecycle・CORS・TLS・Console（P1）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：TLS・Console（P1）、ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

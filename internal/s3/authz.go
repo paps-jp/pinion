@@ -195,6 +195,10 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketGetActions[sub], b, q.getBucketPolicy}, nil
 		case sub == "policyStatus":
 			return op{bucketGetActions[sub], b, q.getBucketPolicyStatus}, nil
+		case sub == "lifecycle":
+			return op{bucketGetActions[sub], b, q.getBucketLifecycle}, nil
+		case sub == "cors":
+			return op{bucketGetActions[sub], b, q.getBucketCORS}, nil
 		case sub != "":
 			action := bucketGetActions[sub]
 			if action == "" {
@@ -215,6 +219,10 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketPutActions[sub], b, q.putBucketVersioning}, nil
 		case "policy":
 			return op{bucketPutActions[sub], b, q.putBucketPolicy}, nil
+		case "lifecycle":
+			return op{bucketPutActions[sub], b, q.putBucketLifecycle}, nil
+		case "cors":
+			return op{bucketPutActions[sub], b, q.putBucketCORS}, nil
 		}
 		return op{}, s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
 	case http.MethodDelete:
@@ -223,6 +231,10 @@ func (q *request) resolveBucket() (op, error) {
 			return op{"s3:DeleteBucket", b, q.deleteBucket}, nil
 		case "policy":
 			return op{bucketDeleteActions[sub], b, q.deleteBucketPolicy}, nil
+		case "lifecycle":
+			return op{bucketDeleteActions[sub], b, q.deleteBucketLifecycle}, nil
+		case "cors":
+			return op{bucketDeleteActions[sub], b, q.deleteBucketCORS}, nil
 		}
 		if action, ok := bucketDeleteActions[sub]; ok {
 			return op{action, b, func() error {

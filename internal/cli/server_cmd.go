@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -166,6 +167,7 @@ func runServer(a *App, args []string) error {
 	consoleAddr := fl.String("console-address", "")
 	certsDir := fl.String("certs-dir", "", "S")
 	noAlias := fl.Bool("no-alias")
+	trashDefault := fl.String("trash-default", a.env("PINION_TRASH_DEFAULT"))
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -219,12 +221,25 @@ func runServer(a *App, args []string) error {
 		fsync = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "on")
 	}
 
+	trashDays := 0
+	if *trashDefault != "" {
+		if trashDays, err = parseDays(*trashDefault); err != nil {
+			return usagef("--trash-default: %v", err)
+		}
+	}
+	scanEvery := time.Hour
+	if v := a.env("PINION_SCANNER_INTERVAL"); v != "" {
+		if scanEvery, err = time.ParseDuration(v); err != nil {
+			return usagef("PINION_SCANNER_INTERVAL: %v", err)
+		}
+	}
 	ctx, stop := signal.NotifyContext(a.Ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	inst, err := server.New(ctx, server.Config{
 		Drives: drives, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 	})
 	if err != nil {
 		return err
@@ -242,6 +257,7 @@ func runServer(a *App, args []string) error {
 	}
 	a.printBanner(inst, url, user, pass, credSource, *dev, aliasSet)
 
+	go inst.Scanner.Run(ctx)
 	hs := &http.Server{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(ln) }()
@@ -293,4 +309,21 @@ func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource str
 	if aliasSet {
 		fmt.Fprintln(w, "  Next step  : pinion mb local/my-bucket   (alias \"local\" points to this server)")
 	}
+}
+
+// parseDays parses "7", "7d" or "168h" as a number of days.
+func parseDays(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if strings.HasSuffix(v, "h") {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 24*time.Hour || d%(24*time.Hour) != 0 {
+			return 0, fmt.Errorf("%q is not a whole number of days", v)
+		}
+		return int(d / (24 * time.Hour)), nil
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(v, "d"))
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("%q is not a positive number of days (e.g. 7d)", v)
+	}
+	return n, nil
 }
