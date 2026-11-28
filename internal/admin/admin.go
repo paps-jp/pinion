@@ -6,6 +6,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -18,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -75,6 +77,9 @@ type Handler struct {
 	// PlanApproval validates and describes a tool call with the
 	// requester's rights.
 	Approvals *approval.Manager
+	// IAMSync waits until the IAM changes made on this node are committed
+	// to the cluster (nil on a single node).
+	IAMSync func(ctx context.Context) error
 	// Plugins reports and reloads the WASM and gRPC plugins (optional).
 	Plugins interface {
 		Status() []plugin.Status
@@ -128,6 +133,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // ServeAdmin implements s3.AdminHandler.
 func (h *Handler) ServeAdmin(w http.ResponseWriter, r *http.Request, id iam.Identity, body io.Reader, requestID string) {
 	w.Header().Set("X-Amz-Request-Id", requestID)
+	if h.IAMSync != nil && r.Method != http.MethodGet && changesIAM(r.URL.Path) {
+		h.serveIAMChange(w, r, id, body)
+		return
+	}
 	if err := h.route(w, r, id, body); err != nil {
 		e := mapErr(err)
 		if e.Status >= 500 {
@@ -135,6 +144,80 @@ func (h *Handler) ServeAdmin(w http.ResponseWriter, r *http.Request, id iam.Iden
 		}
 		writeJSON(w, e.Status, map[string]any{"error": e})
 	}
+}
+
+// serveIAMChange runs a change of users, groups, policies or service
+// accounts in a cluster and answers once it is committed. When another node
+// changed the IAM state at the same time, the local store already holds the
+// winning state, so the request is simply run again on top of it.
+func (h *Handler) serveIAMChange(w http.ResponseWriter, r *http.Request, id iam.Identity, body io.Reader) {
+	raw, err := io.ReadAll(io.LimitReader(body, 1<<20+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": errf(http.StatusBadRequest, "InvalidRequest", "", "%v", err)})
+		return
+	}
+	for attempt := 1; ; attempt++ {
+		buf := &bufferedResponse{h: w.Header()}
+		if err := h.route(buf, r, id, bytes.NewReader(raw)); err != nil {
+			e := mapErr(err)
+			writeJSON(w, e.Status, map[string]any{"error": e})
+			return
+		}
+		if buf.status < 300 {
+			if err := h.IAMSync(r.Context()); err != nil {
+				if errors.Is(err, ErrIAMConflict) && attempt < 5 {
+					time.Sleep(time.Duration(attempt*attempt*10+mrand.IntN(20)) * time.Millisecond)
+					continue
+				}
+				status, code := http.StatusServiceUnavailable, "NotReplicated"
+				if errors.Is(err, ErrIAMConflict) {
+					status, code = http.StatusConflict, "ConcurrentChange"
+				}
+				writeJSON(w, status, map[string]any{"error": errf(status, code, "Repeat the request.", "%v", err)})
+				return
+			}
+		}
+		w.WriteHeader(max(buf.status, 200))
+		_, _ = w.Write(buf.body.Bytes())
+		return
+	}
+}
+
+// ErrIAMConflict reports an IAM change that lost to a concurrent change
+// made on another node of the cluster.
+var ErrIAMConflict = errors.New("another node changed users or policies at the same time; repeat the request")
+
+// changesIAM reports admin paths whose non-GET requests change the IAM state.
+func changesIAM(path string) bool {
+	rest := strings.TrimPrefix(path, Prefix+"/")
+	for _, p := range []string{"users", "groups", "policies", "service-accounts", "config/restore"} {
+		if rest == p || strings.HasPrefix(rest, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// bufferedResponse holds a response until the IAM change is replicated.
+type bufferedResponse struct {
+	h      http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.h }
+
+func (b *bufferedResponse) WriteHeader(code int) {
+	if b.status == 0 {
+		b.status = code
+	}
+}
+
+func (b *bufferedResponse) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		b.status = http.StatusOK
+	}
+	return b.body.Write(p)
 }
 
 func (h *Handler) allow(id iam.Identity, action string) error {

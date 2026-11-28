@@ -323,3 +323,67 @@ func TestClusterApprovalsAndSearch(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// TestClusterIAMConcurrentChanges: users created at the same time on every
+// node are either committed everywhere or refused with 409 (never lost).
+func TestClusterIAMConcurrentChanges(t *testing.T) {
+	nodes := startCluster(t, 3, 2)
+	ctx := context.Background()
+	var mu sync.Mutex
+	created := map[string]bool{}
+	conflicts := 0
+	var wg sync.WaitGroup
+	for n := range nodes {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			c, _ := client.New(nodes[n].url, rootUser, rootPass, "us-east-1")
+			for i := 0; i < 8; i++ {
+				name := fmt.Sprintf("u%d-%d", n, i)
+				err := c.Admin(ctx, http.MethodPost, "/users", nil, map[string]any{"accessKey": name, "policies": []string{"readonly"}}, nil)
+				mu.Lock()
+				switch {
+				case err == nil:
+					created[name] = true
+				case strings.Contains(err.Error(), "ConcurrentChange"):
+					conflicts++
+				default:
+					t.Errorf("create %s on node %d: %v", name, n+1, err)
+				}
+				mu.Unlock()
+			}
+		}(n)
+	}
+	wg.Wait()
+	t.Logf("%d users created, %d conflicts", len(created), conflicts)
+	if len(created) == 0 {
+		t.Fatal("no user was created")
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for n := range nodes {
+		c, _ := client.New(nodes[n].url, rootUser, rootPass, "us-east-1")
+		for {
+			var out struct {
+				Users []struct{ AccessKey string } `json:"users"`
+			}
+			err := c.Admin(ctx, http.MethodGet, "/users", nil, nil, &out)
+			have := map[string]bool{}
+			for _, u := range out.Users {
+				have[u.AccessKey] = true
+			}
+			missing := 0
+			for name := range created {
+				if !have[name] {
+					missing++
+				}
+			}
+			if err == nil && missing == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("node %d lacks %d acknowledged users (%v)", n+1, missing, err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}

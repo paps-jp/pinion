@@ -146,6 +146,7 @@ type Instance struct {
 	// Distributed pool state (nil on a single node).
 	cluster  *cluster
 	dev      bool
+	iamRepl  *iamReplicator
 	chaosCtl *chaosControl
 	// localDrives maps pool-wide drive indexes owned by this node to the
 	// index in chaos.
@@ -285,19 +286,19 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	if cfg.EventLog {
 		events = ext.LogSink{Logger: cfg.Log}
 	}
+	var iamRepl *iamReplicator
+	if cl != nil && cl.raft != nil {
+		iamRepl = newIAMReplicator(cl, cl.meta.committedRev("iam"))
+	}
 	store, err := iam.Open(iam.Options{
 		Path:          filepath.Join(root, ".pinion.sys", "config", "iam.json"),
 		Mirrors:       mirrors,
 		RootAccessKey: cfg.RootUser, RootSecretKey: cfg.RootPassword, OldRootSecret: cfg.RootPasswordOld,
-		OnSave: func(sealed []byte) {
-			if cl != nil && cl.raft != nil {
-				// Replicate through the metadata log (asynchronously: the
-				// store lock is held here and the log applies to the store).
-				go func() {
-					if err := cl.setMeta(context.Background(), "iam", sealed); err != nil {
-						cl.log.Warn("IAM change not replicated", "err", err)
-					}
-				}()
+		OnSave: func(sealed []byte, rev int64) {
+			// Replicated by the cluster's IAM worker (asynchronously: the
+			// store lock is held here and the log applies to the store).
+			if r := iamRepl; r != nil {
+				r.save(sealed, rev)
 			}
 		},
 	})
@@ -360,7 +361,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	h.Events = ext.MultiSink{h.Events, repl}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
-	in := &Instance{dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
+	in := &Instance{iamRepl: iamRepl, dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval,
 		cluster: cl, localDrives: lay.localDrives}
 	if cl != nil {
@@ -428,6 +429,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	adm.PlanApproval = in.planApproval(cfg.Region)
 	if in.Plugins != nil {
 		adm.Plugins = in.Plugins
+	}
+	if iamRepl != nil {
+		adm.IAMSync = iamRepl.wait
 	}
 	h.MCP = in.mcpHTTP(cfg.Region)
 	h.Dev = cfg.Dev
@@ -727,6 +731,9 @@ func (in *Instance) Close() {
 // Start runs the background workers (lifecycle scanner, notification
 // delivery) until ctx is done.
 func (in *Instance) Start(ctx context.Context) {
+	if in.iamRepl != nil {
+		go in.iamRepl.run(ctx)
+	}
 	go in.Scanner.Run(ctx)
 	fresh := map[string]bool{}
 	if in.Erasure != nil {

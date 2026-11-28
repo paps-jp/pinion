@@ -103,7 +103,7 @@ type Store struct {
 	mu      sync.RWMutex
 	path    string
 	mirrors []string
-	onSave  func(sealed []byte)
+	onSave  func(sealed []byte, rev int64)
 	rootAK  string
 	rootSK  string
 	st      State
@@ -121,7 +121,7 @@ type Options struct {
 	Mirrors []string
 	// OnSave receives the sealed state after every change (multi-node
 	// deployments forward it to the other nodes). It must not block.
-	OnSave        func(sealed []byte)
+	OnSave        func(sealed []byte, rev int64)
 	RootAccessKey string
 	RootSecretKey string
 	OldRootSecret string // previous root secret, to re-encrypt after a change
@@ -286,7 +286,7 @@ func (s *Store) saveLocked() error {
 		return err
 	}
 	if s.onSave != nil {
-		s.onSave(ct)
+		s.onSave(ct, s.st.Rev)
 	}
 	return s.persistLocked(ct)
 }

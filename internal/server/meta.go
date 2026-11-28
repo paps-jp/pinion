@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,12 +29,65 @@ import (
 const (
 	metaSet    = 1
 	metaDelete = 2
+	// metaCAS sets a key only if its committed revision is the proposal's
+	// base revision (IAM: concurrent changes on two nodes conflict instead
+	// of overwriting each other).
+	metaCAS = 3
 )
+
+// casResult is the outcome of a node's last compare-and-swap proposal.
+type casResult struct {
+	rev int64
+	ok  bool
+}
+
+// applyInfo describes an applied command.
+type applyInfo struct {
+	cas      bool
+	proposer string
+	rev      int64
+}
+
+func revKey(key string) string { return key + "#rev" }
+
+func encodeCASCmd(key string, val []byte, base, rev int64, proposer string) []byte {
+	e := proto.NewEncoder(len(key) + len(val) + 48)
+	e.Uint64(1, metaCAS)
+	e.String(2, key)
+	e.BytesField(3, val)
+	e.Uint64(4, uint64(base))
+	e.Uint64(5, uint64(rev))
+	e.String(6, proposer)
+	return e.Bytes()
+}
 
 type metaFSM struct {
 	mu      sync.RWMutex
 	kv      map[string][]byte
-	onApply func(key string, val []byte)
+	onApply func(key string, val []byte, info applyInfo)
+	results map[string]casResult // proposer -> last CAS outcome
+}
+
+// committedRev returns the revision recorded for key by CAS commands.
+func (f *metaFSM) committedRev(key string) int64 {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.revLocked(key)
+}
+
+func (f *metaFSM) revLocked(key string) int64 {
+	b := f.kv[revKey(key)]
+	if len(b) != 8 {
+		return 0
+	}
+	return int64(binary.BigEndian.Uint64(b))
+}
+
+// casResult returns the outcome of proposer's last CAS command.
+func (f *metaFSM) casResult(proposer string) casResult {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.results[proposer]
 }
 
 func encodeMetaCmd(op int, key string, val []byte) []byte {
@@ -46,8 +100,9 @@ func encodeMetaCmd(op int, key string, val []byte) []byte {
 
 func (f *metaFSM) Apply(e raft.Entry) {
 	var op int
-	var key string
+	var key, proposer string
 	var val []byte
+	var base, rev int64
 	if proto.Decode(e.Data, func(fl proto.Field) error {
 		switch fl.Num {
 		case 1:
@@ -56,23 +111,45 @@ func (f *metaFSM) Apply(e raft.Entry) {
 			key = fl.String()
 		case 3:
 			val = append([]byte(nil), fl.B...)
+		case 4:
+			base = int64(fl.U)
+		case 5:
+			rev = int64(fl.U)
+		case 6:
+			proposer = fl.String()
 		}
 		return nil
 	}) != nil {
 		return
 	}
 	f.mu.Lock()
+	info := applyInfo{}
 	switch op {
 	case metaSet:
 		f.kv[key] = val
 	case metaDelete:
 		delete(f.kv, key)
 		val = nil
+	case metaCAS:
+		if f.results == nil {
+			f.results = map[string]casResult{}
+		}
+		if f.revLocked(key) != base {
+			f.results[proposer] = casResult{rev: rev}
+			f.mu.Unlock()
+			return // stale: based on an older committed state
+		}
+		f.kv[key] = val
+		var rb [8]byte
+		binary.BigEndian.PutUint64(rb[:], uint64(rev))
+		f.kv[revKey(key)] = rb[:]
+		f.results[proposer] = casResult{rev: rev, ok: true}
+		info = applyInfo{cas: true, proposer: proposer, rev: rev}
 	}
 	cb := f.onApply
 	f.mu.Unlock()
 	if cb != nil {
-		cb(key, val)
+		cb(key, val, info)
 	}
 }
 
@@ -123,7 +200,11 @@ func (f *metaFSM) Restore(b []byte) error {
 	f.mu.Unlock()
 	if cb != nil {
 		for k, v := range kv {
-			cb(k, v)
+			info := applyInfo{}
+			if len(kv[revKey(k)]) == 8 {
+				info = applyInfo{cas: true, rev: int64(binary.BigEndian.Uint64(kv[revKey(k)]))}
+			}
+			cb(k, v, info)
 		}
 	}
 	return nil
@@ -222,12 +303,12 @@ func (c *cluster) clientFor(id string) *rpc.Client {
 // storage pool is loaded (nodes join the group while the pool waits for
 // them); replicated values reach the instance once it exists.
 func (c *cluster) startRaft(dir string, boot raft.Config, fsync bool) error {
-	c.meta = &metaFSM{kv: map[string][]byte{}, onApply: func(key string, val []byte) {
+	c.meta = &metaFSM{kv: map[string][]byte{}, onApply: func(key string, val []byte, info applyInfo) {
 		in := c.inst.Load()
 		if in == nil {
 			return // applied by attach once the instance exists
 		}
-		c.applyMeta(in, key, val)
+		c.applyMeta(in, key, val, info)
 	}}
 	c.transport = &raftTransport{c: c, queues: map[string]chan []byte{}, stop: make(chan struct{})}
 	node, err := raft.StartNode(raft.NodeConfig{
@@ -373,11 +454,20 @@ func staticConfig(nodes []string) raft.Config {
 }
 
 // applyMeta applies one replicated value to the instance.
-func (c *cluster) applyMeta(in *Instance, key string, val []byte) {
-	if key == "iam" && len(val) > 0 {
-		if _, err := in.IAM.ImportSealed(val, true); err != nil {
-			c.log.Warn("could not apply the replicated IAM state", "err", err)
-		}
+func (c *cluster) applyMeta(in *Instance, key string, val []byte, info applyInfo) {
+	if key != "iam" || len(val) == 0 {
+		return
+	}
+	r := in.iamRepl
+	if info.cas && info.proposer == c.nodes[c.self] && r != nil && r.ownCommit(info.rev) {
+		return // our own change: the local store already has it (or newer)
+	}
+	if _, err := in.IAM.ImportSealed(val, true); err != nil {
+		c.log.Warn("could not apply the replicated IAM state", "err", err)
+		return
+	}
+	if r != nil {
+		r.imported(info.rev)
 	}
 }
 
@@ -385,7 +475,7 @@ func (c *cluster) applyMeta(in *Instance, key string, val []byte) {
 func (c *cluster) attach(in *Instance) {
 	c.inst.Store(in)
 	if v, ok := c.meta.get("iam"); ok {
-		c.applyMeta(in, "iam", v)
+		c.applyMeta(in, "iam", v, applyInfo{cas: true, rev: c.meta.committedRev("iam")})
 	}
 }
 
