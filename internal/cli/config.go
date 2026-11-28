@@ -21,6 +21,10 @@ type Alias struct {
 	AccessKey string `json:"accessKey"`
 	SecretKey string `json:"secretKey"`
 	Region    string `json:"region,omitempty"`
+	// CAFile adds a trusted CA (e.g. the self-signed dev certificate).
+	CAFile string `json:"caFile,omitempty"`
+	// Insecure skips TLS verification (development only).
+	Insecure bool `json:"insecure,omitempty"`
 }
 
 type configFile struct {
@@ -142,6 +146,9 @@ func (a *App) parseTarget(arg string, mustRemote bool) (target, error) {
 		if ok {
 			c, err := client.New(al.URL, al.AccessKey, al.SecretKey, al.Region)
 			if err != nil {
+				return target{}, err
+			}
+			if err := c.SetTLS(al.CAFile, al.Insecure || a.Insecure); err != nil {
 				return target{}, err
 			}
 			b, k, _ := strings.Cut(rest, "/")

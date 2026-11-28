@@ -20,6 +20,16 @@ type Scanner struct {
 	Now func() time.Time
 
 	mu sync.Mutex // one scan at a time
+
+	totalsMu sync.Mutex
+	totals   Stats
+}
+
+// Totals returns the cumulative statistics since start.
+func (s *Scanner) Totals() Stats {
+	s.totalsMu.Lock()
+	defer s.totalsMu.Unlock()
+	return s.totals
 }
 
 // Stats summarizes one scan.
@@ -88,6 +98,14 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 		st.Buckets++
 		s.scanBucket(ctx, b.Name, cfg.Versioning, lc, at, &st)
 	}
+	s.totalsMu.Lock()
+	s.totals.Buckets = st.Buckets
+	s.totals.ExpiredObjects += st.ExpiredObjects
+	s.totals.ExpiredNoncurrent += st.ExpiredNoncurrent
+	s.totals.RemovedDeleteMarkers += st.RemovedDeleteMarkers
+	s.totals.AbortedUploads += st.AbortedUploads
+	s.totals.Errors += st.Errors
+	s.totalsMu.Unlock()
 	return st
 }
 

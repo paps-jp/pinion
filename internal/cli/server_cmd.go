@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,7 +144,7 @@ func localURL(addr string) string {
 
 // registerLocalAlias points the "local" alias at this server unless the user
 // already uses that name for a different URL.
-func (a *App) registerLocalAlias(url, user, pass string) (bool, error) {
+func (a *App) registerLocalAlias(url, user, pass, caFile string) (bool, error) {
 	cf, err := a.loadConfig()
 	if err != nil {
 		return false, err
@@ -151,7 +152,7 @@ func (a *App) registerLocalAlias(url, user, pass string) (bool, error) {
 	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url {
 		return false, nil
 	}
-	cf.Aliases["local"] = Alias{URL: url, AccessKey: user, SecretKey: pass}
+	cf.Aliases["local"] = Alias{URL: url, AccessKey: user, SecretKey: pass, CAFile: caFile}
 	return true, a.saveConfig(cf)
 }
 
@@ -165,15 +166,13 @@ func runServer(a *App, args []string) error {
 	region := fl.String("region", a.env("PINION_REGION", "MINIO_REGION", "MINIO_SITE_REGION"))
 	logLevel := fl.String("log-level", a.env("PINION_LOG_LEVEL"))
 	consoleAddr := fl.String("console-address", "")
-	certsDir := fl.String("certs-dir", "", "S")
+	certsDir := fl.String("certs-dir", a.env("PINION_CERTS_DIR", "MINIO_CERTS_DIR"), "S")
+	selfSigned := fl.Bool("tls")
 	noAlias := fl.Bool("no-alias")
 	trashDefault := fl.String("trash-default", a.env("PINION_TRASH_DEFAULT"))
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
-	}
-	if *certsDir != "" {
-		return errors.New("TLS (--certs-dir) is not supported yet; it is planned for P1. Terminate TLS in a reverse proxy for now")
 	}
 	if *addr == "" {
 		*addr = ":9000"
@@ -240,6 +239,8 @@ func runServer(a *App, args []string) error {
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
+		MetricsAuth:  metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
+		MetricsToken: a.env("PINION_PROMETHEUS_TOKEN"),
 	})
 	if err != nil {
 		return err
@@ -248,19 +249,33 @@ func runServer(a *App, args []string) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", *addr, err)
 	}
+	tlsCfg, tlsInfo, caFile, err := a.serverTLS(*certsDir, *selfSigned, *dev)
+	if err != nil {
+		return err
+	}
 	url := localURL(ln.Addr().String())
+	if tlsCfg != nil {
+		url = "https" + strings.TrimPrefix(url, "http")
+	}
 	aliasSet := false
 	if !*noAlias {
-		if aliasSet, err = a.registerLocalAlias(url, user, pass); err != nil {
+		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile); err != nil {
 			log.Warn("could not register the \"local\" alias", "err", err)
 		}
 	}
-	a.printBanner(inst, url, user, pass, credSource, *dev, aliasSet)
+	a.printBanner(inst, url, user, pass, credSource, *dev, aliasSet, tlsInfo)
 
 	go inst.Scanner.Run(ctx)
 	hs := &http.Server{Handler: inst.Handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute}
 	errc := make(chan error, 1)
-	go func() { errc <- hs.Serve(ln) }()
+	go func() {
+		if tlsCfg != nil {
+			hs.TLSConfig = tlsCfg
+			errc <- hs.ServeTLS(ln, "", "")
+			return
+		}
+		errc <- hs.Serve(ln)
+	}()
 	select {
 	case err := <-errc:
 		return err
@@ -275,13 +290,16 @@ func runServer(a *App, args []string) error {
 	return nil
 }
 
-func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource string, dev, aliasSet bool) {
+func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource string, dev, aliasSet bool, tlsInfo string) {
 	prot := inst.Protection()
 	if a.JSON {
 		v := map[string]any{
 			"status": "ready", "version": version.Version, "endpoint": url, "dataDir": inst.Drive,
 			"rootUser": user, "credentials": credSource, "dev": dev,
 			"health": url + "/minio/health/ready", "protectionLevel": prot.Level,
+		}
+		if tlsInfo != "" {
+			v["tls"] = tlsInfo
 		}
 		if dev {
 			v["rootPassword"] = pass
@@ -299,6 +317,9 @@ func (a *App) printBanner(inst *server.Instance, url, user, pass, credSource str
 	}
 	fmt.Fprintf(w, "  S3 API     : %s\n", url)
 	fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
+	if tlsInfo != "" {
+		fmt.Fprintf(w, "  TLS        : %s\n", tlsInfo)
+	}
 	fmt.Fprintf(w, "  Root user  : %s\n", user)
 	if dev || strings.HasSuffix(credSource, "(generated)") {
 		fmt.Fprintf(w, "  Password   : %s\n", pass)
@@ -326,4 +347,68 @@ func parseDays(v string) (int, error) {
 		return 0, fmt.Errorf("%q is not a positive number of days (e.g. 7d)", v)
 	}
 	return n, nil
+}
+
+// serverTLS resolves the TLS setup: PINION_TLS_CERT/PINION_TLS_KEY, then
+// --certs-dir (MinIO layout), then <config>/certs if present, then a
+// self-signed development certificate with --tls. It returns the CA file
+// clients should trust for self-signed certificates.
+func (a *App) serverTLS(certsDir string, selfSigned, dev bool) (*tls.Config, string, string, error) {
+	var files server.TLSFiles
+	found := false
+	caFile := ""
+	switch {
+	case a.env("PINION_TLS_CERT") != "" || a.env("PINION_TLS_KEY") != "":
+		files = server.TLSFiles{Cert: a.env("PINION_TLS_CERT"), Key: a.env("PINION_TLS_KEY")}
+		found = true
+	case certsDir != "":
+		f, ok, err := server.FindCerts(certsDir)
+		if err != nil {
+			return nil, "", "", err
+		}
+		if !ok {
+			return nil, "", "", fmt.Errorf("no public.crt/private.key in %s", certsDir)
+		}
+		files, found = f, true
+	default:
+		if f, ok, err := server.FindCerts(filepath.Join(a.configDir(), "certs")); err != nil {
+			return nil, "", "", err
+		} else if ok {
+			files, found = f, true
+		}
+	}
+	if !found && selfSigned {
+		dir := filepath.Join(a.configDir(), "certs-dev")
+		f, err := server.SelfSigned(dir)
+		if err != nil {
+			return nil, "", "", err
+		}
+		files, found, caFile = f, true, f.Cert
+		if !dev {
+			a.logger("").Warn("using a self-signed certificate; use --certs-dir with a real certificate in production")
+		}
+	}
+	if !found {
+		return nil, "", "", nil
+	}
+	cfg, leaf, err := server.TLSConfig(files)
+	if err != nil {
+		return nil, "", "", err
+	}
+	info := fmt.Sprintf("%s (expires %s, sha256 %s...)", files.Cert, leaf.NotAfter.Format("2006-01-02"), server.Fingerprint(leaf)[:16])
+	if days := time.Until(leaf.NotAfter).Hours() / 24; days < 30 {
+		a.logger("").Warn("the TLS certificate expires soon", "days", int(days), "file", files.Cert)
+	}
+	return cfg, info, caFile, nil
+}
+
+// metricsAuth picks the metrics authentication mode.
+func metricsAuth(typ, token string) string {
+	switch {
+	case typ == "public":
+		return "public"
+	case token != "":
+		return "bearer"
+	}
+	return ""
 }

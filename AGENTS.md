@@ -41,6 +41,9 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/admin` | admin API `/pinion/admin/v1` (JSON, OpenAPI in `openapi.json`, copy in `docs/api/`) |
 | `internal/migrate` | `pinion migrate` (plan/run/sync, `--versions all`) |
 | `internal/lifecycle` | lifecycle rules (S3 XML) and the background scanner; trash preset |
+| `internal/apply` | `pinion apply` / `diff` (declarative config) |
+| `internal/yamlite` | YAML subset parser for pinion.yaml (stdlib only) |
+| `internal/metrics` | Prometheus text exposition, disk usage per OS |
 | `internal/ext` | extension points (backend registry, event sinks) — experimental |
 | `internal/s3err` | S3 error codes with machine-readable hints |
 | `internal/client` | minimal S3 client used by the CLI |

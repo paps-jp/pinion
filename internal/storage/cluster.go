@@ -409,3 +409,26 @@ func (c *ClusterLayer) ListObjectVersions(ctx context.Context, bucket, prefix, d
 	}
 	return res, nil
 }
+
+// UsageReporter is implemented by backends that can report bucket usage
+// cheaply (from their index).
+type UsageReporter interface {
+	BucketUsage(bucket string) (objects, bytes int64, err error)
+}
+
+// BucketUsage returns the number and size of current objects in a bucket.
+func (c *ClusterLayer) BucketUsage(bucket string) (objects, bytes int64, err error) {
+	for _, s := range c.sets {
+		u, ok := s.(UsageReporter)
+		if !ok {
+			continue
+		}
+		o, b, err := u.BucketUsage(bucket)
+		if err != nil {
+			return 0, 0, err
+		}
+		objects += o
+		bytes += b
+	}
+	return objects, bytes, nil
+}

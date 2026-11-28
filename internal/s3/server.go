@@ -19,6 +19,7 @@ import (
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -46,6 +47,15 @@ type Server struct {
 	// TrashDefaultDays enables versioning and the trash preset on every new
 	// bucket (pinion server --trash-default 7d).
 	TrashDefaultDays int
+
+	// Metrics records S3 request metrics (optional).
+	Metrics *metrics.S3
+	// MetricsAuth is "public" (no auth), "bearer" (MetricsToken) or ""
+	// (SigV4-signed requests by root or admin:Prometheus).
+	MetricsAuth  string
+	MetricsToken string
+	// ExtraMetrics adds server-level gauges (usage, drives, ...).
+	ExtraMetrics func(ctx context.Context, w *metrics.Writer)
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -62,6 +72,7 @@ type request struct {
 	key    string
 	auth   *auth.Result
 	ident  iam.Identity
+	api    string // metrics label
 }
 
 func (q *request) ctx() context.Context { return q.r.Context() }
@@ -110,7 +121,19 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	h.Set("X-Amz-Request-Id", id)
 	h.Set("X-Amz-Id-2", id)
 	h.Set("Accept-Ranges", "bytes")
+	var q *request
 	defer func() {
+		if q != nil && s.Metrics != nil {
+			api := q.api
+			if api == "" {
+				api = "unknown"
+			}
+			var rx int64
+			if q.auth != nil && q.auth.Body != nil {
+				rx = q.auth.Body.BytesRead()
+			}
+			s.Metrics.Observe(api, w.status, time.Since(start), rx, w.bytes)
+		}
 		lvl := slog.LevelDebug
 		if w.status >= 500 {
 			lvl = slog.LevelWarn
@@ -122,7 +145,11 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if s.serveHealth(w, r) {
 		return
 	}
-	q := &request{s: s, w: w, r: r, id: id}
+	if metricsPaths[r.URL.Path] {
+		s.serveMetrics(w, r, id)
+		return
+	}
+	q = &request{s: s, w: w, r: r, id: id}
 	q.bucket, q.key = s.route(r)
 	if r.Method == http.MethodOptions {
 		s.preflightBucket(q)
@@ -153,7 +180,7 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			q.writeError(s3err.AccessDenied.WithHint("The admin API requires a signed request."))
 			return
 		}
-		q.bucket, q.key = "", ""
+		q.bucket, q.key, q.api = "", "", "admin"
 		s.Admin.ServeAdmin(w, r, q.ident, res.Body, id)
 		return
 	}
@@ -206,6 +233,10 @@ func (q *request) dispatch() error {
 	o, err := q.resolve()
 	if err != nil {
 		return err
+	}
+	q.api = strings.TrimPrefix(o.action, "s3:")
+	if o.action == "" {
+		q.api = "DeleteObjects"
 	}
 	if err := q.authorize(o.action, o.resource); err != nil {
 		return err
@@ -326,4 +357,50 @@ func (q *request) emit(name string, oi storage.ObjectInfo) {
 		Name: name, Bucket: q.bucket, Key: oi.Key, Size: oi.Size, ETag: oi.ETag,
 		Time: time.Now().UTC(), RequestID: q.id, AccessKey: q.auth.AccessKey,
 	})
+}
+
+var metricsPaths = map[string]bool{
+	"/pinion/metrics": true, "/minio/v2/metrics/cluster": true, "/minio/v2/metrics/node": true, "/minio/v2/metrics/bucket": true,
+}
+
+// serveMetrics serves the Prometheus endpoint.
+func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request, id string) {
+	q := &request{s: s, w: w, r: r, id: id}
+	switch s.MetricsAuth {
+	case "public":
+	case "bearer":
+		if s.MetricsToken == "" || r.Header.Get("Authorization") != "Bearer "+s.MetricsToken {
+			q.writeError(s3err.AccessDenied.WithHint("Send `Authorization: Bearer <PINION_PROMETHEUS_TOKEN>`."))
+			return
+		}
+	default:
+		res, err := s.Auth.Verify(r)
+		if err != nil {
+			q.writeError(err)
+			return
+		}
+		q.auth = res
+		if res.Anonymous {
+			q.writeError(s3err.AccessDenied.WithHint("Metrics need a signed request, PINION_PROMETHEUS_TOKEN (bearer) or PINION_PROMETHEUS_AUTH_TYPE=public."))
+			return
+		}
+		ok := s.IAM == nil
+		if s.IAM != nil {
+			if ident, found := s.IAM.Identity(res.AccessKey); found {
+				ok = ident.Root || s.IAM.Authorize(ident, iam.Request{Action: "admin:Prometheus", Resource: "arn:pinion:admin:::*"}) == iam.Allow
+			}
+		}
+		if !ok {
+			q.writeError(s3err.AccessDenied.WithHint("Attach a policy that allows admin:Prometheus."))
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	mw := metrics.NewWriter(w)
+	if s.Metrics != nil {
+		s.Metrics.Write(mw)
+	}
+	if s.ExtraMetrics != nil {
+		s.ExtraMetrics(r.Context(), mw)
+	}
 }

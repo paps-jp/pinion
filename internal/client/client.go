@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
@@ -16,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -774,4 +777,71 @@ func (c *Client) DeleteVersion(ctx context.Context, bucket, key, versionID strin
 		q = url.Values{"versionId": {versionID}}
 	}
 	return c.doXML(ctx, http.MethodDelete, bucket, key, q, nil, nil, nil)
+}
+
+// SetTLS trusts the PEM certificates in caFile (in addition to the system
+// roots) or, with insecure, skips verification (development only).
+func (c *Client) SetTLS(caFile string, insecure bool) error {
+	if caFile == "" && !insecure {
+		return nil
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // opt-in
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return fmt.Errorf("read CA file: %w", err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return fmt.Errorf("no certificates found in %s", caFile)
+		}
+		cfg.RootCAs = pool
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = cfg
+	c.HTTP = &http.Client{Transport: tr}
+	return nil
+}
+
+// GetBucketPolicy returns the bucket policy JSON, or nil when none is set.
+func (c *Client) GetBucketPolicy(ctx context.Context, bucket string) ([]byte, error) {
+	body, found, err := c.BucketSubresource(ctx, bucket, "policy")
+	if err != nil || !found {
+		return nil, err
+	}
+	return body, nil
+}
+
+// PutBucketPolicy stores a bucket policy.
+func (c *Client) PutBucketPolicy(ctx context.Context, bucket string, policy []byte) error {
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"policy": {""}}, http.Header{"Content-Type": {"application/json"}}, policy, nil)
+}
+
+// DeleteBucketPolicy removes the bucket policy.
+func (c *Client) DeleteBucketPolicy(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodDelete, bucket, "", url.Values{"policy": {""}}, nil, nil, nil)
+}
+
+// GetCORS returns the CORS configuration XML, or nil when none is set.
+func (c *Client) GetCORS(ctx context.Context, bucket string) ([]byte, error) {
+	body, found, err := c.BucketSubresource(ctx, bucket, "cors")
+	if err != nil || !found {
+		return nil, err
+	}
+	return body, nil
+}
+
+// PutCORS stores a CORS configuration (XML).
+func (c *Client) PutCORS(ctx context.Context, bucket string, xmlDoc []byte) error {
+	sum := md5.Sum(xmlDoc)
+	h := http.Header{"Content-Md5": {base64.StdEncoding.EncodeToString(sum[:])}, "Content-Type": {"application/xml"}}
+	return c.doXML(ctx, http.MethodPut, bucket, "", url.Values{"cors": {""}}, h, xmlDoc, nil)
+}
+
+// DeleteCORS removes the CORS configuration.
+func (c *Client) DeleteCORS(ctx context.Context, bucket string) error {
+	return c.doXML(ctx, http.MethodDelete, bucket, "", url.Values{"cors": {""}}, nil, nil, nil)
 }

@@ -103,3 +103,16 @@ func (x *index) load(es []entry) {
 	x.e = es
 	x.mu.Unlock()
 }
+
+// usage sums the latest, non-deleted versions.
+func (x *index) usage() (objects, bytes int64) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	for _, e := range x.e {
+		if !e.Deleted {
+			objects++
+			bytes += e.Size
+		}
+	}
+	return objects, bytes
+}

@@ -67,6 +67,20 @@ pinion migrate sync minio local --remove   # 切り替え直前に差分だけ�
 
 引き継げる項目と手順の詳細は [docs/migration-from-minio.md](docs/migration-from-minio.md) にあります。
 
+## 運用（TLS・メトリクス・診断・宣言的な設定）
+
+```sh
+pinion server /data --certs-dir /etc/pinion/certs   # public.crt / private.key（MinIO と同じ配置）。PINION_TLS_CERT / PINION_TLS_KEY でも指定できます
+pinion server --dev --tls                           # 開発用の自己署名証明書を自動で作り、alias "local" から信頼します
+pinion doctor local                                 # 疎通・認証・時刻のずれ・TLS の期限・保護レベル・ディスクの空きを診断
+pinion diff  -f pinion.yaml local                   # 宣言した状態との差分を表示
+pinion apply -f pinion.yaml local                   # 差分を適用（何度実行しても結果は同じ）
+```
+
+- メトリクス：`/pinion/metrics` と、MinIO と同じパスの `/minio/v2/metrics/{cluster,node}` で Prometheus 形式を出力します。認証は、既定では SigV4（root か `admin:Prometheus`）、`PINION_PROMETHEUS_TOKEN` を設定すると Bearer トークン、`PINION_PROMETHEUS_AUTH_TYPE=public` で認証なしになります。主なダッシュボード向けに、MinIO と同じ名前（`minio_s3_requests_total` など）でも出力します。
+- `pinion.yaml` の形式は [docs/schema/pinion.schema.json](docs/schema/pinion.schema.json)（JSON Schema）にあります。管理するのは書いてあるものだけで、書いていないものは削除しません。
+- CLI は自己署名の証明書向けに `--insecure` と、alias ごとの `caFile` に対応しています。
+
 ## データ保護（ゴミ箱・時刻を指定した復元・保護レベル）
 
 ```sh
@@ -110,7 +124,7 @@ pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：TLS・Console（P1）、ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：Console（P1）、ストレージクラスの移行（Transition）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

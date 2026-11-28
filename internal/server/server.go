@@ -20,6 +20,7 @@ import (
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
+	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
@@ -44,6 +45,10 @@ type Config struct {
 	TrashDefaultDays int
 	// CORSAllowAll answers every cross-origin request (development).
 	CORSAllowAll bool
+	// Metrics endpoint authentication: "public", "bearer" (with token) or
+	// "" (signed requests).
+	MetricsAuth  string
+	MetricsToken string
 	Fsync        bool
 	EventLog     bool
 	Log          *slog.Logger
@@ -140,9 +145,13 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 
 		CORSAllowAll:     cfg.CORSAllowAll,
 		TrashDefaultDays: cfg.TrashDefaultDays,
+		Metrics:          metrics.NewS3(),
+		MetricsAuth:      cfg.MetricsAuth,
+		MetricsToken:     cfg.MetricsToken,
 	}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
 	in := &Instance{Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Started: time.Now()}
+	h.ExtraMetrics = in.writeMetrics
 	h.Admin = &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {
 		return in.Info(ctx, cfg.Region)
 	}}
@@ -224,3 +233,34 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 
 // ShutdownTimeout bounds graceful shutdown.
 const ShutdownTimeout = 10 * time.Second
+
+// writeMetrics adds server-level gauges to the Prometheus output.
+func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
+	w.Gauge("pinion_build_info", "Build information.", 1, "version", version.Version, "commit", version.Commit)
+	w.Gauge("pinion_protection_level", "Data protection level 0-4 (docs/design-study.md 7.4).", float64(in.Protection().Level))
+	w.Gauge("pinion_iam_users", "Number of IAM users.", float64(len(in.IAM.ListUsers())))
+	if total, free, err := metrics.DiskUsage(in.Drive); err == nil {
+		w.Gauge("pinion_drive_total_bytes", "Drive capacity.", float64(total), "drive", in.Drive)
+		w.Gauge("pinion_drive_free_bytes", "Free bytes on the drive.", float64(free), "drive", in.Drive)
+		w.Gauge("minio_node_drive_total_bytes", "Drive capacity (MinIO-compatible name).", float64(total), "drive", in.Drive)
+		w.Gauge("minio_node_drive_free_bytes", "Free bytes (MinIO-compatible name).", float64(free), "drive", in.Drive)
+	}
+	bs, _ := in.Layer.ListBuckets(ctx)
+	w.Gauge("pinion_buckets", "Number of buckets.", float64(len(bs)))
+	for _, b := range bs {
+		o, n, err := in.Layer.BucketUsage(b.Name)
+		if err != nil {
+			continue
+		}
+		w.Gauge("pinion_bucket_objects", "Current objects in the bucket.", float64(o), "bucket", b.Name)
+		w.Gauge("pinion_bucket_usage_bytes", "Bytes of current objects in the bucket.", float64(n), "bucket", b.Name)
+		w.Gauge("minio_bucket_usage_object_total", "Objects in the bucket (MinIO-compatible name).", float64(o), "bucket", b.Name)
+		w.Gauge("minio_bucket_usage_total_bytes", "Bucket size (MinIO-compatible name).", float64(n), "bucket", b.Name)
+	}
+	t := in.Scanner.Totals()
+	w.Counter("pinion_lifecycle_expired_objects_total", "Current versions expired by lifecycle rules.", float64(t.ExpiredObjects))
+	w.Counter("pinion_lifecycle_expired_noncurrent_total", "Non-current versions purged.", float64(t.ExpiredNoncurrent))
+	w.Counter("pinion_lifecycle_delete_markers_removed_total", "Expired delete markers removed.", float64(t.RemovedDeleteMarkers))
+	w.Counter("pinion_lifecycle_aborted_uploads_total", "Incomplete multipart uploads aborted.", float64(t.AbortedUploads))
+	w.Counter("pinion_lifecycle_errors_total", "Lifecycle scan errors.", float64(t.Errors))
+}

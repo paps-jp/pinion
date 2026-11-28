@@ -989,3 +989,13 @@ func renameRetry(src, dst string) error {
 	}
 	return err
 }
+
+// BucketUsage implements storage.UsageReporter.
+func (s *Set) BucketUsage(bucket string) (objects, bytes int64, err error) {
+	b, err := s.getBucket(bucket)
+	if err != nil {
+		return 0, 0, err
+	}
+	o, n := b.idx.usage()
+	return o, n, nil
+}

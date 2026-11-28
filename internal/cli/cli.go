@@ -38,6 +38,8 @@ type Env struct {
 type App struct {
 	Env
 	JSON bool
+	// Insecure skips TLS certificate verification for remote targets.
+	Insecure bool
 }
 
 type command struct {
@@ -64,6 +66,9 @@ func init() {
 		{"restore", "restore ALIAS/BUCKET[/PREFIX] --at TIME | --ago 1h [--dry-run]", "Rewind objects to their state at a point in time", runRestore},
 		{"lifecycle", "lifecycle get|set|rm ALIAS/BUCKET [FILE] | lifecycle run ALIAS [--at TIME]", "Manage lifecycle rules (expiration)", runLifecycle},
 		{"status", "status ALIAS", "Show the protection level and the next steps to improve it", runStatus},
+		{"apply", "apply -f pinion.yaml ALIAS [--plan]", "Apply a declarative configuration (buckets, policies, users, groups)", runApply},
+		{"diff", "diff -f pinion.yaml ALIAS", "Show what `pinion apply` would change", runDiff},
+		{"doctor", "doctor [ALIAS] [--data-dir DIR] [--port 9000]", "Diagnose connectivity, clocks, TLS, protection and local disks", runDoctor},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
 		{"version", "version | version enable|suspend|info ALIAS/BUCKET", "Print version information, or manage bucket versioning", runVersion},
 	}
@@ -98,6 +103,8 @@ func Main(args []string, env Env) int {
 			}
 		case "--output=json", "-o=json":
 			a.JSON = true
+		case "--insecure":
+			a.Insecure = true
 		default:
 			rest = append(rest, args[i])
 		}
@@ -140,7 +147,7 @@ func (a *App) printUsage(w io.Writer) {
 	for _, c := range commands {
 		fmt.Fprintf(w, "  pinion %-10s %s\n", c.name, c.summary)
 	}
-	fmt.Fprint(w, "\nGlobal flags:\n  --output json   machine-readable output (one JSON document per line)\n\n"+
+	fmt.Fprint(w, "\nGlobal flags:\n  --output json   machine-readable output (one JSON document per line)\n  --insecure      skip TLS certificate verification (development only)\n\n"+
 		"Quick start:\n  pinion server            # start a server; registers the alias \"local\"\n"+
 		"  pinion mb local/photos   # create a bucket\n  pinion cp a.jpg local/photos/\n")
 }

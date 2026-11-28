@@ -340,3 +340,102 @@ func TestCLITrashRestoreStatus(t *testing.T) {
 		t.Fatal("restore on an unversioned bucket must fail")
 	}
 }
+
+func TestCLITLSDoctorApply(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir(), "CI_SECRET": "ci-secret-value-123"}}
+	url := startDevServer(t, env, "--tls")
+	if !strings.HasPrefix(url, "https://") {
+		t.Fatalf("--tls endpoint: %s", url)
+	}
+	env.vars["MC_HOST_t"] = strings.Replace(url, "https://", "https://"+devUser+":"+devPassword+"@", 1)
+	if code, _, errs := run(t, env, "ls", "t"); code == 0 {
+		t.Fatalf("self-signed certificate accepted without trust: %s", errs)
+	}
+	if code, _, errs := run(t, env, "--insecure", "wait", "--timeout", "5s", url); code != 0 {
+		t.Fatalf("wait --insecure: %s", errs)
+	}
+	ca := filepath.Join(env.vars["PINION_CONFIG_DIR"], "certs-dev", "public.crt")
+	if code, _, errs := run(t, env, "wait", "--ca", ca, "--timeout", "5s", url); code != 0 {
+		t.Fatalf("wait --ca: %s", errs)
+	}
+
+	// doctor
+	_, out, errs := run(t, env, "--insecure", "doctor", "t", "--data-dir", t.TempDir(), "-o", "json")
+	status := map[string]string{}
+	for _, c := range jsonLines(t, out) {
+		status[c["check"].(string)] = c["status"].(string)
+		// The free space of the machine running the tests is not under test.
+		if c["status"] == "fail" && c["check"] != "disk-space" {
+			t.Errorf("doctor check failed: %v (%s)", c, errs)
+		}
+	}
+	for k, want := range map[string]string{"reachable": "ok", "auth": "ok", "tls": "ok", "clock": "ok", "protection": "warn", "data-dir": "ok", "iam": "warn"} {
+		if status[k] != want {
+			t.Errorf("doctor %s = %q, want %q (%s)", k, status[k], want, out)
+		}
+	}
+
+	// apply / diff
+	cfg := filepath.Join(t.TempDir(), "pinion.yaml")
+	writeCfg := func(cors string) {
+		os.WriteFile(cfg, []byte(`version: 1
+policies:
+  - name: ci-write
+    document:
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Action: ["s3:PutObject", "s3:GetObject"]
+          Resource: ["arn:aws:s3:::artifacts/*"]
+users:
+  - accessKey: ci-bot
+    secretKeyEnv: CI_SECRET
+    policies: [ci-write]
+groups:
+  - name: readers
+    members: [ci-bot]
+    policies: [readonly]
+buckets:
+  - name: artifacts
+    trash: 7d
+    lifecycle:
+      - id: ci-cleanup
+        prefix: ci/
+        expireDays: 14
+  - name: site
+    policy: public-read
+    cors:
+      - origins: [`+cors+`]
+        methods: [GET]
+`), 0o644)
+	}
+	writeCfg("https://app.example.test")
+	code, out, errs := run(t, env, "--insecure", "diff", "-f", cfg, "t", "-o", "json")
+	lines := jsonLines(t, out)
+	if code != 0 || lines[len(lines)-1]["changes"].(float64) < 8 {
+		t.Fatalf("diff: %s %s", out, errs)
+	}
+	if code, out, errs := run(t, env, "--insecure", "apply", "-f", cfg, "t"); code != 0 || !strings.Contains(out, "change(s) applied") {
+		t.Fatalf("apply: %s %s", out, errs)
+	}
+	code, out, _ = run(t, env, "--insecure", "apply", "-f", cfg, "t", "-o", "json")
+	lines = jsonLines(t, out)
+	if code != 0 || lines[len(lines)-1]["changes"].(float64) != 0 {
+		t.Fatalf("second apply is not a no-op: %s", out)
+	}
+	writeCfg("https://other.example.test")
+	code, out, _ = run(t, env, "--insecure", "diff", "-f", cfg, "t", "-o", "json")
+	lines = jsonLines(t, out)
+	if code != 0 || len(lines) != 2 || lines[0]["type"] != "cors" {
+		t.Fatalf("diff after edit: %s", out)
+	}
+	if code, out, _ := run(t, env, "--insecure", "trash", "info", "t/artifacts", "-o", "json"); code != 0 || jsonLines(t, out)[0]["trashDays"].(float64) != 7 {
+		t.Fatalf("trash from apply: %s", out)
+	}
+	if code, out, _ := run(t, env, "--insecure", "admin", "user", "info", "t", "ci-bot", "-o", "json"); code != 0 || !strings.Contains(out, "ci-write") {
+		t.Fatalf("user from apply: %s", out)
+	}
+	if code, _, errs := run(t, env, "--insecure", "apply", "-f", cfg+".missing", "t"); code == 0 {
+		t.Fatalf("missing file accepted: %s", errs)
+	}
+}

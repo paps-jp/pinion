@@ -564,6 +564,7 @@ func runWait(a *App, args []string) error {
 	timeout := fl.String("timeout", "60s")
 	interval := fl.String("interval", "250ms")
 	fl.Bool("ready") // accepted for readability: `pinion wait --ready URL`
+	caFile := fl.String("ca", "")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -593,6 +594,9 @@ func runWait(a *App, args []string) error {
 	c, err := client.New(endpoint, "", "", "")
 	if err != nil {
 		return usagef("%v", err)
+	}
+	if err := c.SetTLS(*caFile, a.Insecure); err != nil {
+		return err
 	}
 	start := time.Now()
 	deadline := start.Add(to)
