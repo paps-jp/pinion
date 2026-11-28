@@ -143,8 +143,14 @@ func TestNodesReplicateRestartAndSnapshot(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		proposeRetry(t, net, fmt.Sprintf("v%d", i))
 	}
+	// A retried proposal may be committed twice (the first attempt timed
+	// out but still went through), so compare logs instead of lengths.
+	last := func(id, want string) bool {
+		v := fsms[id].get()
+		return len(v) > 0 && v[len(v)-1] == want
+	}
 	for _, id := range boot.Voters {
-		waitFor(t, id+" applies v49", func() bool { v := fsms[id].get(); return len(v) == 50 && v[49] == "v49" })
+		waitFor(t, id+" applies v49", func() bool { return last(id, "v49") })
 	}
 	// Stop c, keep writing (the others compact their logs), restart c from
 	// its own disk: it catches up through a snapshot.
@@ -160,11 +166,10 @@ func TestNodesReplicateRestartAndSnapshot(t *testing.T) {
 	delete(net.down, "c")
 	net.mu.Unlock()
 	_, fsms["c"] = startTestNode(t, net, dir, "c", boot)
-	waitFor(t, "c catches up", func() bool { v := fsms["c"].get(); return len(v) == 100 && v[99] == "v99" })
-	for i := range 100 {
-		if fsms["c"].get()[i] != fsms["a"].get()[i] {
-			t.Fatalf("entry %d differs", i)
-		}
+	waitFor(t, "a and b apply v99", func() bool { return last("a", "v99") && last("b", "v99") })
+	waitFor(t, "c catches up", func() bool { return last("c", "v99") })
+	if a, c := fsms["a"].get(), fsms["c"].get(); strings.Join(a, ",") != strings.Join(c, ",") {
+		t.Fatalf("c's state differs from a's: %d vs %d entries", len(c), len(a))
 	}
 	// Restart everyone from disk: the state comes back.
 	for _, id := range boot.Voters {
@@ -175,6 +180,6 @@ func TestNodesReplicateRestartAndSnapshot(t *testing.T) {
 	}
 	proposeRetry(t, net, "after-restart")
 	for _, id := range boot.Voters {
-		waitFor(t, id+" after restart", func() bool { v := fsms[id].get(); return len(v) == 101 && v[100] == "after-restart" })
+		waitFor(t, id+" after restart", func() bool { return last(id, "after-restart") })
 	}
 }
