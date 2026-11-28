@@ -35,6 +35,23 @@ func startErasure(t *testing.T, drives []string) (*server.Instance, *httptest.Se
 	return inst, ts
 }
 
+// removeAllRetry removes a directory, retrying while Windows still holds
+// files open.
+func removeAllRetry(t *testing.T, dir string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := os.RemoveAll(dir)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("remove %s: %v", dir, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestErasureDriveLoss(t *testing.T) {
 	base := t.TempDir()
 	var drives []string
@@ -103,8 +120,13 @@ func TestErasureDriveLoss(t *testing.T) {
 	}
 
 	// Restart with the two drives replaced by empty disks: they are formatted
-	// as replacements and the data is still served.
+	// as replacements and the data is still served. (On Windows the running
+	// server may have kept files open, so the removal is finished here.)
 	ts.Close()
+	inst.Close()
+	for _, d := range []string{drives[0], drives[2]} {
+		removeAllRetry(t, d)
+	}
 	inst, ts = startErasure(t, drives)
 	if len(inst.Erasure.FreshDrives) != 2 {
 		t.Fatalf("fresh drives: %v", inst.Erasure.FreshDrives)
