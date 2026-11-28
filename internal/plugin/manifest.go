@@ -35,6 +35,15 @@ type Manifest struct {
 	Permissions Permissions       `json:"permissions"`
 	Limits      Limits            `json:"limits"`
 	OnError     string            `json:"on_error,omitempty"`
+	// Build is how `pinion plugin dev` and `pinion plugin test` build the
+	// plugin (ignored by the server).
+	Build *Build `json:"build,omitempty"`
+}
+
+// Build describes a plugin's build command.
+type Build struct {
+	Command []string          `json:"command"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 
 // Permissions declares what a plugin may touch.

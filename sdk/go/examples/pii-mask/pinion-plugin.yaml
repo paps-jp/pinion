@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: pii-mask
+version: 1.0.0
+api: transform/v1
+runtime: wasm
+entry: plugin.wasm
+description: Masks e-mail addresses, phone numbers and card numbers in text.
+on_error: fail-closed
+build:
+  command: [go, build, -buildmode=c-shared, -o, plugin.wasm, .]
+  env: {GOOS: wasip1, GOARCH: wasm, CGO_ENABLED: "0"}

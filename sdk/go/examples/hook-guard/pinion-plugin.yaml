@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: hook-guard
+version: 1.0.0
+api: hook/v1
+runtime: wasm
+entry: plugin.wasm
+description: Denies blocked file extensions and oversized objects.
+on_error: fail-closed
+config:
+  blocked_extensions: ".exe,.bat,.ps1"
+  max_size: "104857600"
+build:
+  command: [go, build, -buildmode=c-shared, -o, plugin.wasm, .]
+  env: {GOOS: wasip1, GOARCH: wasm, CGO_ENABLED: "0"}

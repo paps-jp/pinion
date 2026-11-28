@@ -132,6 +132,12 @@ pinion events retry local                                     # DLQ に入った
   pinion plugin status local
   ```
   契約は [docs/plugins/abi-v1.md](docs/plugins/abi-v1.md)、マニフェストの形式は [docs/schema/pinion-plugin.schema.json](docs/schema/pinion-plugin.schema.json)（`pinion plugin validate` で検査できます）です。
+- **プラグインの開発**：Go・TypeScript（Node.js と AssemblyScript）・Rust の SDK（[sdk/](sdk/)、どれも標準ライブラリだけ）と、ひな形・開発サーバー・適合テストを用意しています。サンプル（サムネイル、個人情報のマスク、Slack 通知、外部 KMS など 9 個）は CI で適合テストを通しています。
+  ```sh
+  pinion plugin new guard --type hook --lang go   # --lang rust / ts、--type transform / sink / kms
+  cd guard && pinion plugin test                  # ビルド・適合テスト・pinion-plugin.test.yaml の例
+  pinion plugin dev                               # 変更するたびに作り直して読み込み直す開発サーバー
+  ```
 
 ## 観測（OpenTelemetry）
 

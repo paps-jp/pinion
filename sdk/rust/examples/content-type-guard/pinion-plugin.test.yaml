@@ -1,0 +1,10 @@
+cases:
+  - name: allows images
+    write: {bucket: media, key: a.png, size: 10, content_type: image/png}
+    expect: {allow: true}
+  - name: allows PDF with parameters
+    write: {bucket: media, key: a.pdf, size: 10, content_type: "application/pdf; charset=binary"}
+    expect: {allow: true}
+  - name: denies scripts
+    write: {bucket: media, key: a.js, size: 10, content_type: text/javascript}
+    expect: {allow: false, reason_contains: "is not allowed"}

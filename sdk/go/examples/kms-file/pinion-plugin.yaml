@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: kms-file
+version: 1.0.0
+api: kms/v1
+runtime: grpc
+entry: ./kms-file
+description: Seals object keys with a master key from KMS_FILE_MASTER_KEY.
+on_error: fail-closed
+permissions:
+  secrets: [KMS_FILE_MASTER_KEY]
+build:
+  command: [go, build, -o, kms-file, .]

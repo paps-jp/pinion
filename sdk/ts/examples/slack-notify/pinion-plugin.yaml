@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: slack-notify
+version: 1.0.0
+api: event-target/v1
+runtime: grpc
+entry: node
+args: [index.mjs]
+description: Posts bucket events to a Slack incoming webhook.
+on_error: fail-open
+config:
+  prefix: "Pinion events:"
+permissions:
+  secrets: [SLACK_WEBHOOK_URL]

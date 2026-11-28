@@ -254,7 +254,7 @@ pinion events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS
 Plugins: WASM and gRPC extensions (status, reload), CLI plugins (pinion-<name> on PATH) and manifests.
 
 ```
-pinion plugin status|reload ALIAS [NAME] | plugin list | plugin validate FILE | plugin apis
+pinion plugin new NAME --type hook|transform|sink|kms --lang go|rust|ts [--sdk DIR] | plugin test|dev [DIR] | plugin status|reload ALIAS [NAME] | plugin list | plugin validate FILE | plugin apis
 ```
 
 ## pinion mcp

@@ -1,0 +1,6 @@
+cases:
+  - name: accepts a batch (dry run without SLACK_WEBHOOK_URL)
+    events:
+      - {name: "s3:ObjectCreated:Put", bucket: media, key: photo.jpg, size: 2048}
+      - {name: "s3:ObjectRemoved:Delete", bucket: media, key: old.jpg}
+    expect: {}

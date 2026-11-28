@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: as-key-guard
+version: 1.0.0
+api: hook/v1
+runtime: wasm
+entry: plugin.wasm
+description: Allows only keys under configured prefixes (AssemblyScript).
+on_error: fail-closed
+config:
+  prefixes: "incoming/,shared/"
+build:
+  command: [npx, --yes, -p, assemblyscript@0.28.20, asc, plugin.ts, -o, plugin.wasm, --runtime, incremental, --optimize]

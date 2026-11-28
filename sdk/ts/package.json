@@ -1,0 +1,21 @@
+{
+  "name": "pinion-sdk",
+  "version": "0.1.0",
+  "description": "Pinion SDK for Node.js: gRPC plugins, the admin API and webhook hooks (no dependencies)",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "types": "./src/index.d.ts",
+  "files": ["src", "assembly", "README.md"],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/sdk.test.mjs"
+  }
+}

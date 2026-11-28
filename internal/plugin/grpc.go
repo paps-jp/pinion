@@ -105,7 +105,7 @@ func pluginEnv(m *Manifest, token string) []string {
 }
 
 func (p *GRPC) entry() string {
-	e := p.manifest.Entry
+	e := ExecutableName(p.manifest.Entry)
 	if !filepath.IsAbs(e) && (strings.Contains(e, "/") || strings.Contains(e, `\`) || strings.HasPrefix(e, ".")) {
 		return filepath.Join(p.dir, e)
 	}

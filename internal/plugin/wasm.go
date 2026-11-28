@@ -5,14 +5,17 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 
 	"github.com/paps-jp/pinion/internal/wasm"
 )
@@ -141,6 +144,19 @@ func (p *WASM) instantiate(ctx context.Context) (*wasm.Instance, error) {
 				return nil
 			}},
 	}}
+	// AssemblyScript's runtime imports env.abort (and env.seed for
+	// Math.random).
+	host["env"] = map[string]any{
+		"abort": &wasm.HostFunc{Type: wasm.FuncType{Params: []wasm.ValType{wasm.I32, wasm.I32, wasm.I32, wasm.I32}},
+			Fn: func(c *wasm.Caller, s []uint64) error {
+				return &wasm.Trap{Msg: fmt.Sprintf("abort: %s (%s:%d:%d)", asString(c, uint32(s[0])), asString(c, uint32(s[1])), uint32(s[2]), uint32(s[3]))}
+			}},
+		"seed": &wasm.HostFunc{Type: wasm.FuncType{Results: []wasm.ValType{wasm.F64}},
+			Fn: func(c *wasm.Caller, s []uint64) error {
+				s[0] = math.Float64bits(float64(time.Now().UnixNano()))
+				return nil
+			}},
+	}
 	env := []string{"PINION_PLUGIN=" + p.manifest.Name}
 	imports := wasm.Merge(wasm.WASI(p.module, wasm.WASIConfig{
 		Args: []string{p.manifest.Name}, Env: env,
@@ -158,6 +174,28 @@ func (p *WASM) instantiate(ctx context.Context) (*wasm.Instance, error) {
 		}
 	}
 	return in, nil
+}
+
+// asString reads an AssemblyScript string (UTF-16, length in bytes at
+// ptr-4) for error messages.
+func asString(c *wasm.Caller, ptr uint32) string {
+	if ptr < 4 || c.Memory() == nil {
+		return ""
+	}
+	hdr, ok := c.Memory().Read(ptr-4, 4)
+	if !ok {
+		return ""
+	}
+	n := min(binary.LittleEndian.Uint32(hdr), 2048)
+	b, ok := c.Memory().Read(ptr, n)
+	if !ok {
+		return ""
+	}
+	u := make([]uint16, len(b)/2)
+	for i := range u {
+		u[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(u))
 }
 
 // ErrNotProvided reports an extension point the plugin does not implement.

@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: json-minify
+version: 1.0.0
+api: transform/v1
+runtime: wasm
+entry: target/wasm32-wasip1/release/json_minify.wasm
+description: Minifies JSON documents on download.
+on_error: fail-closed
+build:
+  command: [cargo, build, --release, --target, wasm32-wasip1]

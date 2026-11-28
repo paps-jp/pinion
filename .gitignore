@@ -2,3 +2,9 @@ bin/
 *.exe
 *.test
 /data/
+# SDK build outputs
+sdk/**/target/
+sdk/**/node_modules/
+sdk/**/*.wasm
+sdk/go/examples/kms-file/kms-file
+Cargo.lock

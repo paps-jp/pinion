@@ -1,0 +1,7 @@
+cases:
+  - name: allows configured prefixes
+    write: {bucket: b, key: incoming/a.txt, size: 1}
+    expect: {allow: true}
+  - name: denies other keys
+    write: {bucket: b, key: private/a.txt, size: 1}
+    expect: {allow: false, reason_contains: "keys must start with"}

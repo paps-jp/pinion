@@ -1,0 +1,7 @@
+cases:
+  - name: allows tagged uploads
+    write: {bucket: data, key: a.csv, size: 10, tags: {project: x, owner: alice}}
+    expect: {allow: true}
+  - name: denies untagged uploads
+    write: {bucket: data, key: b.csv, size: 10, tags: {project: x}}
+    expect: {allow: false, reason_contains: "missing required tags: owner"}

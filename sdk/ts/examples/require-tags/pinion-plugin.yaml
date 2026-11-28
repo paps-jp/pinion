@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: require-tags
+version: 1.0.0
+api: hook/v1
+runtime: grpc
+entry: node
+args: [index.mjs]
+description: Denies uploads without the required tags.
+on_error: fail-closed
+config:
+  required: "project,owner"

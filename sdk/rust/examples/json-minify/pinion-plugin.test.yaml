@@ -1,0 +1,7 @@
+cases:
+  - name: minifies a document
+    transform: {key: data.json, content_type: application/json, body: "{ \"a\" : [1, 2 ],\n \"b\": \"x y\" }"}
+    expect: {body: "{\"a\":[1,2],\"b\":\"x y\"}", content_type: application/json}
+  - name: refuses broken JSON
+    transform: {key: bad.json, body: "{ \"a\": [1 }"}
+    expect: {error_contains: "not JSON"}

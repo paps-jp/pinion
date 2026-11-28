@@ -1,0 +1,11 @@
+[package]
+name = "pinion-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Write Pinion WASM plugins in Rust (hook/v1, transform/v1, event-target/v1). No dependencies."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paps-jp/pinion"
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"

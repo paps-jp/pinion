@@ -274,6 +274,12 @@ func runPlugin(a *App, args []string) error {
 		a.emit(map[string]any{"status": "ok", "name": m.Name, "api": m.API, "runtime": m.Runtime},
 			fmt.Sprintf("%s %s (%s, %s) is valid.", m.Name, m.Version, m.API, m.Runtime))
 		return nil
+	case "test":
+		return runPluginTest(a, args[1:])
+	case "dev":
+		return runPluginDev(a, args[1:])
+	case "new":
+		return runPluginNew(a, args[1:])
 	case "status", "reload":
 		if len(args) < 2 || (args[0] == "status" && len(args) != 2) || len(args) > 3 {
 			return usagef("expected `pinion plugin status ALIAS` or `pinion plugin reload ALIAS [NAME]`")
@@ -328,4 +334,4 @@ func runPlugin(a *App, args []string) error {
 	return usagef("unknown plugin subcommand %q", args[0])
 }
 
-const pluginUsage = `plugin status|reload ALIAS [NAME] | plugin list | plugin validate FILE | plugin apis`
+const pluginUsage = `plugin new NAME --type hook|transform|sink|kms --lang go|rust|ts [--sdk DIR] | plugin test|dev [DIR] | plugin status|reload ALIAS [NAME] | plugin list | plugin validate FILE | plugin apis`

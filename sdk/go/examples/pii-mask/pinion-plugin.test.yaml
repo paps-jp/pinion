@@ -1,0 +1,7 @@
+cases:
+  - name: masks contact data
+    transform: {key: customers.csv, content_type: text/csv, body: "taro@example.com,090-1234-5678,4111 1111 1111 1234"}
+    expect: {body: "***o@example.com,***-****-**78,**** **** **** 1234"}
+  - name: leaves binary data alone
+    transform: {key: a.bin, content_type: application/octet-stream, body: "x@y.zz"}
+    expect: {body: "x@y.zz"}

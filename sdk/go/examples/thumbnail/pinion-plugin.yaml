@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: thumbnail
+version: 1.0.0
+api: transform/v1
+runtime: wasm
+entry: plugin.wasm
+description: PNG thumbnails of PNG, JPEG and GIF images on download.
+on_error: fail-closed
+config:
+  width: "128"
+limits:
+  memory: 256MiB
+  max_body: 16MiB
+  timeout: 10s
+build:
+  command: [go, build, -buildmode=c-shared, -o, plugin.wasm, .]
+  env: {GOOS: wasip1, GOARCH: wasm, CGO_ENABLED: "0"}

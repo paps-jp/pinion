@@ -33,6 +33,59 @@ jobs:
           PINION_TEST_DRIVES=4 go test -race -count=1 ./internal/s3/
           PINION_TEST_DRIVES=8 go test -count=1 ./internal/s3/
 
+  sdk-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Go SDK (native and wasip1)
+        working-directory: sdk/go
+        run: |
+          test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+          go vet ./...
+          GOOS=wasip1 GOARCH=wasm go vet ./plugin
+          go test -count=1 ./...
+      - name: samples pass the plugin conformance checks
+        run: go test -count=1 -run 'TestGoSDKExamples|TestWASMPlugins|TestGRPCPlugin' -v ./internal/plugin/
+
+  sdk-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Node.js SDK
+        working-directory: sdk/ts
+        run: npm test
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: samples pass the plugin conformance checks (gRPC and AssemblyScript)
+        env:
+          PINION_TEST_ASC: "1"
+        run: go test -count=1 -run TestTSSDKExamples -v ./internal/plugin/
+
+  sdk-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust SDK
+        working-directory: sdk/rust
+        run: |
+          rustup target add wasm32-wasip1
+          cargo test
+          (cd examples/json-minify && cargo test)
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: samples pass the plugin conformance checks (wasm32-wasip1)
+        env:
+          PINION_TEST_RUST: "1"
+        run: go test -count=1 -run TestRustSDKExamples -v ./internal/plugin/
+
   docker-and-action:
     runs-on: ubuntu-latest
     steps:

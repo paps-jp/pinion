@@ -1,0 +1,7 @@
+cases:
+  - name: scales a PNG down to 32 pixels
+    transform: {key: photo.png, content_type: image/png, body_file: testdata/photo.png, params: {width: "32"}}
+    expect: {content_type: image/png, image_width: 32}
+  - name: refuses text
+    transform: {key: notes.txt, body: "hello"}
+    expect: {error_contains: "not a PNG"}

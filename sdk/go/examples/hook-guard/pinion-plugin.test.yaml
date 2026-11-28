@@ -1,0 +1,10 @@
+cases:
+  - name: allows a document
+    write: {bucket: uploads, key: report.pdf, size: 1000}
+    expect: {allow: true}
+  - name: blocks executables
+    write: {bucket: uploads, key: setup.EXE, size: 1000}
+    expect: {allow: false, reason_contains: "not allowed"}
+  - name: blocks large objects
+    write: {bucket: uploads, key: big.iso, size: 200000000}
+    expect: {allow: false, reason_contains: "larger than"}

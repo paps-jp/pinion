@@ -9,6 +9,10 @@ Pinion runs plugins in two runtimes: **WASM** (in its own interpreter, sandboxed
 | `event-target/v1` | Receives bucket notifications (`arn:pinion:sqs::NAME:plugin`) | `pinion_event` | `OnEvents` |
 | `kms/v1` | Issues and opens the keys of encrypted objects (`PINION_KMS_PLUGIN=NAME`) | — | `GenerateKey`, `Decrypt` |
 
+## SDKs and tools
+
+SDKs for Go, TypeScript (Node.js gRPC plugins and AssemblyScript WASM plugins) and Rust live in [`sdk/`](../../sdk/) with nine samples. `pinion plugin new NAME --type hook|transform|sink|kms --lang go|rust|ts` creates a project (manifest, code, test cases, AGENTS.md); `pinion plugin test` builds it (the manifest's `build` section) and runs the conformance checks of its extension point plus the cases in `pinion-plugin.test.yaml`; `pinion plugin dev` runs a development server that rebuilds and reloads the plugin on every change.
+
 ## Installing
 
 Each plugin is a directory with a manifest, `pinion-plugin.yaml` ([JSON Schema](../schema/pinion-plugin.schema.json)), next to its module or executable. Start the server with the parent directory:

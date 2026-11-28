@@ -1,0 +1,15 @@
+[package]
+name = "json-minify"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pinion-plugin = { path = "../.." }
+
+[profile.release]
+opt-level = "s"
+lto = true

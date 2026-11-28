@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=../../../../docs/schema/pinion-plugin.schema.json
+name: content-type-guard
+version: 1.0.0
+api: hook/v1
+runtime: wasm
+entry: target/wasm32-wasip1/release/content_type_guard.wasm
+description: Allows only listed content types.
+on_error: fail-closed
+config:
+  allowed: "image/*,application/pdf"
+build:
+  command: [cargo, build, --release, --target, wasm32-wasip1]
