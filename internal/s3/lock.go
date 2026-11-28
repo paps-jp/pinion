@@ -181,8 +181,11 @@ func (q *request) putObjectLockConfiguration() error {
 	}
 	if r := req.Rule; r != nil {
 		d := r.DefaultRetention
-		if d == nil || !validMode(d.Mode) || (d.Days > 0) == (d.Years > 0) || d.Days < 0 || d.Years < 0 {
+		if d == nil || !validMode(d.Mode) || (d.Days != 0 && d.Years != 0) {
 			return s3err.MalformedXML.WithMessage("DefaultRetention needs a Mode (GOVERNANCE or COMPLIANCE) and either Days or Years.")
+		}
+		if d.Days <= 0 && d.Years <= 0 {
+			return s3err.InvalidRetentionPeriod
 		}
 	}
 	req.Xmlns = ""

@@ -40,7 +40,10 @@ func (q *request) putBucketLifecycle() error {
 		if lifecycle.IsNotImplemented(err) {
 			return s3err.NotImplemented.WithMessage("%v", err)
 		}
-		return s3err.MalformedXML.WithMessage("%v", err)
+		if strings.HasPrefix(err.Error(), "malformed XML") {
+			return s3err.MalformedXML.WithMessage("%v", err)
+		}
+		return s3err.InvalidArgument.WithMessage("%v", err)
 	}
 	canon := lc.Marshal()
 	if err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(c *storage.BucketConfig) error {

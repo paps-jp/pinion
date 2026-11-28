@@ -357,7 +357,9 @@ func setObjectHeaders(h http.Header, info storage.ObjectInfo) {
 		h.Set(k, v)
 	}
 	for k, v := range info.UserMeta {
-		h.Set("X-Amz-Meta-"+k, v)
+		// Lowercase like S3: SDKs keep the name after the prefix as sent,
+		// and Go would canonicalize it to X-Amz-Meta-Foo.
+		h["x-amz-meta-"+strings.ToLower(k)] = []string{v}
 	}
 	if len(info.Tags) > 0 {
 		h.Set("X-Amz-Tagging-Count", strconv.Itoa(len(info.Tags)))
@@ -417,7 +419,7 @@ func (q *request) getObject(head bool) error {
 		}
 		if info.Multipart {
 			if n > len(info.Parts) {
-				return s3err.InvalidRange.WithMessage("The requested partnumber is not satisfiable.")
+				return s3err.InvalidPartNumber
 			}
 			for _, p := range info.Parts[:n-1] {
 				start += p.Size
@@ -426,7 +428,7 @@ func (q *request) getObject(head bool) error {
 			h.Set("X-Amz-Mp-Parts-Count", strconv.Itoa(len(info.Parts)))
 			partial = true
 		} else if n != 1 {
-			return s3err.InvalidRange.WithMessage("The requested partnumber is not satisfiable.")
+			return s3err.InvalidPartNumber
 		}
 	} else {
 		s, l, ok, err := parseRange(q.r.Header.Get("Range"), info.Size)

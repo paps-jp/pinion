@@ -3,9 +3,12 @@
 package s3
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +56,50 @@ func (q *request) conditions() map[string][]string {
 	if vid := v.Get("versionId"); vid != "" {
 		c["s3:versionid"] = []string{vid}
 	}
+	// Request headers S3 exposes as condition keys.
+	for _, h := range []string{"x-amz-server-side-encryption", "x-amz-server-side-encryption-aws-kms-key-id",
+		"x-amz-server-side-encryption-customer-algorithm", "x-amz-copy-source", "x-amz-metadata-directive",
+		"x-amz-acl", "x-amz-storage-class", "x-amz-object-lock-mode", "x-amz-object-lock-retain-until-date",
+		"x-amz-object-lock-legal-hold", "x-amz-object-lock-remaining-retention-days"} {
+		if val := q.r.Header.Get(h); val != "" {
+			c["s3:"+h] = []string{val}
+		}
+	}
+	if tg := q.r.Header.Get("X-Amz-Tagging"); tg != "" {
+		if tags, err := url.ParseQuery(tg); err == nil {
+			var keys []string
+			for k, vs := range tags {
+				c["s3:RequestObjectTag/"+k] = vs
+				keys = append(keys, k)
+			}
+			c["s3:RequestObjectTagKeys"] = keys
+		}
+	}
 	return c
+}
+
+// addExistingTags adds s3:ExistingObjectTag/<key> when a policy uses it
+// (it costs a metadata read).
+func (q *request) addExistingTags(c map[string][]string, bucket string, policies ...[]byte) {
+	if q.key == "" {
+		return
+	}
+	used := false
+	for _, p := range policies {
+		if bytes.Contains(p, []byte("ExistingObjectTag")) {
+			used = true
+		}
+	}
+	if !used {
+		return
+	}
+	oi, err := q.s.Layer.StatObject(q.ctx(), bucket, q.key, q.r.URL.Query().Get("versionId"))
+	if err != nil {
+		return
+	}
+	for k, v := range oi.Tags {
+		c["s3:ExistingObjectTag/"+k] = []string{v}
+	}
 }
 
 // bucketPolicyCache avoids re-parsing a bucket policy on every request.
@@ -92,6 +138,9 @@ func (q *request) authorizeIn(bucket, action, resource string) error {
 		return nil
 	}
 	req := iam.Request{Action: action, Resource: resource, Principal: q.ident.Username, Conditions: q.conditions()}
+	if cfg, err := q.s.Layer.GetBucketConfig(q.ctx(), bucket); err == nil && bucket != "" {
+		q.addExistingTags(req.Conditions, bucket, cfg.Policy)
+	}
 	idDec := iam.NoMatch
 	if !q.auth.Anonymous && q.s.IAM != nil {
 		idDec = q.s.IAM.Authorize(q.ident, req)
@@ -108,6 +157,12 @@ func (q *request) authorizeIn(bucket, action, resource string) error {
 	}
 	if idDec == iam.Allow || bpDec == iam.Allow {
 		return nil
+	}
+	if bucket != "" && action != "s3:CreateBucket" {
+		// Like S3, a bucket that does not exist is reported as such.
+		if _, err := q.s.Layer.BucketInfo(q.ctx(), bucket); errors.Is(err, storage.ErrBucketNotFound) {
+			return s3err.NoSuchBucket
+		}
 	}
 	return q.denied(action, resource, false)
 }
@@ -209,6 +264,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketGetActions[sub], b, q.getBucketEncryption}, nil
 		case sub == "replication":
 			return op{"s3:GetReplicationConfiguration", b, q.getBucketReplication}, nil
+		case sub == "tagging":
+			return op{bucketGetActions[sub], b, q.getBucketTagging}, nil
 		case sub != "":
 			action := bucketGetActions[sub]
 			if action == "" {
@@ -241,6 +298,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{bucketPutActions[sub], b, q.putBucketEncryption}, nil
 		case "replication":
 			return op{"s3:PutReplicationConfiguration", b, q.putBucketReplication}, nil
+		case "tagging":
+			return op{bucketPutActions[sub], b, q.putBucketTagging}, nil
 		}
 		return op{}, s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
 	case http.MethodDelete:
@@ -257,6 +316,8 @@ func (q *request) resolveBucket() (op, error) {
 			return op{"s3:PutEncryptionConfiguration", b, q.deleteBucketEncryption}, nil
 		case "replication":
 			return op{"s3:PutReplicationConfiguration", b, q.deleteBucketReplication}, nil
+		case "tagging":
+			return op{bucketDeleteActions[sub], b, q.deleteBucketTagging}, nil
 		}
 		if action, ok := bucketDeleteActions[sub]; ok {
 			return op{action, b, func() error {

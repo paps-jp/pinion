@@ -68,7 +68,14 @@ var (
 		"Use an S3 SDK or set the x-amz-content-sha256 header (UNSIGNED-PAYLOAD is accepted).")
 	MissingContentLength = def("MissingContentLength", http.StatusLengthRequired,
 		"You must provide the Content-Length HTTP header.", "Send Content-Length, or use aws-chunked encoding with x-amz-decoded-content-length.")
-	InvalidArgument = def("InvalidArgument", http.StatusBadRequest, "Invalid Argument.", "")
+	InvalidArgument       = def("InvalidArgument", http.StatusBadRequest, "Invalid Argument.", "")
+	InvalidPolicyDocument = def("InvalidPolicyDocument", http.StatusBadRequest, "The content of the form does not meet the conditions specified in the policy document.",
+		"Check the policy's expiration (ISO 8601, e.g. 2026-12-31T23:59:59Z) and conditions.")
+	MalformedPOSTRequest   = def("MalformedPOSTRequest", http.StatusBadRequest, "The body of your POST request is not well-formed multipart/form-data.", "")
+	InvalidRetentionPeriod = def("InvalidRetentionPeriod", http.StatusBadRequest, "Default retention period must be a positive integer value.",
+		"Set Days or Years to a value of 1 or more.")
+	InvalidPartNumber = def("InvalidPart", http.StatusBadRequest, "The requested partnumber is not satisfiable.",
+		"PartNumber must be between 1 and the object's number of parts.")
 	InvalidRequest  = def("InvalidRequest", http.StatusBadRequest, "Invalid Request.", "")
 	TransformFailed = def("TransformFailed", http.StatusInternalServerError, "The transform plugin failed.",
 		"Check the plugin with `pinion plugin status ALIAS` and the server log.")

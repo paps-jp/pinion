@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ type testNode struct {
 	inst *server.Instance
 	hs   *http.Server
 	ln   net.Listener
+	eps  []string // every node's drives (the same list on every node)
 }
 
 // startCluster starts n nodes with drivesPer drives each, in-process.
@@ -89,13 +91,56 @@ func startCluster(t *testing.T, n, drivesPer int) []*testNode {
 			t.Fatalf("node %d: %v", i+1, err)
 		}
 	}
+	for _, nd := range nodes {
+		nd.eps = endpoints
+	}
 	t.Cleanup(func() {
 		for _, nd := range nodes {
-			nd.hs.Close()
-			nd.inst.Close()
+			if nd.hs != nil {
+				nd.hs.Close()
+			}
+			if nd.inst != nil {
+				nd.inst.Close()
+			}
 		}
 	})
 	return nodes
+}
+
+// stopNode shuts a node down (its drives become unreachable for the others).
+func stopNode(nd *testNode) {
+	nd.hs.Close()
+	nd.inst.Close()
+	nd.hs, nd.inst = nil, nil
+}
+
+// restartNode starts a stopped node again on the same address and drives.
+func restartNode(t *testing.T, ctx context.Context, nd *testNode) {
+	t.Helper()
+	addr := strings.TrimPrefix(nd.url, "http://")
+	var ln net.Listener
+	var err error
+	for i := 0; i < 50; i++ {
+		if ln, err = net.Listen("tcp", addr); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("listen again on %s: %v", addr, err)
+	}
+	gate := server.NewGate()
+	nd.ln, nd.hs = ln, &http.Server{Handler: gate}
+	server.ConfigureHTTP2(nd.hs)
+	go nd.hs.Serve(ln)
+	inst, err := server.New(ctx, server.Config{Drives: nd.eps, Address: addr, Gate: gate, RootUser: rootUser, RootPassword: rootPass,
+		Region: "us-east-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatalf("restart %s: %v", nd.url, err)
+	}
+	nd.inst = inst
+	gate.Ready(inst.Handler)
+	inst.Start(ctx)
 }
 
 func s3c(url, ak, sk string) *s3.Client {
@@ -386,4 +431,173 @@ func TestClusterIAMConcurrentChanges(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+}
+
+// TestClusterFaultScenario: a 4-node cluster (8 drives, EC:4) keeps
+// serving through node failures, refuses writes below the write quorum,
+// and heal repairs the restarted nodes and a corrupted shard until verify
+// finds nothing.
+func TestClusterFaultScenario(t *testing.T) {
+	if testing.Short() {
+		t.Skip("multi-node scenario")
+	}
+	nodes := startCluster(t, 4, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c1 := s3c(nodes[0].url, rootUser, rootPass)
+	if _, err := c1.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("chaos")}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(c *s3.Client, key string, n int) error {
+		_, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("chaos"), Key: aws.String(key), Body: bytes.NewReader(bytes.Repeat([]byte(key[:1]), n))})
+		return err
+	}
+	want := map[string]int{}
+	for i := 0; i < 12; i++ {
+		k := fmt.Sprintf("a%02d", i)
+		want[k] = 1000 + i*40000
+		if err := put(c1, k, want[k]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readAll := func(stage string, c *s3.Client) {
+		t.Helper()
+		for k, n := range want {
+			b := get(t, c, "chaos", k)
+			if len(b) != n {
+				t.Fatalf("%s: %s has %d bytes, want %d", stage, k, len(b), n)
+			}
+		}
+	}
+
+	// One node down (6 of 8 drives): reads and writes go on.
+	stopNode(nodes[3])
+	time.Sleep(1200 * time.Millisecond)
+	for i := 0; i < 4; i++ {
+		k := fmt.Sprintf("b%02d", i)
+		want[k] = 70000
+		var err error
+		for try := 0; try < 20; try++ { // the first calls may still wait for the dead node
+			if err = put(c1, k, want[k]); err == nil {
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("write with one node down: %v", err)
+		}
+	}
+	readAll("one node down", s3c(nodes[1].url, rootUser, rootPass))
+
+	// Two nodes down (4 of 8 drives = the read quorum): reads still work,
+	// writes are refused.
+	stopNode(nodes[2])
+	time.Sleep(1200 * time.Millisecond)
+	readAll("two nodes down", c1)
+	if err := put(c1, "c00", 10); err == nil {
+		t.Fatal("a write succeeded below the write quorum")
+	}
+
+	// Both nodes come back; heal repairs what they missed.
+	restartNode(t, ctx, nodes[2])
+	restartNode(t, ctx, nodes[3])
+	adm, _ := client.New(nodes[0].url, rootUser, rootPass, "us-east-1")
+	runJob := func(kind string) map[string]int64 {
+		t.Helper()
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			var j struct {
+				ID     string
+				Counts map[string]int64
+			}
+			if err := adm.Admin(ctx, http.MethodPost, "/"+kind, nil, nil, &j); err != nil {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s: %v", kind, err)
+				}
+				time.Sleep(200 * time.Millisecond)
+				continue
+			}
+			for {
+				var st struct {
+					ID      string
+					Running bool
+					Counts  map[string]int64
+					Error   string
+				}
+				if err := adm.Admin(ctx, http.MethodGet, "/heal", nil, nil, &st); err == nil && st.ID == j.ID && !st.Running {
+					if st.Error != "" {
+						t.Fatalf("%s job: %s", kind, st.Error)
+					}
+					return st.Counts
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%s job did not finish", kind)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	}
+	// Wait until node 1 sees every drive again (peers re-check unreachable
+	// nodes with a backoff), as an operator would before healing.
+	allOnline := func() bool {
+		var info struct {
+			DriveStatus []struct{ Online bool } `json:"driveStatus"`
+		}
+		if err := adm.Admin(ctx, http.MethodGet, "/info", nil, nil, &info); err != nil || len(info.DriveStatus) != 8 {
+			return false
+		}
+		for _, d := range info.DriveStatus {
+			if !d.Online {
+				return false
+			}
+		}
+		return true
+	}
+	for deadline := time.Now().Add(60 * time.Second); !allOnline(); time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the restarted nodes' drives did not come back online")
+		}
+	}
+	healed := runJob("heal")
+	t.Logf("heal after the restart: %v", healed)
+	if healed["failed"] > 0 {
+		t.Fatalf("heal failures: %v", healed)
+	}
+	readAll("after the restart", s3c(nodes[3].url, rootUser, rootPass))
+
+	// Corrupt one shard on node 4's first drive: verify reports it, heal
+	// repairs it, verify is clean again.
+	drive := strings.TrimPrefix(nodes[3].eps[6], nodes[3].url)
+	if strings.HasPrefix(drive, "/") && len(drive) > 2 && drive[2] == ':' {
+		drive = drive[1:] // /C:/... on Windows
+	}
+	corrupted := ""
+	filepath.WalkDir(filepath.Join(drive, "buckets", "bkt-chaos"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || corrupted != "" || strings.HasSuffix(p, "meta.json") {
+			return nil
+		}
+		if info, _ := d.Info(); info != nil && info.Size() > 200 {
+			b, _ := os.ReadFile(p)
+			for i := 100; i < 140 && i < len(b); i++ {
+				b[i] ^= 0xff
+			}
+			os.WriteFile(p, b, 0o644)
+			corrupted = p
+		}
+		return nil
+	})
+	if corrupted == "" {
+		t.Fatal("no shard file found to corrupt")
+	}
+	if v := runJob("verify"); v["damaged"] == 0 {
+		t.Fatalf("verify did not find the corrupted shard %s: %v", corrupted, v)
+	}
+	// A deep heal reads every shard (a plain heal only checks sizes).
+	if h := runJob("heal?deep=1"); h["failed"] != 0 {
+		t.Fatalf("heal: %v", h)
+	}
+	if v := runJob("verify"); v["damaged"] != 0 || v["failed"] != 0 {
+		t.Fatalf("verify after heal: %v", v)
+	}
+	readAll("after repairing the shard", c1)
 }

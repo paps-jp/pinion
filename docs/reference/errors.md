@@ -15,6 +15,10 @@ S3 errors returned by Pinion. Codes are a stable contract. Each error carries an
 | `InvalidRequest` | BadRequest | Missing required header for this request: x-amz-content-sha256. | Use an S3 SDK or set the x-amz-content-sha256 header (UNSIGNED-PAYLOAD is accepted). |
 | `MissingContentLength` | LengthRequired | You must provide the Content-Length HTTP header. | Send Content-Length, or use aws-chunked encoding with x-amz-decoded-content-length. |
 | `InvalidArgument` | BadRequest | Invalid Argument. |  |
+| `InvalidPolicyDocument` | BadRequest | The content of the form does not meet the conditions specified in the policy document. | Check the policy's expiration (ISO 8601, e.g. 2026-12-31T23:59:59Z) and conditions. |
+| `MalformedPOSTRequest` | BadRequest | The body of your POST request is not well-formed multipart/form-data. |  |
+| `InvalidRetentionPeriod` | BadRequest | Default retention period must be a positive integer value. | Set Days or Years to a value of 1 or more. |
+| `InvalidPart` | BadRequest | The requested partnumber is not satisfiable. | PartNumber must be between 1 and the object's number of parts. |
 | `InvalidRequest` | BadRequest | Invalid Request. |  |
 | `TransformFailed` | InternalServerError | The transform plugin failed. | Check the plugin with `pinion plugin status ALIAS` and the server log. |
 | `InvalidBucketName` | BadRequest | The specified bucket is not valid. | Bucket names must be 3-63 characters of lowercase letters, digits, '.' and '-', starting and ending with a letter or digit. |

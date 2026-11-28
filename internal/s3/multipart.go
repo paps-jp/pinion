@@ -4,10 +4,14 @@ package s3
 
 import (
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/checksum"
 	"github.com/paps-jp/pinion/internal/s3err"
@@ -196,8 +200,18 @@ func (q *request) completeMultipartUpload() error {
 		opts.ReplicationStatus = q.replicationStatus(q.key, u.Tags)
 	}
 	oi, err := q.s.Layer.CompleteMultipartUpload(q.ctx(), q.bucket, q.key, q.uploadID(), parts, opts)
+	repeat := false
+	if errors.Is(err, storage.ErrUploadNotFound) {
+		oi, repeat = q.s.completed.lookup(q.uploadID(), q.bucket, q.key, parts)
+		if repeat {
+			err = nil
+		}
+	}
 	if err != nil {
 		return err
+	}
+	if !repeat {
+		q.s.completed.remember(q.uploadID(), q.bucket, q.key, parts, oi)
 	}
 	scheme := "http"
 	if q.r.TLS != nil {
@@ -205,7 +219,9 @@ func (q *request) completeMultipartUpload() error {
 	}
 	q.setVersionHeader(q.w.Header(), "X-Amz-Version-Id", oi.VersionID)
 	setSSEHeaders(q.w.Header(), oi.Encryption)
-	q.emit("s3:ObjectCreated:CompleteMultipartUpload", oi)
+	if !repeat {
+		q.emit("s3:ObjectCreated:CompleteMultipartUpload", oi)
+	}
 	return q.writeXML(http.StatusOK, completeMultipartUploadResult{
 		Xmlns: xmlns, Location: scheme + "://" + q.r.Host + "/" + q.bucket + "/" + q.key,
 		Bucket: q.bucket, Key: q.key, ETag: `"` + oi.ETag + `"`,
@@ -345,4 +361,55 @@ func (q *request) partBody(u storage.UploadInfo, n int, r io.Reader, po *storage
 		po.ETag = func() string { return hex.EncodeToString(sr.er.PlainMD5()) }
 	}
 	return sr, nil
+}
+
+// completedUploads remembers recently completed uploads so that a repeated
+// CompleteMultipartUpload (a client retry after a lost response) answers
+// like the first one, as S3 does.
+type completedUploads struct {
+	mu sync.Mutex
+	m  map[string]completedUpload
+}
+
+type completedUpload struct {
+	bucket, key, parts string
+	info               storage.ObjectInfo
+	at                 time.Time
+}
+
+const completedTTL = time.Hour
+
+func partsDigest(parts []storage.CompletePart) string {
+	var b strings.Builder
+	for _, p := range parts {
+		fmt.Fprintf(&b, "%d:%s,", p.Number, strings.Trim(p.ETag, `"`))
+	}
+	return b.String()
+}
+
+func (c *completedUploads) remember(id, bucket, key string, parts []storage.CompletePart, oi storage.ObjectInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[string]completedUpload{}
+	}
+	now := time.Now()
+	if len(c.m) >= 10000 {
+		for k, v := range c.m {
+			if now.Sub(v.at) > completedTTL || len(c.m) >= 10000 {
+				delete(c.m, k)
+			}
+		}
+	}
+	c.m[id] = completedUpload{bucket: bucket, key: key, parts: partsDigest(parts), info: oi, at: now}
+}
+
+func (c *completedUploads) lookup(id, bucket, key string, parts []storage.CompletePart) (storage.ObjectInfo, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	u, ok := c.m[id]
+	if !ok || u.bucket != bucket || u.key != key || u.parts != partsDigest(parts) || time.Since(u.at) > completedTTL {
+		return storage.ObjectInfo{}, false
+	}
+	return u.info, true
 }

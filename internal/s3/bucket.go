@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -238,7 +239,7 @@ func (q *request) deleteObjects() error {
 				q.s.Log.Error("delete object", "bucket", q.bucket, "key", o.Key, "err", err)
 				e = s3err.InternalError
 			}
-			res.Errors = append(res.Errors, deleteErrorXML{Key: o.Key, Code: e.Code, Message: e.Message})
+			res.Errors = append(res.Errors, deleteErrorXML{Key: o.Key, VersionID: o.VersionID, Code: e.Code, Message: e.Message})
 			continue
 		}
 		q.emit("s3:ObjectRemoved:Delete", storage.ObjectInfo{Key: o.Key, VersionID: dr.VersionID})
@@ -396,8 +397,12 @@ func (q *request) listObjectVersions() error {
 		IsTruncated: res.IsTruncated, EncodingType: et, CommonPrefixes: prefixesXML(res.Prefixes, enc),
 	}
 	for _, o := range res.Versions {
+		vid := o.VersionID
+		if vid == "" {
+			vid = storage.NullVersionID // objects written before versioning, as in S3
+		}
 		e := versionXML{
-			Key: enc(o.Key), VersionID: o.VersionID, IsLatest: o.IsLatest, LastModified: isoTime(o.ModTime), Owner: pinionOwner,
+			Key: enc(o.Key), VersionID: vid, IsLatest: o.IsLatest, LastModified: isoTime(o.ModTime), Owner: pinionOwner,
 		}
 		if o.DeleteMarker {
 			e.XMLName.Local = "DeleteMarker"
@@ -416,3 +421,64 @@ func (q *request) listObjectVersions() error {
 
 // ValidBucketName reports whether b is a valid bucket name for Pinion.
 func ValidBucketName(b string) error { return validBucketName(b) }
+
+func (q *request) getBucketTagging() error {
+	cfg, err := q.s.Layer.GetBucketConfig(q.ctx(), q.bucket)
+	if err != nil {
+		return err
+	}
+	if len(cfg.Tags) == 0 {
+		return s3err.NoSuchTagSet
+	}
+	res := tagging{Xmlns: xmlns, Tags: []tagXML{}}
+	keys := make([]string, 0, len(cfg.Tags))
+	for k := range cfg.Tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		res.Tags = append(res.Tags, tagXML{Key: k, Value: cfg.Tags[k]})
+	}
+	return q.writeXML(http.StatusOK, res)
+}
+
+func (q *request) putBucketTagging() error {
+	var req tagging
+	if err := readXMLBody(q.auth.Body, &req); err != nil {
+		return err
+	}
+	tags := map[string]string{}
+	for _, t := range req.Tags {
+		if _, dup := tags[t.Key]; dup {
+			return s3err.InvalidTag.WithMessage("Cannot provide multiple Tags with the same key %q.", t.Key)
+		}
+		tags[t.Key] = t.Value
+	}
+	if len(tags) > 50 {
+		return s3err.InvalidTag.WithMessage("A bucket can have at most 50 tags.")
+	}
+	for k, v := range tags {
+		if k == "" || len(k) > 128 || len(v) > 256 {
+			return s3err.InvalidTag.WithMessage("Tag keys are 1-128 characters and values at most 256.")
+		}
+	}
+	if err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(c *storage.BucketConfig) error {
+		c.Tags = tags
+		return nil
+	}); err != nil {
+		return err
+	}
+	q.w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (q *request) deleteBucketTagging() error {
+	if err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(c *storage.BucketConfig) error {
+		c.Tags = nil
+		return nil
+	}); err != nil {
+		return err
+	}
+	q.w.WriteHeader(http.StatusNoContent)
+	return nil
+}

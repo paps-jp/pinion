@@ -85,6 +85,8 @@ type Server struct {
 	Plugins *plugin.Manager
 	// MCP serves the Model Context Protocol at /pinion/mcp (optional).
 	MCP MCPHandler
+
+	completed completedUploads
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -226,6 +228,10 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	s.corsHeaders(q)
 	if isSTS(r, q.bucket) {
 		s.serveSTS(q)
+		return
+	}
+	if isPostObject(r, q.bucket, q.key) {
+		s.servePostObject(q)
 		return
 	}
 	if r.URL.Path == mcp.Path && s.MCP != nil {
