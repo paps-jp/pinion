@@ -41,6 +41,7 @@ S3 errors returned by Pinion. Codes are a stable contract. Each error carries an
 | `MethodNotAllowed` | MethodNotAllowed | The specified method is not allowed against this resource. |  |
 | `NotImplemented` | NotImplemented | A header or query you provided implies functionality that is not implemented. | This feature is not available in this Pinion release yet; see docs/design-study.md for the roadmap. |
 | `InternalError` | InternalServerError | We encountered an internal error. Please try again. | Check the server log for details. |
+| `ServiceUnavailable` | ServiceUnavailable | Not enough drives are online to serve the request (quorum lost). Please try again. | Check drive and node health with `pinion admin info` and bring failed drives back online. |
 | `NoSuchBucketPolicy` | NotFound | The bucket policy does not exist. |  |
 | `NoSuchCORSConfiguration` | NotFound | The CORS configuration does not exist. |  |
 | `NoSuchLifecycleConfiguration` | NotFound | The lifecycle configuration does not exist. |  |
