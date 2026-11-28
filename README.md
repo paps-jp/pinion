@@ -7,7 +7,7 @@
 - CI 向けの機能を最初から入れています（dev モード、起動時のバケット作成、`pinion wait`、GitHub Action、JSON 出力）。
 - ライセンスは `MIT OR Apache-2.0` です。誰でも自由に使えて、フォークしてかまいません。
 
-> 状態：**P0（開発・CI 用途の MinIO を置き換える段階）**。設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
+> 状態：**v0.2.0-alpha（P1：単一ノードで社内本番に使える段階の α 版）**。設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
 
 ## クイックスタート
 
@@ -23,7 +23,7 @@ Docker（MinIO のイメージと同じ書き方で起動できます）：
 
 ```sh
 docker build -t pinion .
-docker run -p 9000:9000 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please pinion server /data
+docker run -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please pinion server /data
 ```
 
 ## Web Console
@@ -54,6 +54,18 @@ pinion wait http://127.0.0.1:9000                                   # 起動完�
     buckets: artifacts
 - run: aws s3 cp build.zip s3://artifacts/
 ```
+
+Go のテストでは、[Testcontainers](https://golang.testcontainers.org/) 用のモジュール `github.com/paps-jp/pinion/testcontainers/go` を使えます（本体とは別の Go モジュールなので、Pinion 本体の依存は増えません）。
+
+```go
+ctr, err := pinion.Run(ctx, pinion.DefaultImage, pinion.WithBuckets("artifacts"))
+testcontainers.CleanupContainer(t, ctr)
+addr, _ := ctr.ConnectionString(ctx) // minio-go の minio.New(addr, ...) にそのまま渡せる
+```
+
+## リリース
+
+`v*` のタグを push すると、[.github/workflows/release.yml](.github/workflows/release.yml) が各 OS 向けのバイナリ（linux・darwin・windows × amd64・arm64、`SHA256SUMS` 付き）を GitHub リリースに置き、マルチアーキテクチャのイメージを `ghcr.io/paps-jp/pinion:<タグ>` に公開します。`-alpha` などが付いたタグはプレリリース扱いで、`latest` は更新しません。
 
 ## MinIO との互換性
 

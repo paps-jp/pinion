@@ -16,8 +16,10 @@ Pinion は MinIO のディスク上のデータ形式（`xl.meta`）を直接は
 | 最終更新日時（Last-Modified） | × | コピーした時刻になります（S3 の仕様上、変更できません） |
 | マルチパートで上げたオブジェクトの ETag | △ | 中身は同じですが、分割サイズが変わるため ETag の値が変わることがあります |
 | 古いバージョン、削除マーカー | ○ | `--versions all` を付けると、古い順に再現します。バージョン ID は新しく振り直されますが、順番と中身はそのまま引き継がれます。付けない場合は最新版だけが移ります |
-| IAM ユーザー、ポリシー、サービスアカウント | × | P1 で対応予定です。それまでは root の鍵を使ってください |
-| バケットポリシー、ライフサイクル、通知、レプリケーション、Object Lock、SSE の設定 | × | 移行前の診断（`migrate plan`）でバケットごとに警告します |
+| IAM ユーザー、グループ、ポリシー、サービスアカウント | △ | 自動では移りません（MinIO の管理 API は使いません）。Pinion 側で `pinion admin user add`・`pinion admin policy add` か、`pinion apply -f pinion.yaml` で作り直します。アクセスキーとシークレットキーは MinIO と同じ値を指定できるので、アプリの設定は変えずに済みます。組み込みポリシー（`readwrite`、`readonly`、`writeonly`、`consoleAdmin`、`diagnostics`）は同じ名前です |
+| バケットポリシー、ライフサイクル、CORS、通知の設定 | △ | 自動では移りません。`migrate plan` でバケットごとに警告します。Pinion も同じ S3 API に対応しているので、`pinion apply` か S3 API（`aws s3api put-bucket-policy` など）で設定し直します。Webhook の通知先は `MINIO_NOTIFY_WEBHOOK_*` をそのまま使えます |
+| レプリケーション、Object Lock、SSE の設定 | × | P2 で対応予定です |
+| Web Console | ○ | 同じ `:9001`（`--console-address`）で Pinion の Console が開きます。画面は MinIO と異なります |
 | 暗号化されたオブジェクト | △ | SSE-S3 / SSE-KMS は復号した状態でコピーされます。SSE-C は鍵がないと読めないため失敗します |
 
 ## 2. 手順

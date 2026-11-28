@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27-alpine AS build
+# The build stage runs on the build machine and cross-compiles, so multi-arch
+# images need no emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=v0.1.0-dev
+ARG VERSION=v0.2.0-alpha
 ARG COMMIT=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version.Version=${VERSION} -X github.com/paps-jp/pinion/internal/version.Commit=${COMMIT}" \
       -o /out/pinion ./cmd/pinion \
  && mkdir -p /out/data /out/config

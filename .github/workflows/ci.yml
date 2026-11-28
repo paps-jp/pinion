@@ -47,3 +47,14 @@ jobs:
           aws s3 cp hello.txt s3://artifacts/hello.txt
           aws s3 ls s3://artifacts/
           test "$(aws s3 cp s3://artifacts/hello.txt -)" = "hello from CI"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: testcontainers/go/go.mod
+          cache-dependency-path: testcontainers/go/go.sum
+      - name: testcontainers module
+        working-directory: testcontainers/go
+        env:
+          PINION_IMAGE: pinion:ci
+        run: |
+          go vet ./...
+          go test -count=1 ./...

@@ -375,9 +375,10 @@ on_error: fail-open          # 失敗したとき：fail-open（処理を続け�
 
 ## 13. フェーズ計画（目安。2〜3 名で開発する想定）
 
-> **進捗（2026-11-28）**：P0 を実装し、テストが通過済み。対応している範囲は README.md の「対応している S3 API」を参照。P0 のうち、まだできていないのは次の 2 つ。
-> - コンテナイメージの公開と、GitHub Action の公開リポジトリでの動作確認
-> - インメモリ方式のバックエンド（dev モードは今のところ一時ディレクトリで代用している）
+> **進捗（2026-11-28）**：P0 と P1 を実装し、テストが通過済み（`v0.2.0-alpha`）。対応している範囲は README.md を参照。
+> - **P1 で実装したもの**：Versioning（メタデータ v2、`migrate --versions all`）、IAM（ユーザー・グループ・ポリシー・サービスアカウント、暗号化保存）とバケットポリシー、Pinion 独自の管理 API（`/pinion/admin/v1`、OpenAPI 3.1）と `pinion admin`、`backup-config`、Lifecycle とゴミ箱・`pinion restore --at`・保護レベル、CORS、TLS、Prometheus メトリクス、`pinion doctor`、`pinion apply`/`diff`、Webhook 通知（永続キュー・DLQ・replay）、Webhook フック、CLI プラグインとマニフェスト、MCP サーバー（既定は読み取り専用）、llms.txt とリファレンス、Web Console（日本語・英語、ウィザード付き）、Testcontainers モジュール、リリース用ワークフロー。
+> - **計画から変えたこと**：`mc admin` 互換は法務の確認後に回し、Pinion 独自の管理 API を先に作った。`pinion restore --at` は P2 の予定だったが P1 で実装した。
+> - **まだできていないこと**：コンテナイメージと GitHub リリースの公開（タグを打つと `release.yml` が実行される。公開はリポジトリの公開設定と合わせて判断する）、インメモリ方式のバックエンド、Lifecycle の Transition。
 
 | Phase | 期間 | 範囲 | 到達点 |
 |---|---|---|---|
