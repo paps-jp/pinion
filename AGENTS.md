@@ -37,6 +37,9 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/storage` | object layer interfaces; `ClusterLayer` routes to sets and merges listings |
 | `internal/storage/disk` | single-drive set backend (format v1) |
 | `internal/topology` | Cluster → Pool → Set → Drive data model, placement, `{1...N}` expansion |
+| `internal/iam` | users, groups, service accounts, named policies, AWS policy evaluation; encrypted store |
+| `internal/admin` | admin API `/pinion/admin/v1` (JSON, OpenAPI in `openapi.json`, copy in `docs/api/`) |
+| `internal/migrate` | `pinion migrate` (plan/run/sync, `--versions all`) |
 | `internal/ext` | extension points (backend registry, event sinks) — experimental |
 | `internal/s3err` | S3 error codes with machine-readable hints |
 | `internal/client` | minimal S3 client used by the CLI |

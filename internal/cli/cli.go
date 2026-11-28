@@ -58,6 +58,7 @@ func init() {
 		{"cat", "cat ALIAS/BUCKET/KEY...", "Write objects to stdout", runCat},
 		{"stat", "stat ALIAS/BUCKET/KEY...", "Show object metadata", runStat},
 		{"alias", "alias set NAME URL ACCESS_KEY SECRET_KEY | alias ls | alias rm NAME", "Manage server aliases", runAlias},
+		{"admin", adminUsage, "Manage users, groups, policies, service accounts and configuration backups", runAdmin},
 		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync)", runMigrate},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
 		{"version", "version | version enable|suspend|info ALIAS/BUCKET", "Print version information, or manage bucket versioning", runVersion},

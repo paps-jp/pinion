@@ -105,6 +105,9 @@ func (q *request) uploadPartCopy() error {
 	if err != nil {
 		return err
 	}
+	if err := q.authorizeCopySource(sb, sk, svid); err != nil {
+		return err
+	}
 	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk, svid)
 	if err != nil {
 		return err

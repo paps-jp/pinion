@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -53,6 +54,7 @@ type APIError struct {
 	Code    string `xml:"Code"`
 	Message string `xml:"Message"`
 	Hint    string `xml:"Hint"`
+	raw     []byte
 }
 
 func (e *APIError) Error() string {
@@ -69,14 +71,20 @@ func IsCode(err error, code string) bool {
 }
 
 func (c *Client) do(ctx context.Context, method, bucket, key string, q url.Values, h http.Header, body io.Reader, size int64) (*http.Response, error) {
-	u := *c.Endpoint
-	u.Path = "/"
+	p := "/"
 	if bucket != "" {
-		u.Path += bucket
+		p += bucket
 		if key != "" {
-			u.Path += "/" + key
+			p += "/" + key
 		}
 	}
+	return c.doPath(ctx, method, p, q, h, body, size)
+}
+
+// doPath sends a signed request to an absolute path.
+func (c *Client) doPath(ctx context.Context, method, path string, q url.Values, h http.Header, body io.Reader, size int64) (*http.Response, error) {
+	u := *c.Endpoint
+	u.Path = path
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
@@ -103,6 +111,7 @@ func (c *Client) do(ctx context.Context, method, bucket, key string, q url.Value
 		defer resp.Body.Close()
 		e := &APIError{Status: resp.StatusCode}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		e.raw = raw
 		_ = xml.Unmarshal(raw, e)
 		if e.Hint == "" {
 			e.Hint = resp.Header.Get("X-Pinion-Hint")
@@ -674,4 +683,56 @@ func (c *Client) Ready(ctx context.Context) error {
 		return fmt.Errorf("not ready (HTTP %d)", resp.StatusCode)
 	}
 	return nil
+}
+
+// Admin calls the Pinion admin API (path relative to /pinion/admin/v1).
+// in is sent as JSON (or raw when it is []byte); out receives the JSON
+// response (or the raw body when it is *[]byte).
+func (c *Client) Admin(ctx context.Context, method, path string, h http.Header, in, out any) error {
+	var body io.Reader
+	var size int64
+	switch v := in.(type) {
+	case nil:
+	case []byte:
+		body, size = bytes.NewReader(v), int64(len(v))
+	default:
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		body, size = bytes.NewReader(raw), int64(len(raw))
+		if h == nil {
+			h = http.Header{}
+		}
+		h.Set("Content-Type", "application/json")
+	}
+	var q url.Values
+	if p, raw, ok := strings.Cut(path, "?"); ok {
+		path = p
+		q, _ = url.ParseQuery(raw)
+	}
+	resp, err := c.doPath(ctx, method, "/pinion/admin/v1"+path, q, h, body, size)
+	if err != nil {
+		// The admin API answers with JSON errors; do() only parses XML.
+		var ae *APIError
+		if errors.As(err, &ae) && ae.raw != nil {
+			var je struct {
+				Error struct{ Code, Message, Hint string } `json:"error"`
+			}
+			if json.Unmarshal(ae.raw, &je) == nil && je.Error.Code != "" {
+				ae.Code, ae.Message, ae.Hint = je.Error.Code, je.Error.Message, je.Error.Hint
+			}
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	switch o := out.(type) {
+	case nil:
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil
+	case *[]byte:
+		*o, err = io.ReadAll(resp.Body)
+		return err
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }

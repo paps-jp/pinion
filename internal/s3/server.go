@@ -18,6 +18,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -33,6 +34,16 @@ type Server struct {
 	Events  ext.EventSink
 	// Ready reports readiness for /minio/health/ready; nil means ready.
 	Ready func() bool
+	// IAM resolves identities and evaluates their policies. When nil, every
+	// authenticated request is treated as root (single-key mode).
+	IAM *iam.Store
+	// Admin serves /pinion/admin/v1 (optional).
+	Admin AdminHandler
+}
+
+// AdminHandler serves the admin API for an authenticated identity.
+type AdminHandler interface {
+	ServeAdmin(w http.ResponseWriter, r *http.Request, id iam.Identity, body io.Reader, requestID string)
 }
 
 type request struct {
@@ -43,6 +54,7 @@ type request struct {
 	bucket string
 	key    string
 	auth   *auth.Result
+	ident  iam.Identity
 }
 
 func (q *request) ctx() context.Context { return q.r.Context() }
@@ -120,6 +132,28 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.auth = res
+	switch {
+	case res.Anonymous:
+		q.ident = iam.Anonymous
+	case s.IAM == nil:
+		q.ident = iam.Identity{AccessKey: res.AccessKey, Username: res.AccessKey, Root: true}
+	default:
+		id, ok := s.IAM.Identity(res.AccessKey)
+		if !ok {
+			q.writeError(s3err.InvalidAccessKeyID)
+			return
+		}
+		q.ident = id
+	}
+	if isAdminPath(r.URL.Path) {
+		if s.Admin == nil || res.Anonymous {
+			q.writeError(s3err.AccessDenied.WithHint("The admin API requires a signed request."))
+			return
+		}
+		q.bucket, q.key = "", ""
+		s.Admin.ServeAdmin(w, r, q.ident, res.Body, id)
+		return
+	}
 	if err := q.dispatch(); err != nil {
 		q.writeError(err)
 	}
@@ -177,20 +211,14 @@ func has(r *http.Request, name string) bool {
 }
 
 func (q *request) dispatch() error {
-	r := q.r
-	if q.bucket == "" {
-		if r.Method == http.MethodGet {
-			return q.listBuckets()
-		}
-		return s3err.MethodNotAllowed
-	}
-	if err := validBucketName(q.bucket); err != nil && !(r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodDelete) {
+	o, err := q.resolve()
+	if err != nil {
 		return err
 	}
-	if q.key == "" {
-		return q.dispatchBucket()
+	if err := q.authorize(o.action, o.resource); err != nil {
+		return err
 	}
-	return q.dispatchObject()
+	return o.run()
 }
 
 // Bucket subresources that clients probe; they map to "not configured".
@@ -219,124 +247,6 @@ func (q *request) subresource() string {
 		}
 	}
 	return ""
-}
-
-func (q *request) dispatchBucket() error {
-	r := q.r
-	sub := q.subresource()
-	switch r.Method {
-	case http.MethodGet:
-		switch {
-		case has(r, "location"):
-			return q.getBucketLocation()
-		case has(r, "uploads"):
-			return q.listMultipartUploads()
-		case has(r, "versions"):
-			return q.listObjectVersions()
-		case sub == "versioning":
-			return q.getBucketVersioning()
-		case sub == "acl":
-			return q.getACL()
-		case sub != "":
-			if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
-				return err
-			}
-			if e, ok := bucketGetNotFound[sub]; ok {
-				return e
-			}
-			if sub == "notification" {
-				return q.writeRaw(http.StatusOK, `<NotificationConfiguration xmlns="`+xmlns+`"></NotificationConfiguration>`)
-			}
-			return s3err.NotImplemented
-		case r.URL.Query().Get("list-type") == "2":
-			return q.listObjectsV2()
-		default:
-			return q.listObjectsV1()
-		}
-	case http.MethodHead:
-		return q.headBucket()
-	case http.MethodPut:
-		if sub == "versioning" {
-			return q.putBucketVersioning()
-		}
-		if sub != "" {
-			return s3err.NotImplemented.WithMessage("PutBucket %s is not implemented yet.", sub)
-		}
-		return q.createBucket()
-	case http.MethodDelete:
-		switch sub {
-		case "":
-			return q.deleteBucket()
-		case "policy", "cors", "lifecycle", "tagging", "website", "encryption", "replication":
-			if _, err := q.s.Layer.BucketInfo(q.ctx(), q.bucket); err != nil {
-				return err
-			}
-			q.w.WriteHeader(http.StatusNoContent)
-			return nil
-		}
-		return s3err.NotImplemented
-	case http.MethodPost:
-		if has(r, "delete") {
-			return q.deleteObjects()
-		}
-		return s3err.NotImplemented
-	}
-	return s3err.MethodNotAllowed
-}
-
-func (q *request) dispatchObject() error {
-	r := q.r
-	if err := validKey(q.key); err != nil {
-		return err
-	}
-	switch r.Method {
-	case http.MethodGet:
-		switch {
-		case has(r, "uploadId"):
-			return q.listParts()
-		case has(r, "acl"):
-			return q.getACL()
-		case has(r, "tagging"):
-			return q.getObjectTagging()
-		case has(r, "attributes"), has(r, "retention"), has(r, "legal-hold"), has(r, "torrent"):
-			return s3err.NotImplemented
-		}
-		return q.getObject(false)
-	case http.MethodHead:
-		return q.getObject(true)
-	case http.MethodPut:
-		switch {
-		case has(r, "uploadId") && has(r, "partNumber"):
-			if r.Header.Get("X-Amz-Copy-Source") != "" {
-				return q.uploadPartCopy()
-			}
-			return q.uploadPart()
-		case has(r, "tagging"):
-			return q.putObjectTagging()
-		case has(r, "acl"), has(r, "retention"), has(r, "legal-hold"):
-			return s3err.NotImplemented
-		case r.Header.Get("X-Amz-Copy-Source") != "":
-			return q.copyObject()
-		}
-		return q.putObject()
-	case http.MethodPost:
-		switch {
-		case has(r, "uploads"):
-			return q.createMultipartUpload()
-		case has(r, "uploadId"):
-			return q.completeMultipartUpload()
-		}
-		return s3err.NotImplemented
-	case http.MethodDelete:
-		switch {
-		case has(r, "uploadId"):
-			return q.abortMultipartUpload()
-		case has(r, "tagging"):
-			return q.deleteObjectTagging()
-		}
-		return q.deleteObject()
-	}
-	return s3err.MethodNotAllowed
 }
 
 // ---------------------------------------------------------------- output

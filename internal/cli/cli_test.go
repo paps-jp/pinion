@@ -229,3 +229,49 @@ func TestCLIVersioning(t *testing.T) {
 		t.Fatal("bad subcommand accepted")
 	}
 }
+
+func TestCLIAdmin(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir(), "BACKUP_PASS": "a long enough passphrase"}}
+	url := startDevServer(t, env)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	code, out, errs := run(t, env, "admin", "user", "add", "t", "alice", "--policy", "readonly", "-o", "json")
+	if code != 0 {
+		t.Fatalf("user add: %s", errs)
+	}
+	u := jsonLines(t, out)[0]
+	if u["accessKey"] != "alice" || len(u["secretKey"].(string)) < 20 {
+		t.Fatalf("user add output: %s", out)
+	}
+	pol := filepath.Join(t.TempDir(), "p.json")
+	os.WriteFile(pol, []byte(`{"Statement":[{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::*"}]}`), 0o644)
+	steps := [][]string{
+		{"admin", "policy", "create", "t", "put-anything", pol},
+		{"admin", "policy", "attach", "t", "put-anything", "--user", "alice"},
+		{"admin", "group", "add", "t", "team", "--members", "alice", "--policy", "readonly"},
+		{"admin", "svcacct", "add", "t", "--parent", "alice", "--name", "ci", "--expiry", "1h"},
+		{"admin", "user", "disable", "t", "alice"},
+		{"admin", "backup-config", "t", "--out", filepath.Join(t.TempDir(), "b.json"), "--passphrase-env", "BACKUP_PASS"},
+	}
+	for _, s := range steps {
+		if code, _, errs := run(t, env, s...); code != 0 {
+			t.Fatalf("%v: %s", s, errs)
+		}
+	}
+	code, out, _ = run(t, env, "admin", "user", "info", "t", "alice", "-o", "json")
+	info := jsonLines(t, out)[0]
+	if code != 0 || info["status"] != "disabled" || len(info["policies"].([]any)) != 2 {
+		t.Fatalf("user info: %s", out)
+	}
+	if code, out, _ := run(t, env, "admin", "svcacct", "ls", "t", "--parent", "alice", "-o", "json"); code != 0 || len(jsonLines(t, out)) != 1 {
+		t.Fatalf("svcacct ls: %s", out)
+	}
+	if code, _, errs := run(t, env, "admin", "policy", "rm", "t", "put-anything"); code != 1 || !strings.Contains(errs, "PolicyInUse") {
+		t.Fatalf("remove attached policy: %d %s", code, errs)
+	}
+	if code, _, _ := run(t, env, "admin", "backup-config", "t", "--out", "x"); code != ExitUsage {
+		t.Fatal("backup without passphrase accepted")
+	}
+	if code, out, _ := run(t, env, "admin", "info", "t", "-o", "json"); code != 0 || jsonLines(t, out)[0]["users"].(float64) != 1 {
+		t.Fatalf("admin info: %s", out)
+	}
+}

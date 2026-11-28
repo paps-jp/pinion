@@ -1,0 +1,85 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Pinion admin API",
+    "version": "v1",
+    "license": {"name": "MIT OR Apache-2.0", "identifier": "MIT OR Apache-2.0"},
+    "description": "Manage users, groups, policies, service accounts and configuration backups of a Pinion server. Requests are authenticated with AWS Signature Version 4 (service \"s3\"), exactly like S3 requests, and authorized with admin:* IAM actions on the resource arn:pinion:admin:::*. Errors are returned as {\"error\":{\"code\",\"message\",\"hint\"}}."
+  },
+  "servers": [{"url": "http://127.0.0.1:9000/pinion/admin/v1"}],
+  "security": [{"sigv4": []}],
+  "paths": {
+    "/info": {"get": {"summary": "Server information", "x-iam-action": "admin:ServerInfo",
+      "responses": {"200": {"description": "Server information", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Info"}}}}}}},
+    "/users": {
+      "get": {"summary": "List users", "x-iam-action": "admin:ListUsers",
+        "responses": {"200": {"description": "Users", "content": {"application/json": {"schema": {"type": "object", "properties": {"users": {"type": "array", "items": {"$ref": "#/components/schemas/User"}}}}}}}}},
+      "post": {"summary": "Create a user (the secret is returned once)", "x-iam-action": "admin:CreateUser",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewUser"}}}},
+        "responses": {"201": {"description": "Created", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}}, "409": {"$ref": "#/components/responses/Error"}}}
+    },
+    "/users/{accessKey}": {
+      "parameters": [{"name": "accessKey", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {"summary": "Get a user", "x-iam-action": "admin:GetUser", "responses": {"200": {"description": "User", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}}, "404": {"$ref": "#/components/responses/Error"}}},
+      "patch": {"summary": "Change status, secret or policies", "x-iam-action": "admin:UpdateUser",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/UserUpdate"}}}},
+        "responses": {"200": {"description": "Updated", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}}}},
+      "delete": {"summary": "Delete a user and its service accounts", "x-iam-action": "admin:DeleteUser", "responses": {"204": {"description": "Deleted"}}}
+    },
+    "/groups": {
+      "get": {"summary": "List groups", "x-iam-action": "admin:ListGroups", "responses": {"200": {"description": "Groups"}}},
+      "post": {"summary": "Create a group", "x-iam-action": "admin:CreateGroup",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Group"}}}}, "responses": {"201": {"description": "Created"}}}
+    },
+    "/groups/{name}": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {"summary": "Get a group", "x-iam-action": "admin:GetGroup", "responses": {"200": {"description": "Group"}}},
+      "patch": {"summary": "Change status, members or policies", "x-iam-action": "admin:UpdateGroup",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Group"}}}}, "responses": {"200": {"description": "Updated"}}},
+      "delete": {"summary": "Delete a group", "x-iam-action": "admin:DeleteGroup", "responses": {"204": {"description": "Deleted"}}}
+    },
+    "/policies": {"get": {"summary": "List built-in and stored policies", "x-iam-action": "admin:ListPolicies", "responses": {"200": {"description": "Policies"}}}},
+    "/policies/{name}": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {"summary": "Get a policy", "x-iam-action": "admin:GetPolicy", "responses": {"200": {"description": "Policy"}}},
+      "put": {"summary": "Create or replace a policy (body: AWS policy JSON)", "x-iam-action": "admin:CreatePolicy",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/PolicyDocument"}}}}, "responses": {"200": {"description": "Stored"}}},
+      "delete": {"summary": "Delete a policy that is not attached", "x-iam-action": "admin:DeletePolicy", "responses": {"204": {"description": "Deleted"}, "409": {"$ref": "#/components/responses/Error"}}}
+    },
+    "/service-accounts": {
+      "get": {"summary": "List service accounts", "x-iam-action": "admin:ListServiceAccounts (or own)",
+        "parameters": [{"name": "parent", "in": "query", "schema": {"type": "string"}}], "responses": {"200": {"description": "Service accounts"}}},
+      "post": {"summary": "Create a service account (the secret is returned once)", "x-iam-action": "admin:CreateServiceAccount (or own)",
+        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewServiceAccount"}}}}, "responses": {"201": {"description": "Created"}}}
+    },
+    "/service-accounts/{accessKey}": {
+      "parameters": [{"name": "accessKey", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {"summary": "Get a service account", "responses": {"200": {"description": "Service account"}}},
+      "patch": {"summary": "Enable or disable", "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"enum": ["enabled", "disabled"]}}}}}}, "responses": {"200": {"description": "Updated"}}},
+      "delete": {"summary": "Delete a service account", "responses": {"204": {"description": "Deleted"}}}
+    },
+    "/config/backup": {"get": {"summary": "Encrypted backup of IAM data and bucket configurations", "x-iam-action": "admin:ConfigBackup",
+      "parameters": [{"name": "X-Pinion-Passphrase", "in": "header", "required": true, "schema": {"type": "string", "minLength": 12}}],
+      "responses": {"200": {"description": "Sealed backup (PBKDF2-SHA256 + AES-256-GCM)"}}}},
+    "/config/restore": {"post": {"summary": "Restore a backup (replaces IAM data, recreates buckets and their configuration)", "x-iam-action": "admin:ConfigRestore",
+      "parameters": [{"name": "X-Pinion-Passphrase", "in": "header", "required": true, "schema": {"type": "string", "minLength": 12}}],
+      "responses": {"200": {"description": "Restored"}}}},
+    "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
+  },
+  "components": {
+    "securitySchemes": {"sigv4": {"type": "apiKey", "in": "header", "name": "Authorization", "description": "AWS Signature Version 4 (AWS4-HMAC-SHA256, service s3)."}},
+    "responses": {"Error": {"description": "Error", "content": {"application/json": {"schema": {"type": "object", "properties": {"error": {"$ref": "#/components/schemas/Error"}}}}}}},
+    "schemas": {
+      "Error": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "hint": {"type": "string"}}},
+      "Info": {"type": "object", "additionalProperties": true},
+      "User": {"type": "object", "properties": {"accessKey": {"type": "string"}, "secretKey": {"type": "string", "description": "only returned on creation"},
+        "status": {"enum": ["enabled", "disabled"]}, "policies": {"type": "array", "items": {"type": "string"}}, "created": {"type": "string", "format": "date-time"}}},
+      "NewUser": {"type": "object", "required": ["accessKey"], "properties": {"accessKey": {"type": "string"}, "secretKey": {"type": "string", "description": "generated when omitted"}, "policies": {"type": "array", "items": {"type": "string"}}}},
+      "UserUpdate": {"type": "object", "properties": {"status": {"enum": ["enabled", "disabled"]}, "secretKey": {"type": "string"}, "policies": {"type": "array", "items": {"type": "string"}}}},
+      "Group": {"type": "object", "properties": {"name": {"type": "string"}, "status": {"enum": ["enabled", "disabled"]}, "members": {"type": "array", "items": {"type": "string"}}, "policies": {"type": "array", "items": {"type": "string"}}}},
+      "PolicyDocument": {"type": "object", "description": "AWS IAM policy document (Version, Statement[])"},
+      "NewServiceAccount": {"type": "object", "properties": {"accessKey": {"type": "string"}, "secretKey": {"type": "string"}, "parent": {"type": "string", "description": "defaults to the caller"},
+        "name": {"type": "string"}, "description": {"type": "string"}, "policy": {"$ref": "#/components/schemas/PolicyDocument"}, "expiration": {"type": "string", "format": "date-time"}}}
+    }
+  }
+}

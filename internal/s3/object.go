@@ -526,6 +526,9 @@ func (q *request) copyObject() error {
 	if sb == q.bucket && sk == q.key && svid == "" && directive == "COPY" {
 		return s3err.InvalidRequest.WithMessage("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.")
 	}
+	if err := q.authorizeCopySource(sb, sk, svid); err != nil {
+		return err
+	}
 	src, err := q.s.Layer.OpenObject(q.ctx(), sb, sk, svid)
 	if err != nil {
 		var dm *storage.DeleteMarkerError

@@ -206,6 +206,13 @@ func (q *request) deleteObjects() error {
 		var dr storage.DeleteResult
 		err := validKey(o.Key)
 		if err == nil {
+			action := "s3:DeleteObject"
+			if o.VersionID != "" {
+				action = "s3:DeleteObjectVersion"
+			}
+			err = q.authorize(action, arnObject(q.bucket, o.Key))
+		}
+		if err == nil {
 			dr, err = q.s.Layer.DeleteObject(q.ctx(), q.bucket, o.Key, storage.DeleteOptions{VersionID: o.VersionID})
 			if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrVersionNotFound) {
 				err = nil

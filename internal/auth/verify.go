@@ -53,6 +53,9 @@ type Result struct {
 	ContentLength int64
 	// Chunked reports aws-chunked transfer encoding.
 	Chunked bool
+	// Anonymous reports an unsigned request; authorization decides whether
+	// it is allowed (bucket policies with Principal "*").
+	Anonymous bool
 }
 
 func (v *Verifier) now() time.Time {
@@ -137,7 +140,11 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 	case q.Get("X-Amz-Algorithm") != "" || q.Get("AWSAccessKeyId") != "":
 		return nil, s3err.SignatureVersionNotSupported
 	}
-	return nil, s3err.AccessDenied
+	bc, err := NewBodyChecker(r.Header, r.Body, r.ContentLength, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Result{Anonymous: true, Body: bc, ContentLength: r.ContentLength}, nil
 }
 
 func (v *Verifier) checkTime(t time.Time) error {

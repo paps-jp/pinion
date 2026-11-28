@@ -67,7 +67,23 @@ pinion migrate sync minio local --remove   # 切り替え直前に差分だけ�
 
 引き継げる項目と手順の詳細は [docs/migration-from-minio.md](docs/migration-from-minio.md) にあります。
 
-## 対応している S3 API（P0）
+## ユーザーと権限（IAM）
+
+```sh
+pinion admin user add local alice --policy readonly          # シークレットは自動で生成され、一度だけ表示されます
+pinion admin policy create local home-write ./policy.json   # AWS と同じ形式のポリシー JSON
+pinion admin policy attach local home-write --user alice
+pinion admin group add local devs --members alice --policy readwrite
+pinion admin svcacct add local --parent alice --expiry 24h  # 期限付きの鍵（インラインポリシーでさらに絞れます）
+pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS
+```
+
+- 組み込みポリシー：`readwrite`、`readonly`、`writeonly`、`consoleAdmin`、`diagnostics`（ここまでは MinIO と同じ名前）、AI エージェント向けの `agent-readonly` と `agent-sandbox`（`agents/<ユーザー名>/` の下にだけ書き込めて、削除はできません）。
+- バケットポリシー（Principal `"*"` による匿名公開を含む）、明示的な拒否の優先、Condition（IP アドレス、`aws:SecureTransport`、`s3:prefix` など）、`${aws:username}` に対応しています。
+- IAM の情報は、root の鍵から作った鍵で暗号化して保存します。root のパスワードを変えたときは、一度だけ `PINION_ROOT_PASSWORD_OLD` に古いパスワードを渡して起動してください。
+- 管理 API：`/pinion/admin/v1`（SigV4 で認証）。仕様は [docs/api/admin-v1.json](docs/api/admin-v1.json)（OpenAPI 3.1）にあります。
+
+## 対応している S3 API
 
 - **バケット**：ListBuckets、CreateBucket、HeadBucket、DeleteBucket、GetBucketLocation、Get・PutBucketVersioning（有効・一時停止）、GetBucketAcl
 - **オブジェクト**：PutObject、GetObject（Range 指定、条件付き取得、`response-*` パラメーター、partNumber 指定）、HeadObject、DeleteObject、DeleteObjects、CopyObject（メタデータとタグの COPY / REPLACE 指定）、Get・Put・DeleteObjectTagging
@@ -75,10 +91,11 @@ pinion migrate sync minio local --remove   # 切り替え直前に差分だけ�
 - **バージョニング**：PUT ごとに新しいバージョンを作成。`versionId` を指定した GET・HEAD・DELETE・CopyObject・タグ操作。削除マーカーの作成と削除。CLI では `pinion version enable|suspend|info` と `pinion ls --versions` が使えます
 - **マルチパート**：Create、UploadPart、UploadPartCopy、Complete、Abort、ListParts、ListMultipartUploads
 - **認証**：SigV4 のヘッダー方式、署名付き URL（Presigned URL）、aws-chunked 形式の分割転送（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` とその `-TRAILER` 版、`STREAMING-UNSIGNED-PAYLOAD-TRAILER`）
+- **認可**：IAM ポリシーとバケットポリシーを、操作ごとの権限名（`s3:GetObject` など）で判定します。Get・Put・DeleteBucketPolicy、GetBucketPolicyStatus
 - **データの整合性**：Content-MD5、`x-amz-content-sha256`、チェックサム（CRC32、CRC32C、CRC64NVME、SHA1、SHA256）。ヘッダーでも末尾（トレーラー）でも受け付けます。クライアントがチェックサムを付けない場合は、S3 と同じく CRC64NVME を自動で計算します
 - **条件付き書き込み**：`If-None-Match: *`、`If-Match`
 
-**未対応**（予定のフェーズ）：IAM・ポリシー（P1）、Lifecycle・CORS・TLS・Console（P1）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
+**未対応**（予定のフェーズ）：Lifecycle・CORS・TLS・Console（P1）、`mc admin` 互換（法務の確認後）、Object Lock・SSE・通知（P2）、マルチドライブのイレイジャーコーディングと分散構成（P2）。未対応の操作には、理由と予定を書いた `NotImplemented` エラーを返します。
 
 ## AI エージェント・自動化に向けた作り
 

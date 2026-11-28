@@ -15,12 +15,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paps-jp/pinion/internal/admin"
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/s3"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
 	"github.com/paps-jp/pinion/internal/topology"
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 // Config is the resolved server configuration.
@@ -28,20 +31,24 @@ type Config struct {
 	Drives       []string
 	RootUser     string
 	RootPassword string
-	Region       string
-	Domains      []string
-	Buckets      []string
-	SeedDir      string
-	Fsync        bool
-	EventLog     bool
-	Log          *slog.Logger
+	// RootPasswordOld re-encrypts IAM data after a root password change.
+	RootPasswordOld string
+	Region          string
+	Domains         []string
+	Buckets         []string
+	SeedDir         string
+	Fsync           bool
+	EventLog        bool
+	Log             *slog.Logger
 }
 
 // Instance is an assembled server.
 type Instance struct {
 	Layer   *storage.ClusterLayer
 	Handler *s3.Server
+	IAM     *iam.Store
 	Drive   string
+	Started time.Time
 }
 
 // ProtectionLevel describes how well the deployment protects data
@@ -107,15 +114,26 @@ func New(ctx context.Context, cfg Config) (*Instance, error) {
 	if cfg.EventLog {
 		events = ext.LogSink{Logger: cfg.Log}
 	}
+	store, err := iam.Open(iam.Options{
+		Path:          filepath.Join(root, ".pinion.sys", "config", "iam.json"),
+		RootAccessKey: cfg.RootUser, RootSecretKey: cfg.RootPassword, OldRootSecret: cfg.RootPasswordOld,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load IAM data: %w", err)
+	}
 	h := &s3.Server{
 		Layer:   layer,
-		Auth:    &auth.Verifier{Creds: auth.StaticProvider{cfg.RootUser: cfg.RootPassword}},
+		Auth:    &auth.Verifier{Creds: store},
 		Region:  cfg.Region,
 		Domains: cfg.Domains,
 		Log:     cfg.Log,
 		Events:  events,
+		IAM:     store,
 	}
-	in := &Instance{Layer: layer, Handler: h, Drive: root}
+	in := &Instance{Layer: layer, Handler: h, IAM: store, Drive: root, Started: time.Now()}
+	h.Admin = &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Info: func(ctx context.Context) map[string]any {
+		return in.Info(ctx, cfg.Region)
+	}}
 	for _, b := range cfg.Buckets {
 		if err := in.ensureBucket(ctx, b); err != nil {
 			return nil, err
@@ -178,6 +196,18 @@ func (in *Instance) seed(ctx context.Context, dir string) error {
 		}
 	}
 	return nil
+}
+
+// Info describes the server for the admin API and `pinion admin info`.
+func (in *Instance) Info(ctx context.Context, region string) map[string]any {
+	bs, _ := in.Layer.ListBuckets(ctx)
+	prot := in.Protection()
+	return map[string]any{
+		"version": version.Version, "commit": version.Commit, "deploymentId": in.Layer.Topology().DeploymentID,
+		"formatVersion": topology.FormatVersion, "region": region, "uptimeSeconds": int64(time.Since(in.Started).Seconds()),
+		"drives": []string{in.Drive}, "buckets": len(bs), "users": len(in.IAM.ListUsers()),
+		"protectionLevel": prot.Level, "protection": prot.Summary,
+	}
 }
 
 // ShutdownTimeout bounds graceful shutdown.
