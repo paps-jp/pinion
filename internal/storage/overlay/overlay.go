@@ -140,6 +140,9 @@ func (s *Set) save() error {
 // LowerDeployment returns the MinIO deployment ID.
 func (s *Set) LowerDeployment() string { return s.lower.ID }
 
+// Lower returns the MinIO deployment served underneath.
+func (s *Set) Lower() *minioformat.Deployment { return s.lower }
+
 // lowerActive reports whether the MinIO bucket underneath is served.
 func (s *Set) lowerActive(bucket string) bool {
 	s.mu.Lock()

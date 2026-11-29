@@ -317,6 +317,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("load IAM data: %w", err)
 	}
+	if lay.takeover != nil {
+		importMinIOUsers(store, lay.takeover.Lower(), cfg.Log)
+	}
 	var keys *kms.KMS
 	if cfg.KMSSecretKey != "" {
 		var reg kms.Registry
@@ -815,5 +818,43 @@ func (in *Instance) Start(ctx context.Context) {
 	in.Replication.Start(ctx)
 	if in.Handler.Telemetry != nil {
 		go in.Handler.Telemetry.Run(ctx)
+	}
+}
+
+// importMinIOUsers creates the IAM users of a MinIO deployment taken over in
+// place, with the same keys, status and attached policies, so applications
+// keep their credentials. Users that already exist on Pinion are left alone
+// (the import runs at every start). A policy Pinion does not have is left
+// out and logged.
+func importMinIOUsers(store *iam.Store, dep *minioformat.Deployment, log *slog.Logger) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	users, skipped, err := dep.IAMUsers()
+	if err != nil {
+		log.Warn("MinIO takeover: could not read the MinIO IAM users", "err", err)
+		return
+	}
+	for _, name := range skipped {
+		log.Warn("MinIO takeover: MinIO user not imported (its identity cannot be read; recreate it)", "user", name)
+	}
+	for _, u := range users {
+		if _, err := store.GetUser(u.AccessKey); err == nil {
+			continue
+		}
+		if _, err := store.AddUser(u.AccessKey, u.SecretKey, u.Policies); err != nil {
+			if _, err2 := store.AddUser(u.AccessKey, u.SecretKey, nil); err2 != nil {
+				log.Warn("MinIO takeover: MinIO user not imported", "user", u.AccessKey, "err", err2)
+				continue
+			}
+			log.Warn("MinIO takeover: MinIO user imported without its policies (create them on Pinion and attach them)",
+				"user", u.AccessKey, "policies", u.Policies, "err", err)
+		} else {
+			log.Info("MinIO takeover: imported MinIO user", "user", u.AccessKey, "policies", u.Policies)
+		}
+		if !u.Enabled {
+			off := iam.StatusDisabled
+			store.UpdateUser(u.AccessKey, iam.UserUpdate{Status: &off})
+		}
 	}
 }
