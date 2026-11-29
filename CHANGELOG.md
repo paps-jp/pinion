@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.5
 
 - Single-drive servers keep the key index of every bucket on disk (format v3, `internal/storage/kindex`, `docs/disk-format.md`): sorted run files with block indexes and bloom filters, a write-ahead log of changed keys, background merges of runs of a similar size. Startup no longer reads every meta.json, and memory does not grow with the number of keys. A v2 drive is indexed once and upgraded; older builds refuse v3 drives. A damaged index is rebuilt from meta.json.
 - MinIO takeover: the lifecycle scan covers only the keys Pinion holds (MinIO's objects are expired when they are converted), so the hourly scan no longer walks the whole deployment.
