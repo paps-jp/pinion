@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.6
 
+- Console: a new layout with an app bar (logo, global object search with Ctrl+K or /, user menu with the language and sign out) and a sidebar with icons and a count of pending approvals; a search page across every bucket, an About page (version, uptime, deployment), empty states, dark mode and a drawer on narrow screens.
 - MinIO takeover conversion: `pinion admin convert start|pause|status ALIAS [--rate N] [--workers N]` (admin API `/convert`) copies the MinIO keys into the Pinion set one by one (all versions unchanged), deletes their MinIO files 30 seconds later, saves its progress (`.pinion.sys/convert.json`) and resumes after a restart, pauses below 5% free disk space, and ends a bucket when a full pass finds nothing left. It refuses read-only MinIO data. Usage reports subtract the converted keys from MinIO's counts.
 
 ## v1.0.0-rc.5
