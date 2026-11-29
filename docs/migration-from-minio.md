@@ -143,11 +143,12 @@ pinion migrate import '/mnt/disk{1...4}/minio' local --versions all # 複数ド�
 - **逐次の突き合わせ**：移行元と移行先の一覧は、どちらもキーの順に並んでいます。それを前から順に突き合わせるので、全件の一覧をメモリに載せることはありません。10 万件を移したテストでは、ヒープの最大は数十 MiB でした（下の「計測」）。
 - **プレフィックスごとの並列実行**：`--parallel N` を付けると、バケットを最上位のプレフィックス（`site001/`、`site002/` …）ごとに分けて、最大 N 個を同時に進めます。それぞれのプレフィックスの中で、`--workers` 件ずつコピーします（同時に動くコピーは N × workers 件）。
 - **途中からの再開**：進み具合を、プレフィックスごとに「どのキーまで終わったか」としてファイルに保存します（既定では設定ディレクトリの `migrate/` の下。`--state FILE` で場所を指定、`--no-state` で保存しない）。止まったときに同じコマンドを実行し直すと、保存した位置から続けます。最初からやり直すときは `--fresh` を付けます。最後まで終わったあとの再実行は、全件を突き合わせ直します（最新のものはスキップします）。
+- **自動での再開**：`--retry-until-done` を付けると、エラーで止まったとき（コピーに失敗した、通信が切れた、一覧の取得に失敗した）に、10 秒待ってから保存した位置から自動で再開します。待ち時間は 2 倍ずつ延ばし、最長 5 分です。1 時間続けて 1 件もコピーできなかったときと、待っても直らないエラー（`AccessDenied`、`InvalidAccessKeyId`、`SignatureDoesNotMatch`）のときは、そこで止まります。プロセスごと落ちる場合（停電や OS の再起動）に備えるなら、Docker の `--restart on-failure` か systemd の `Restart=on-failure` も併用します（完了すると終了コード 0 で止まるので、再起動はされません）。
 - **事前診断を短くする**：`migrate plan` は全件を数えます。数が多いときは `--max-objects 1000000` のように上限を付けると、そこで数えるのをやめます（件数は「少なくともこれだけ」という下限になります）。数えている途中の経過は、5 秒ごとに標準エラー出力に出ます。
 
 ```sh
 pinion migrate plan minio local --max-objects 1000000
-pinion migrate run  minio local --parallel 16 --workers 16      # 止まったら同じコマンドで続きから
+pinion migrate run  minio local --parallel 16 --workers 16 --retry-until-done   # 止まっても自動で続きから
 pinion migrate sync minio local --parallel 16 --workers 16 --remove
 ```
 

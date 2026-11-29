@@ -29,6 +29,7 @@ type importOptions struct {
 	run        migrate.RunOptions
 	state      stateOptions
 	verbose    bool
+	retry      bool
 }
 
 // runImport implements `pinion migrate import DRIVE... TARGET`: the drives of
@@ -95,7 +96,7 @@ func (a *App) runImport(args []string, o importOptions) error {
 	if err := a.setState(&o.run, o.state, "import"); err != nil {
 		return err
 	}
-	return a.runMigration(src, dst.c, o.run, o.verbose)
+	return a.runMigration(src, dst.c, o.run, o.verbose, o.retry)
 }
 
 // serveDeployment starts a read-only S3 server for dep on 127.0.0.1 with

@@ -100,9 +100,9 @@ Migrate buckets and objects from MinIO or any S3 server (plan, run, sync, import
 
 ```
 pinion migrate plan SOURCE TARGET [--buckets a,b] [--sample 50] [--max-objects N]
-       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
-       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--dry-run] [--remove] [--verbose]
-       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
+       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--retry-until-done] [--dry-run] [--verbose]
+       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--remove] [--retry-until-done] [--dry-run] [--verbose]
+       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--retry-until-done] [--dry-run] [--verbose]
 
 SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
 the migration to one bucket. Objects are copied over the S3 API, so any S3
@@ -116,6 +116,13 @@ default under the config directory; --no-state turns it off): when a run
 stops, the same command resumes it after the last completed key of every
 prefix; --fresh starts over. A run that finished starts over the next time,
 comparing everything again (objects already up to date are skipped).
+
+--retry-until-done reruns a run that stopped with an error (an object that
+failed after its retries, a lost connection, a listing that failed) from the
+saved state after a pause of 10s, doubling up to 5 minutes, until it
+finishes. It gives up after an hour without any object copied, and at once
+on errors waiting cannot fix (AccessDenied, InvalidAccessKeyId,
+SignatureDoesNotMatch). Ctrl+C stops it.
 
 plan lists every object; --max-objects N stops counting a bucket after N
 objects (the counts are then lower bounds), for a quick look at very large

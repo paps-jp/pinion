@@ -3,8 +3,10 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -16,9 +18,9 @@ import (
 )
 
 const migrateUsage = `migrate plan SOURCE TARGET [--buckets a,b] [--sample 50] [--max-objects N]
-       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
-       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--dry-run] [--remove] [--verbose]
-       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
+       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--retry-until-done] [--dry-run] [--verbose]
+       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--remove] [--retry-until-done] [--dry-run] [--verbose]
+       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--retry-until-done] [--dry-run] [--verbose]
 
 SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
 the migration to one bucket. Objects are copied over the S3 API, so any S3
@@ -32,6 +34,13 @@ default under the config directory; --no-state turns it off): when a run
 stops, the same command resumes it after the last completed key of every
 prefix; --fresh starts over. A run that finished starts over the next time,
 comparing everything again (objects already up to date are skipped).
+
+--retry-until-done reruns a run that stopped with an error (an object that
+failed after its retries, a lost connection, a listing that failed) from the
+saved state after a pause of 10s, doubling up to 5 minutes, until it
+finishes. It gives up after an hour without any object copied, and at once
+on errors waiting cannot fix (AccessDenied, InvalidAccessKeyId,
+SignatureDoesNotMatch). Ctrl+C stops it.
 
 plan lists every object; --max-objects N stops counting a bucket after N
 objects (the counts are then lower bounds), for a quick look at very large
@@ -63,6 +72,7 @@ func runMigrate(a *App, args []string) error {
 	noState := fl.Bool("no-state")
 	fresh := fl.Bool("fresh")
 	maxObjects := fl.String("max-objects", "0")
+	retryDone := fl.Bool("retry-until-done")
 	pos, err := fl.Parse(args[1:])
 	if err != nil {
 		return err
@@ -94,7 +104,7 @@ func runMigrate(a *App, args []string) error {
 		if *remove {
 			return usagef("--remove is not available with migrate import")
 		}
-		return a.runImport(pos, importOptions{plan: *plan, sample: nSample, maxObjects: nMax, verbose: *verbose, run: run, state: state})
+		return a.runImport(pos, importOptions{plan: *plan, sample: nSample, maxObjects: nMax, verbose: *verbose, retry: *retryDone, run: run, state: state})
 	}
 	if len(pos) != 2 {
 		return usagef("migrate %s needs SOURCE and TARGET aliases", sub)
@@ -137,12 +147,12 @@ func runMigrate(a *App, args []string) error {
 		if err := a.setState(&run, state, sub); err != nil {
 			return err
 		}
-		return a.runMigration(src.c, dst.c, run, *verbose)
+		return a.runMigration(src.c, dst.c, run, *verbose, *retryDone)
 	}
 	return usagef("unknown migrate subcommand %q", sub)
 }
 
-func (a *App) runMigration(src, dst *client.Client, o migrate.RunOptions, verbose bool) error {
+func (a *App) runMigration(src, dst *client.Client, o migrate.RunOptions, verbose, retry bool) error {
 	var count, copied, skipped int64
 	start := time.Now()
 	last := start
@@ -191,6 +201,72 @@ func (a *App) runMigration(src, dst *client.Client, o migrate.RunOptions, verbos
 				thousands(skipped), float64(count)/el.Seconds(), el.Round(time.Second))
 		}
 	}
+	if !retry {
+		_, err := a.runOnce(src, dst, o, emit)
+		return err
+	}
+	// --retry-until-done: rerun from the saved state after an error, waiting
+	// longer each time, until the run finishes, the error cannot go away,
+	// or no attempt made progress for retryGiveUp.
+	wait := retryFirstWait
+	lastProgress := time.Now()
+	for attempt := 1; ; attempt++ {
+		sum, err := a.runOnce(src, dst, o, emit)
+		if err == nil || a.Ctx.Err() != nil {
+			return err
+		}
+		if sum.Copied+sum.Removed > 0 {
+			lastProgress, wait = time.Now(), retryFirstWait
+		}
+		if code := permanentError(err); code != "" {
+			fmt.Fprintf(a.Stderr, "not retrying: %s cannot be fixed by waiting\n", code)
+			return err
+		}
+		if time.Since(lastProgress) > retryGiveUp {
+			fmt.Fprintf(a.Stderr, "giving up: no progress for %s\n", retryGiveUp)
+			return err
+		}
+		fmt.Fprintf(a.Stderr, "attempt %d stopped: %v\nresuming in %s (--retry-until-done)\n", attempt, err, wait)
+		if err := retrySleep(a.Ctx, wait); err != nil {
+			return err
+		}
+		wait = min(2*wait, retryMaxWait)
+		o.Fresh = false // continue from the saved state
+	}
+}
+
+// Retry timing for --retry-until-done (variables for tests).
+var (
+	retryFirstWait = 10 * time.Second
+	retryMaxWait   = 5 * time.Minute
+	retryGiveUp    = time.Hour
+	retrySleep     = func(ctx context.Context, d time.Duration) error {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+)
+
+// permanentError returns the S3 error code of err when retrying cannot help
+// (wrong credentials or permissions), else "".
+func permanentError(err error) string {
+	var ae *client.APIError
+	if errors.As(err, &ae) {
+		switch ae.Code {
+		case "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidBucketName", "AllAccessDisabled":
+			return ae.Code
+		}
+	}
+	return ""
+}
+
+// runOnce runs the migration once and prints its summary.
+func (a *App) runOnce(src, dst *client.Client, o migrate.RunOptions, emit func(migrate.Event)) (migrate.Summary, error) {
 	sum, err := migrate.Run(a.Ctx, src, dst, o, emit)
 	if a.JSON {
 		a.printJSON(a.Stdout, map[string]any{"type": "summary", "summary": sum})
@@ -204,7 +280,7 @@ func (a *App) runMigration(src, dst *client.Client, o migrate.RunOptions, verbos
 			fmt.Fprintf(a.Stdout, "dry run: %d actions planned, nothing was changed\n", sum.Planned)
 		}
 	}
-	return err
+	return sum, err
 }
 
 func printPlan(w io.Writer, p *migrate.Plan, srcAlias, dstAlias, next string) {
