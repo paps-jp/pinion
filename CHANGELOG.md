@@ -6,6 +6,9 @@
 - `migrate run`, `sync` and `import` now copy bucket policies, bucket tags, lifecycle and CORS rules, the default encryption, the Object Lock configuration and the versioning status (after the objects; settings the target already has are kept), create Object Lock buckets with Object Lock, and carry over unexpired object retention and legal holds. New `config` events and the `configs` and `configErrors` summary fields report them.
 - `migrate run --versions all` no longer turns versioning on for target buckets whose source is unversioned.
 - `migrate plan` notes are up to date with what Pinion supports.
+- Large migrations (hundreds of millions of objects): `migrate run`, `sync` and `import` compare the source and target listings as sorted streams in constant memory (no index of the target); `--parallel N` splits buckets by top-level prefix; progress is saved per prefix (`--state`, default under the config directory; `--no-state`, `--fresh`) and the same command resumes an interrupted run; `--versions all` resumes a key whose history was partly copied; `migrate plan --max-objects N` stops counting early. `--workers` goes up to 256. Interrupted copies are no longer counted as failures.
+- The client keeps up to 512 idle connections per host (Go's default of 2 ran out of ports under many parallel requests).
+- `migrate import` lists the MinIO drives in key order without collecting the keys (`minioformat.WalkKeys`), reads xl.meta only until a quorum agrees, and also imports keys that MinIO stores below another key but does not list.
 - `migrate plan` (and `migrate import --plan`) report their progress on stderr every 5 seconds and when a bucket is done (JSON lines with `--output json`); `migrate.PlanOptions.Progress` gives it to Go callers.
 
 ## v1.0.0-rc.1 (P2)

@@ -52,6 +52,17 @@ type RunOptions struct {
 	// Versions is "latest" (default) or "all" (replay the full version
 	// history, delete markers included, into a versioned target bucket).
 	Versions string
+	// Parallel > 1 splits every bucket by its top-level prefixes and
+	// migrates up to Parallel of them at the same time (each with Workers
+	// copies in flight).
+	Parallel int
+	// StateFile records the progress, so an interrupted run of the same
+	// command resumes where it stopped ("" = no state). Fresh ignores a
+	// saved state. SourceID and TargetID identify the two sides in it
+	// (default: the endpoints).
+	StateFile          string
+	Fresh              bool
+	SourceID, TargetID string
 
 	// targetLock is set per bucket when the target bucket has Object Lock,
 	// so retention and legal holds are copied.
@@ -70,11 +81,13 @@ type Summary struct {
 	Verified int64 `json:"verified"`
 	// Configs counts bucket configurations copied; ConfigErrors those that
 	// could not be (reported as config events with an error).
-	Configs      int64         `json:"configs"`
-	ConfigErrors int64         `json:"configErrors"`
-	Unverified   int64         `json:"unverified"`
-	Duration     time.Duration `json:"-"`
-	DurationMs   int64         `json:"durationMs"`
+	Configs      int64 `json:"configs"`
+	ConfigErrors int64 `json:"configErrors"`
+	Unverified   int64 `json:"unverified"`
+	// Resumed reports that the run continued an interrupted one.
+	Resumed    bool          `json:"resumed,omitempty"`
+	Duration   time.Duration `json:"-"`
+	DurationMs int64         `json:"durationMs"`
 }
 
 type targetEntry struct {
@@ -145,13 +158,28 @@ func Run(ctx context.Context, src, dst *client.Client, o RunOptions, emit func(E
 	if err != nil {
 		return sum, fmt.Errorf("list source buckets: %w", err)
 	}
-	for _, b := range names {
-		run := runBucket
-		if o.Versions == "all" {
-			run = runBucketVersions
+	var cp *checkpoint
+	if o.StateFile != "" && !o.DryRun {
+		srcID, dstID := o.SourceID, o.TargetID
+		if srcID == "" {
+			srcID = src.Endpoint.String()
 		}
-		if err := run(ctx, src, dst, b, o, report); err != nil {
+		if dstID == "" {
+			dstID = dst.Endpoint.String()
+		}
+		if cp, err = openCheckpoint(o.StateFile, srcID, dstID, checkpointMode(o), o.Fresh); err != nil {
+			return sum, err
+		}
+		sum.Resumed = cp.resumed
+	}
+	for _, b := range names {
+		if err := runBucket(ctx, src, dst, b, o, cp, report); err != nil {
 			return sum, fmt.Errorf("bucket %s: %w", b, err)
+		}
+	}
+	if sum.Failed == 0 {
+		if err := cp.finish(); err != nil {
+			return sum, fmt.Errorf("save the migration state: %w", err)
 		}
 	}
 	sum.Duration = time.Since(start)
@@ -160,102 +188,6 @@ func Run(ctx context.Context, src, dst *client.Client, o RunOptions, emit func(E
 		return sum, fmt.Errorf("%d objects failed to migrate; rerun the same command to retry them", sum.Failed)
 	}
 	return sum, nil
-}
-
-func runBucket(ctx context.Context, src, dst *client.Client, bucket string, o RunOptions, report func(Event)) error {
-	lock, err := makeTargetBucket(ctx, src, dst, bucket, o.DryRun)
-	if err != nil {
-		return err
-	}
-	o.targetLock = lock
-	report(Event{Type: EventBucket, Bucket: bucket})
-	defer finishBucket(ctx, src, dst, bucket, o, report)
-	// Index the target once so every object needs only one comparison.
-	target := map[string]targetEntry{}
-	err = dst.List(ctx, bucket, "", "", func(pg client.ListPage) error {
-		for _, t := range pg.Objects {
-			mod, _ := time.Parse(time.RFC3339, t.LastModified)
-			target[t.Key] = targetEntry{t.Size, t.ETag, mod}
-		}
-		return nil
-	})
-	if err != nil && !(o.DryRun && client.IsCode(err, "NoSuchBucket")) {
-		return fmt.Errorf("list target: %w", err)
-	}
-	seen := make(map[string]bool, len(target))
-	work := make(chan client.Object, o.Workers*4)
-	var wg sync.WaitGroup
-	for i := 0; i < o.Workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for obj := range work {
-				if o.DryRun {
-					report(Event{Type: EventPlanned, Bucket: bucket, Key: obj.Key, Size: obj.Size, Reason: "copy"})
-					continue
-				}
-				var ev Event
-				for attempt := 0; attempt <= o.Retries; attempt++ {
-					ev = copyVersion(ctx, src, dst, bucket, obj, "", o.targetLock)
-					if ev.Type != EventFailed || ctx.Err() != nil {
-						break
-					}
-					time.Sleep(time.Duration(attempt+1) * 200 * time.Millisecond)
-				}
-				report(ev)
-			}
-		}()
-	}
-	listErr := src.List(ctx, bucket, "", "", func(pg client.ListPage) error {
-		for _, obj := range pg.Objects {
-			seen[obj.Key] = true
-			if t, ok := target[obj.Key]; ok && upToDate(obj, t) {
-				report(Event{Type: EventSkipped, Bucket: bucket, Key: obj.Key, Size: obj.Size, Reason: "up to date"})
-				continue
-			}
-			select {
-			case work <- obj:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return nil
-	})
-	close(work)
-	wg.Wait()
-	if listErr != nil {
-		return fmt.Errorf("list source: %w", listErr)
-	}
-	if !o.Remove {
-		return nil
-	}
-	var extra []string
-	for k := range target {
-		if !seen[k] {
-			extra = append(extra, k)
-		}
-	}
-	if len(extra) == 0 {
-		return nil
-	}
-	if o.DryRun {
-		for _, k := range extra {
-			report(Event{Type: EventPlanned, Bucket: bucket, Key: k, Reason: "remove"})
-		}
-		return nil
-	}
-	failed, err := dst.DeleteMany(ctx, bucket, extra)
-	if err != nil {
-		return fmt.Errorf("remove extra objects: %w", err)
-	}
-	for _, k := range extra {
-		if e, ok := failed[k]; ok {
-			report(Event{Type: EventFailed, Bucket: bucket, Key: k, Error: "remove: " + e.Error()})
-			continue
-		}
-		report(Event{Type: EventRemoved, Bucket: bucket, Key: k})
-	}
-	return nil
 }
 
 type countingReader struct {

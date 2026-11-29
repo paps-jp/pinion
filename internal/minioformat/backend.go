@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
@@ -22,34 +21,17 @@ var ErrReadOnly = errors.New("minioformat: the MinIO deployment is opened read-o
 
 // Backend serves a MinIO deployment as a read-only storage.SetBackend, so
 // Pinion's S3 API (and with it `pinion migrate`) can read it.
+//
+// Listings walk the drives' directories in key order on demand (WalkKeys),
+// so memory does not grow with the number of objects.
 type Backend struct {
 	d *Deployment
-
-	mu   sync.Mutex
-	keys map[string][]string // bucket -> sorted keys (the deployment does not change)
 }
 
 // NewBackend returns a read-only backend over d.
-func NewBackend(d *Deployment) *Backend { return &Backend{d: d, keys: map[string][]string{}} }
+func NewBackend(d *Deployment) *Backend { return &Backend{d: d} }
 
 var _ storage.SetBackend = (*Backend)(nil)
-
-func (b *Backend) bucketKeys(bucket string) ([]string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if k, ok := b.keys[bucket]; ok {
-		return k, nil
-	}
-	if !b.hasBucket(bucket) {
-		return nil, storage.ErrBucketNotFound
-	}
-	k, err := b.d.Keys(bucket)
-	if err != nil {
-		return nil, err
-	}
-	b.keys[bucket] = k
-	return k, nil
-}
 
 func (b *Backend) hasBucket(bucket string) bool {
 	names, _ := b.d.Buckets()
@@ -88,8 +70,12 @@ func (b *Backend) BucketInfo(ctx context.Context, bucket string) (storage.Bucket
 
 // BucketEmpty reports whether the bucket has no keys.
 func (b *Backend) BucketEmpty(ctx context.Context, bucket string) (bool, error) {
-	k, err := b.bucketKeys(bucket)
-	return len(k) == 0, err
+	if !b.hasBucket(bucket) {
+		return false, storage.ErrBucketNotFound
+	}
+	empty := true
+	err := b.d.WalkKeys(bucket, "", "", func(string) bool { empty = false; return false })
+	return empty, err
 }
 
 // GetBucketConfig maps MinIO's bucket metadata to Pinion's bucket config.
@@ -291,38 +277,36 @@ func (b *Backend) ListVersions(ctx context.Context, bucket, key string) ([]stora
 // ListKeys lists keys after `after` with the prefix, with their latest
 // version.
 func (b *Backend) ListKeys(ctx context.Context, bucket, prefix, after string, limit int, includeDeleted bool) ([]storage.ObjectInfo, error) {
-	keys, err := b.bucketKeys(bucket)
-	if err != nil {
-		return nil, err
+	if !b.hasBucket(bucket) {
+		return nil, storage.ErrBucketNotFound
 	}
-	start := sort.SearchStrings(keys, max(after, prefix))
 	var out []storage.ObjectInfo
-	for _, k := range keys[start:] {
+	var ferr error
+	err := b.d.WalkKeys(bucket, prefix, after, func(k string) bool {
 		if limit > 0 && len(out) >= limit {
-			break
+			return false
 		}
-		if k <= after {
-			continue
-		}
-		if !strings.HasPrefix(k, prefix) {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if ferr = ctx.Err(); ferr != nil {
+			return false
 		}
 		vs, err := b.versions(bucket, k)
 		if errors.Is(err, storage.ErrObjectNotFound) {
-			continue
+			return true
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", k, err)
+			ferr = fmt.Errorf("%s: %w", k, err)
+			return false
 		}
 		if len(vs) == 0 || (vs[0].Type == TypeDelete && !includeDeleted) {
-			continue
+			return true
 		}
 		out = append(out, vs[0].Info(bucket, k, true))
+		return true
+	})
+	if ferr != nil {
+		return nil, ferr
 	}
-	return out, nil
+	return out, err
 }
 
 // The writes are refused.

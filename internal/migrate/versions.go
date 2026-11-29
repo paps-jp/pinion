@@ -5,75 +5,10 @@ package migrate
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/client"
 )
-
-// runBucketVersions replays the full version history of every key, oldest
-// first, into a versioned target bucket. Delete markers are recreated with a
-// DELETE request. Version IDs are new on the target (S3 cannot set them), but
-// the order and the content of the history are preserved.
-//
-// Resumable at key granularity: a key whose target history already has the
-// same shape (count, sizes and delete markers in order) is skipped.
-func runBucketVersions(ctx context.Context, src, dst *client.Client, bucket string, o RunOptions, report func(Event)) error {
-	status, err := src.Versioning(ctx, bucket)
-	if err != nil {
-		return fmt.Errorf("read source versioning: %w", err)
-	}
-	lock, err := makeTargetBucket(ctx, src, dst, bucket, o.DryRun)
-	if err != nil {
-		return err
-	}
-	o.targetLock = lock
-	// An unversioned source bucket has one (null) version per key: it is
-	// replayed without turning versioning on for the target.
-	if !o.DryRun && status != "" {
-		if err := dst.SetVersioning(ctx, bucket, "Enabled"); err != nil {
-			return fmt.Errorf("enable versioning on target: %w", err)
-		}
-	}
-	report(Event{Type: EventBucket, Bucket: bucket})
-	defer finishBucket(ctx, src, dst, bucket, o, report)
-
-	srcHist, err := histories(ctx, src, bucket)
-	if err != nil {
-		return fmt.Errorf("list source versions: %w", err)
-	}
-	dstHist := map[string][]client.Version{}
-	if !o.DryRun {
-		if dstHist, err = histories(ctx, dst, bucket); err != nil {
-			return fmt.Errorf("list target versions: %w", err)
-		}
-	}
-	keys := make(chan string, o.Workers*4)
-	var wg sync.WaitGroup
-	for i := 0; i < o.Workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for key := range keys {
-				replayKey(ctx, src, dst, bucket, key, srcHist[key], dstHist[key], o, report)
-			}
-		}()
-	}
-	for key := range srcHist {
-		select {
-		case keys <- key:
-		case <-ctx.Done():
-		}
-	}
-	close(keys)
-	wg.Wait()
-	if !o.DryRun && status == "Suspended" {
-		if err := dst.SetVersioning(ctx, bucket, "Suspended"); err != nil {
-			return fmt.Errorf("suspend versioning on target: %w", err)
-		}
-	}
-	return ctx.Err()
-}
 
 // histories returns, per key, all versions oldest first.
 func histories(ctx context.Context, c *client.Client, bucket string) (map[string][]client.Version, error) {
@@ -106,17 +41,27 @@ func sameShape(a, b []client.Version) bool {
 	return true
 }
 
-func replayKey(ctx context.Context, src, dst *client.Client, bucket, key string, hist, target []client.Version, o RunOptions, report func(Event)) {
+// replayKey replays the history of one key (oldest first) onto the target.
+// A target history that is the beginning of the source history (an earlier
+// run stopped in the middle of the key) is continued. It reports whether the
+// key is complete on the target.
+func replayKey(ctx context.Context, src, dst *client.Client, bucket, key string, hist, target []client.Version, o RunOptions, report func(Event)) bool {
 	if len(target) > 0 {
 		if sameShape(hist, target) {
 			for _, v := range hist {
 				report(Event{Type: EventSkipped, Bucket: bucket, Key: key, Size: v.Size, Reason: "history already migrated"})
 			}
-			return
+			return true
 		}
-		report(Event{Type: EventFailed, Bucket: bucket, Key: key,
-			Error: fmt.Sprintf("the target already has a different history for this key (%d versions vs %d on the source); delete the key on the target and rerun", len(target), len(hist))})
-		return
+		if len(target) > len(hist) || !sameShape(hist[:len(target)], target) {
+			report(Event{Type: EventFailed, Bucket: bucket, Key: key,
+				Error: fmt.Sprintf("the target already has a different history for this key (%d versions vs %d on the source); delete the key on the target and rerun", len(target), len(hist))})
+			return false
+		}
+		for _, v := range hist[:len(target)] {
+			report(Event{Type: EventSkipped, Bucket: bucket, Key: key, Size: v.Size, Reason: "history already migrated"})
+		}
+		hist = hist[len(target):]
 	}
 	for _, v := range hist {
 		if o.DryRun {
@@ -130,7 +75,7 @@ func replayKey(ctx context.Context, src, dst *client.Client, bucket, key string,
 		if v.DeleteMarker {
 			if err := dst.Delete(ctx, bucket, key); err != nil {
 				report(Event{Type: EventFailed, Bucket: bucket, Key: key, Error: "create delete marker: " + err.Error()})
-				return
+				return false
 			}
 			report(Event{Type: EventCopied, Bucket: bucket, Key: key, Reason: "delete marker", Verified: true})
 			continue
@@ -146,7 +91,8 @@ func replayKey(ctx context.Context, src, dst *client.Client, bucket, key string,
 		}
 		report(ev)
 		if ev.Type == EventFailed {
-			return // keep the target history consistent: stop at the first failure
+			return false // keep the target history consistent: stop at the first failure
 		}
 	}
+	return true
 }

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -152,25 +151,64 @@ func (s *Set) metas(bucket, key string) ([]*XLMeta, int, int, error) {
 }
 
 // Versions returns the versions of bucket/key, newest first.
+//
+// It reads the drives' xl.meta one after the other and stops as soon as
+// enough copies agree: as many as there are data shards (half of the drives
+// for a delete marker). MinIO writes with a quorum larger than the number
+// of drives that may then be stale, so that many equal copies are current.
 func (d *Deployment) Versions(bucket, key string) ([]Version, error) {
 	for _, s := range d.Sets {
-		ms, best, agree, err := s.metas(bucket, key)
+		vs, err := s.quickVersions(bucket, key)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		need := (len(s.Drives) + 1) / 2
-		if v := ms[best].Versions; len(v) > 0 && v[0].Type == TypeObject {
-			need = v[0].DataShards
-		}
-		if agree < need {
-			return nil, fmt.Errorf("%w: %s/%s: %d of %d drives", ErrQuorum, bucket, key, agree, len(s.Drives))
-		}
-		return ms[best].Versions, nil
+		return vs, err
 	}
 	return nil, ErrNotFound
+}
+
+func (s *Set) quickVersions(bucket, key string) ([]Version, error) {
+	type group struct {
+		n  int
+		vs []Version
+	}
+	groups := map[string]*group{}
+	found := 0
+	for _, dir := range s.Drives {
+		if dir == "" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, bucket, filepath.FromSlash(key), "xl.meta"))
+		if err != nil {
+			continue
+		}
+		m, err := ParseXLMeta(b)
+		if err != nil {
+			continue
+		}
+		found++
+		g := groups[string(m.Headers)]
+		if g == nil {
+			g = &group{vs: m.Versions}
+			groups[string(m.Headers)] = g
+		}
+		g.n++
+		need := (len(s.Drives) + 1) / 2
+		if len(g.vs) > 0 && g.vs[0].Type == TypeObject {
+			need = g.vs[0].DataShards
+		}
+		if g.n >= need {
+			return g.vs, nil
+		}
+	}
+	if found == 0 {
+		return nil, ErrNotFound
+	}
+	best := 0
+	for _, g := range groups {
+		best = max(best, g.n)
+	}
+	return nil, fmt.Errorf("%w: %s/%s: %d of %d drives agree", ErrQuorum, bucket, key, best, len(s.Drives))
 }
 
 // OpenVersion returns the content of a version of bucket/key ("" for the
@@ -524,56 +562,13 @@ func (d *Deployment) Buckets() ([]string, error) {
 	return out, nil
 }
 
-// Keys lists the object keys of a bucket, sorted. A directory is an object
-// when it holds an xl.meta; the data directories of its versions are not
-// walked.
+// Keys lists the object keys of a bucket, sorted (WalkKeys collected; for
+// small deployments and tests).
 func (d *Deployment) Keys(bucket string) ([]string, error) {
-	seen := map[string]bool{}
-	for _, s := range d.Sets {
-		for _, dir := range s.Drives {
-			if dir == "" {
-				continue
-			}
-			root := filepath.Join(dir, bucket)
-			dataDirs := map[string]bool{}
-			err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
-				if err != nil {
-					if p == root {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if !e.IsDir() || p == root {
-					return nil
-				}
-				if dataDirs[p] {
-					return fs.SkipDir
-				}
-				b, err := os.ReadFile(filepath.Join(p, "xl.meta"))
-				if err != nil {
-					return nil
-				}
-				rel, _ := filepath.Rel(root, p)
-				seen[filepath.ToSlash(rel)] = true
-				if m, err := ParseXLMeta(b); err == nil {
-					// Do not descend into data directories.
-					for _, v := range m.Versions {
-						if v.DataDir != "" {
-							dataDirs[filepath.Join(p, v.DataDir)] = true
-						}
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for k := range seen {
+	var out []string
+	err := d.WalkKeys(bucket, "", "", func(k string) bool {
 		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out, nil
+		return true
+	})
+	return out, err
 }

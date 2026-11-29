@@ -3,8 +3,11 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,15 +15,27 @@ import (
 	"github.com/paps-jp/pinion/internal/migrate"
 )
 
-const migrateUsage = `migrate plan SOURCE TARGET [--buckets a,b] [--sample 50]
-       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
-       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--dry-run] [--remove] [--verbose]
-       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
+const migrateUsage = `migrate plan SOURCE TARGET [--buckets a,b] [--sample 50] [--max-objects N]
+       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
+       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--dry-run] [--remove] [--verbose]
+       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
 
 SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
 the migration to one bucket. Objects are copied over the S3 API, so any S3
-compatible source works. run and sync are resumable: objects that are already
-up to date on the target are skipped.
+compatible source works. The source and target listings are compared as
+sorted streams, so memory does not grow with the number of objects.
+
+--workers is the number of copies in flight per stream; --parallel N splits
+every bucket by its top-level prefixes and runs up to N of them at the same
+time (N x workers copies in flight). Progress is saved (--state FILE, by
+default under the config directory; --no-state turns it off): when a run
+stops, the same command resumes it after the last completed key of every
+prefix; --fresh starts over. A run that finished starts over the next time,
+comparing everything again (objects already up to date are skipped).
+
+plan lists every object; --max-objects N stops counting a bucket after N
+objects (the counts are then lower bounds), for a quick look at very large
+buckets. Its progress goes to stderr.
 
 import reads the drives of a stopped MinIO server directly (format "xl" or
 "xl-single"; DRIVE may use ellipses such as /data{1...4}), without the MinIO
@@ -43,29 +58,43 @@ func runMigrate(a *App, args []string) error {
 	verbose := fl.Bool("verbose", "v")
 	versions := fl.String("versions", "latest")
 	plan := fl.Bool("plan")
+	parallel := fl.String("parallel", "1")
+	stateFile := fl.String("state", "")
+	noState := fl.Bool("no-state")
+	fresh := fl.Bool("fresh")
+	maxObjects := fl.String("max-objects", "0")
 	pos, err := fl.Parse(args[1:])
 	if err != nil {
 		return err
 	}
+	var nWorkers, nParallel, nSample int
+	var nMax int64
+	if _, err := fmt.Sscan(*workers, &nWorkers); err != nil || nWorkers < 1 || nWorkers > 256 {
+		return usagef("--workers must be between 1 and 256")
+	}
+	if _, err := fmt.Sscan(*parallel, &nParallel); err != nil || nParallel < 1 || nParallel > 256 {
+		return usagef("--parallel must be between 1 and 256")
+	}
+	if _, err := fmt.Sscan(*sample, &nSample); err != nil || nSample < 0 {
+		return usagef("invalid --sample")
+	}
+	if _, err := fmt.Sscan(*maxObjects, &nMax); err != nil || nMax < 0 {
+		return usagef("invalid --max-objects")
+	}
+	if *versions != "latest" && *versions != "all" {
+		return usagef("--versions must be latest or all")
+	}
+	run := migrate.RunOptions{Buckets: splitList(*buckets), Workers: nWorkers, Parallel: nParallel, DryRun: *dryRun,
+		Remove: *remove, Versions: *versions, Fresh: *fresh}
+	state := stateOptions{file: *stateFile, off: *noState}
 	if *plan && sub != "import" {
 		return usagef("--plan is only available with migrate import (use migrate plan)")
 	}
 	if sub == "import" {
-		var n, s int
-		if _, err := fmt.Sscan(*workers, &n); err != nil || n < 1 || n > 64 {
-			return usagef("--workers must be between 1 and 64")
-		}
-		if _, err := fmt.Sscan(*sample, &s); err != nil {
-			return usagef("invalid --sample")
-		}
-		if *versions != "latest" && *versions != "all" {
-			return usagef("--versions must be latest or all")
-		}
 		if *remove {
 			return usagef("--remove is not available with migrate import")
 		}
-		return a.runImport(pos, importOptions{plan: *plan, sample: s, verbose: *verbose,
-			run: migrate.RunOptions{Buckets: splitList(*buckets), Workers: n, DryRun: *dryRun, Versions: *versions}})
+		return a.runImport(pos, importOptions{plan: *plan, sample: nSample, maxObjects: nMax, verbose: *verbose, run: run, state: state})
 	}
 	if len(pos) != 2 {
 		return usagef("migrate %s needs SOURCE and TARGET aliases", sub)
@@ -81,17 +110,13 @@ func runMigrate(a *App, args []string) error {
 	if src.Key != "" || dst.Key != "" || dst.Bucket != "" && dst.Bucket != src.Bucket {
 		return usagef("SOURCE and TARGET must be ALIAS or ALIAS/BUCKET (the same bucket name on both sides)")
 	}
-	only := splitList(*buckets)
 	if src.Bucket != "" {
-		only = []string{src.Bucket}
+		run.Buckets = []string{src.Bucket}
 	}
 	switch sub {
 	case "plan":
-		var n int
-		if _, err := fmt.Sscan(*sample, &n); err != nil {
-			return usagef("invalid --sample")
-		}
-		p, err := migrate.MakePlan(a.Ctx, src.c, dst.c, migrate.PlanOptions{Buckets: only, Sample: n, Progress: a.planProgress(), ProgressInterval: 5 * time.Second})
+		p, err := migrate.MakePlan(a.Ctx, src.c, dst.c, migrate.PlanOptions{Buckets: run.Buckets, Sample: nSample, MaxObjects: nMax,
+			Progress: a.planProgress(), ProgressInterval: 5 * time.Second})
 		if err != nil {
 			return err
 		}
@@ -102,34 +127,45 @@ func runMigrate(a *App, args []string) error {
 		printPlan(a.Stdout, p, src.Alias, dst.Alias, fmt.Sprintf("pinion migrate run %s %s", src.Alias, dst.Alias))
 		return nil
 	case "run", "sync":
-		var n int
-		if _, err := fmt.Sscan(*workers, &n); err != nil || n < 1 || n > 64 {
-			return usagef("--workers must be between 1 and 64")
-		}
 		if *remove && sub != "sync" {
 			return usagef("--remove is only available with migrate sync")
-		}
-		if *versions != "latest" && *versions != "all" {
-			return usagef("--versions must be latest or all")
 		}
 		if *versions == "all" && *remove {
 			return usagef("--remove cannot be combined with --versions all")
 		}
-		return a.runMigration(src.c, dst.c, migrate.RunOptions{Buckets: only, Workers: n, DryRun: *dryRun, Remove: *remove, Versions: *versions}, *verbose)
+		run.SourceID, run.TargetID = src.c.Endpoint.String(), dst.c.Endpoint.String()
+		if err := a.setState(&run, state, sub); err != nil {
+			return err
+		}
+		return a.runMigration(src.c, dst.c, run, *verbose)
 	}
 	return usagef("unknown migrate subcommand %q", sub)
 }
 
 func (a *App) runMigration(src, dst *client.Client, o migrate.RunOptions, verbose bool) error {
-	var count int64
-	last := time.Now()
+	var count, copied, skipped int64
+	start := time.Now()
+	last := start
+	if o.StateFile != "" && !a.JSON {
+		fmt.Fprintf(a.Stderr, "progress is saved to %s: if the run stops, the same command resumes it (--fresh starts over)\n", o.StateFile)
+	}
 	emit := func(e migrate.Event) {
 		if a.JSON {
 			a.printJSON(a.Stdout, e)
 			return
 		}
 		count++
+		switch e.Type {
+		case migrate.EventCopied:
+			copied++
+		case migrate.EventSkipped:
+			skipped++
+		}
 		switch {
+		case e.Type == migrate.EventResumed && e.Key != "":
+			fmt.Fprintf(a.Stdout, "resume  %s/%s %s\n", e.Bucket, e.Key, e.Reason)
+		case e.Type == migrate.EventResumed:
+			fmt.Fprintf(a.Stdout, "resume  %s: %s\n", e.Bucket, e.Reason)
 		case e.Type == migrate.EventFailed:
 			fmt.Fprintf(a.Stderr, "FAILED  %s/%s: %s\n", e.Bucket, e.Key, e.Error)
 		case e.Type == migrate.EventConfig && e.Error != "":
@@ -148,9 +184,11 @@ func (a *App) runMigration(src, dst *client.Client, o migrate.RunOptions, verbos
 				mark = " ✔ verified"
 			}
 			fmt.Fprintf(a.Stdout, "%-7s %s/%s (%s)%s\n", e.Type, e.Bucket, e.Key, humanSize(e.Size), mark)
-		case time.Since(last) > 2*time.Second:
+		case time.Since(last) > 5*time.Second:
 			last = time.Now()
-			fmt.Fprintf(a.Stdout, "...     %d objects processed\n", count)
+			el := time.Since(start)
+			fmt.Fprintf(a.Stdout, "...     %s processed (%s copied, %s up to date), %.0f/s, %s\n", thousands(count), thousands(copied),
+				thousands(skipped), float64(count)/el.Seconds(), el.Round(time.Second))
 		}
 	}
 	sum, err := migrate.Run(a.Ctx, src, dst, o, emit)
@@ -187,7 +225,12 @@ func printPlan(w io.Writer, p *migrate.Plan, srcAlias, dstAlias, next string) {
 		if len(notes) == 0 {
 			notes = []string{"ok"}
 		}
-		fmt.Fprintf(w, "%-24s %10d %10s %10s  %s\n", b.Name, b.Objects, humanSize(b.Bytes), onTarget, strings.Join(notes, "; "))
+		objects := fmt.Sprint(b.Objects)
+		if b.Truncated {
+			objects = ">=" + objects
+			notes = append(notes, "[info] counted up to --max-objects; the figures are lower bounds")
+		}
+		fmt.Fprintf(w, "%-24s %10s %10s %10s  %s\n", b.Name, objects, humanSize(b.Bytes), onTarget, strings.Join(notes, "; "))
 	}
 	fmt.Fprintf(w, "%-24s %10d %10s\n\n", "TOTAL", p.Objects, humanSize(p.Bytes))
 	for _, b := range p.Buckets {
@@ -248,4 +291,30 @@ func thousands(n int64) string {
 		s = "-" + s
 	}
 	return s
+}
+
+// stateOptions are the --state / --no-state flags.
+type stateOptions struct {
+	file string
+	off  bool
+}
+
+// setState picks the file that records the progress of a run: --state, or
+// a file under the config directory named after the source, the target and
+// the options, so rerunning the same command resumes it.
+func (a *App) setState(o *migrate.RunOptions, st stateOptions, sub string) error {
+	if st.off || o.DryRun {
+		if st.file != "" && st.off {
+			return usagef("--state and --no-state cannot be combined")
+		}
+		return nil
+	}
+	if st.file != "" {
+		o.StateFile = st.file
+		return nil
+	}
+	id := strings.Join([]string{sub, o.SourceID, o.TargetID, o.Versions, fmt.Sprint(o.Remove), fmt.Sprint(o.Parallel > 1), strings.Join(o.Buckets, ",")}, "\n")
+	sum := sha256.Sum256([]byte(id))
+	o.StateFile = filepath.Join(a.configDir(), "migrate", hex.EncodeToString(sum[:8])+".json")
+	return nil
 }

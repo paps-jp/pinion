@@ -7,6 +7,7 @@ package migrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -33,19 +34,22 @@ type Feature struct {
 
 // BucketPlan describes one source bucket.
 type BucketPlan struct {
-	Name               string    `json:"name"`
-	Objects            int64     `json:"objects"`
-	Bytes              int64     `json:"bytes"`
-	MultipartObjects   int64     `json:"multipartObjects"`
-	Versioning         string    `json:"versioning,omitempty"`
-	NoncurrentVersions int64     `json:"noncurrentVersions"`
-	DeleteMarkers      int64     `json:"deleteMarkers"`
-	Sampled            int       `json:"sampled"`
-	SampledTagged      int       `json:"sampledTagged"`
-	SampledEncrypted   int       `json:"sampledEncrypted"`
-	TargetExists       bool      `json:"targetExists"`
-	TargetObjects      int64     `json:"targetObjects"`
-	Features           []Feature `json:"features"`
+	Name               string `json:"name"`
+	Objects            int64  `json:"objects"`
+	Bytes              int64  `json:"bytes"`
+	MultipartObjects   int64  `json:"multipartObjects"`
+	Versioning         string `json:"versioning,omitempty"`
+	NoncurrentVersions int64  `json:"noncurrentVersions"`
+	DeleteMarkers      int64  `json:"deleteMarkers"`
+	Sampled            int    `json:"sampled"`
+	SampledTagged      int    `json:"sampledTagged"`
+	SampledEncrypted   int    `json:"sampledEncrypted"`
+	TargetExists       bool   `json:"targetExists"`
+	TargetObjects      int64  `json:"targetObjects"`
+	// Truncated reports that counting stopped at PlanOptions.MaxObjects:
+	// Objects, Bytes and the version counts are lower bounds.
+	Truncated bool      `json:"truncated,omitempty"`
+	Features  []Feature `json:"features"`
 }
 
 // Plan is the pre-migration report.
@@ -69,6 +73,10 @@ type PlanOptions struct {
 	// Sample is the number of objects per bucket inspected with HEAD to
 	// detect tags and server-side encryption.
 	Sample int
+	// MaxObjects > 0 stops counting a bucket after that many objects (and as
+	// many versions): the bucket is then reported with Truncated set, its
+	// counts being lower bounds. For a first look at very large buckets.
+	MaxObjects int64
 	// Progress, when set, is called while the buckets are scanned: at least
 	// every ProgressInterval (default 2s) and once when a bucket is done.
 	Progress         func(PlanProgress)
@@ -164,6 +172,9 @@ var probes = []probe{
 	{"tagging", "bucket tags", ImpactInfo, "Copied after the objects.", always},
 }
 
+// errStopCounting ends a listing at PlanOptions.MaxObjects.
+var errStopCounting = errors.New("stop counting")
+
 // ListSourceBuckets returns the buckets to migrate.
 func ListSourceBuckets(ctx context.Context, src *client.Client, only []string) ([]string, error) {
 	if len(only) > 0 {
@@ -215,7 +226,7 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 			pr = &progress{fn: o.Progress, every: every, start: now, last: now,
 				cur: PlanProgress{Bucket: name, Index: i + 1, Buckets: len(names), Phase: PhaseObjects}}
 		}
-		bp, err := planBucket(ctx, src, dst, name, o.Sample, targetBuckets[name], pr)
+		bp, err := planBucket(ctx, src, dst, name, o.Sample, o.MaxObjects, targetBuckets[name], pr)
 		if err != nil {
 			return nil, fmt.Errorf("bucket %s: %w", name, err)
 		}
@@ -250,7 +261,7 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 	return p, nil
 }
 
-func planBucket(ctx context.Context, src, dst *client.Client, name string, sample int, targetExists bool, pr *progress) (BucketPlan, error) {
+func planBucket(ctx context.Context, src, dst *client.Client, name string, sample int, maxObjects int64, targetExists bool, pr *progress) (BucketPlan, error) {
 	defer pr.phase(PhaseDone)
 	bp := BucketPlan{Name: name, TargetExists: targetExists, Features: []Feature{}}
 	if err := s3.ValidBucketName(name); err != nil {
@@ -258,6 +269,12 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 	}
 	var sampled []client.Object
 	err := src.List(ctx, name, "", "", func(pg client.ListPage) error {
+		// Stop when another page comes after the limit was reached, so a
+		// bucket that fits is not marked truncated.
+		if maxObjects > 0 && bp.Objects >= maxObjects {
+			bp.Truncated = true
+			return errStopCounting
+		}
 		for _, o := range pg.Objects {
 			bp.Objects++
 			bp.Bytes += o.Size
@@ -277,6 +294,9 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 		}
 		return nil
 	})
+	if errors.Is(err, errStopCounting) {
+		err = nil
+	}
 	if err != nil {
 		return bp, err
 	}
@@ -305,11 +325,18 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 	if v, err := src.Versioning(ctx, name); err == nil && v != "" {
 		bp.Versioning = v
 		pr.phase(PhaseVersions)
-		bp.NoncurrentVersions, bp.DeleteMarkers, _ = src.CountVersionsProgress(ctx, name, func(seen int64) {
+		reached := false
+		bp.NoncurrentVersions, bp.DeleteMarkers, _ = src.CountVersionsProgress(ctx, name, func(seen int64) bool {
 			if pr != nil {
 				pr.cur.Versions = seen
 				pr.report(false)
 			}
+			if maxObjects > 0 && reached { // another page after the limit
+				bp.Truncated = true
+				return false
+			}
+			reached = maxObjects > 0 && seen >= maxObjects
+			return true
 		})
 		bp.Features = append(bp.Features, Feature{"versioning " + strings.ToLower(v), ImpactPartial,
 			fmt.Sprintf("%d older versions and %d delete markers: add --versions all to replay the full history (version IDs change; order and content are kept), otherwise only current versions are migrated",
@@ -326,6 +353,9 @@ func planBucket(ctx context.Context, src, dst *client.Client, name string, sampl
 		pr.phase(PhaseTarget)
 		_ = dst.List(ctx, name, "", "", func(pg client.ListPage) error {
 			bp.TargetObjects += int64(len(pg.Objects))
+			if maxObjects > 0 && bp.TargetObjects >= maxObjects {
+				return errStopCounting
+			}
 			return nil
 		})
 	}

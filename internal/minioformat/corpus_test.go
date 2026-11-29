@@ -64,6 +64,7 @@ type corpusPut struct {
 	del         bool  // DELETE instead of PUT (versioned buckets: a delete marker)
 	headers     bool  // set Cache-Control, Content-Disposition, ... (fixed values)
 	lock        bool  // GOVERNANCE retention until corpusRetainUntil and a legal hold
+	optional    bool  // the server may refuse it, or not list it (Hidden in the manifest)
 }
 
 var corpusRetainUntil = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -110,6 +111,16 @@ func corpus() []corpusPut {
 	add(corpusPut{bucket: "obsv", key: "gone", content: c, body: b})
 	add(corpusPut{bucket: "obsv", key: "gone", del: true})
 
+	// Keys whose S3 order differs from a plain directory walk ("a" < "a-b" <
+	// "a.b" < "a/b" < "a0"), and a key below another key (MinIO may refuse
+	// it).
+	for _, k := range []string{"order/a-b", "order/a.b", "order/a0", "order/a", "order/a/b", "order/a/b/c", "order/a/!", "order/b"} {
+		add(corpusPut{bucket: "obs", key: k, content: "text:" + k, body: []byte(k), optional: true})
+	}
+	// A prefix next to keys that sort between "p" and "p/".
+	for _, k := range []string{"sort/p/2", "sort/p-q", "sort/p.r", "sort/p/1", "sort/p0", "sort/p/1x/deep"} {
+		add(corpusPut{bucket: "obs", key: k, content: "text:" + k, body: []byte(k)})
+	}
 	add(corpusPut{bucket: "obs", key: "headers.html", content: "text:<p>hi</p>\n", body: []byte("<p>hi</p>\n"),
 		contentType: "text/html", headers: true})
 	// Object Lock bucket (versioned by MinIO): retention and a legal hold.
@@ -208,6 +219,10 @@ func TestWriteCorpus(t *testing.T) {
 				in.ObjectLockLegalHoldStatus = types.ObjectLockLegalHoldStatusOn
 			}
 			res, err := c.PutObject(ctx, in)
+			if err != nil && p.optional {
+				t.Logf("refused %s/%s: %v", p.bucket, p.key, err)
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,6 +283,30 @@ func TestWriteCorpus(t *testing.T) {
 			}
 			objs = append(objs, o)
 		}
+	}
+	// Keys the listing did not show but GET serves (MinIO does not list keys
+	// below another key).
+	listed := map[string]bool{}
+	for _, o := range objs {
+		listed[o.Bucket+"/"+o.Key] = true
+	}
+	for _, p := range corpus() {
+		if !p.optional || listed[p.bucket+"/"+p.key] {
+			continue
+		}
+		g, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: &p.bucket, Key: &p.key})
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(g.Body)
+		g.Body.Close()
+		md := md5.Sum(body)
+		sh := sha256.Sum256(body)
+		objs = append(objs, CorpusObject{Bucket: p.bucket, Key: p.key, VersionID: aws.ToString(g.VersionId), IsLatest: true,
+			Size: int64(len(body)), ETag: aws.ToString(g.ETag), MD5: hex.EncodeToString(md[:]), SHA256: hex.EncodeToString(sh[:]),
+			ContentType: aws.ToString(g.ContentType), LastModified: g.LastModified.UTC().Format("2006-01-02T15:04:05.000000000Z"),
+			Content: p.content, Hidden: true})
+		listed[p.bucket+"/"+p.key] = true
 	}
 	sort.Slice(objs, func(i, j int) bool {
 		if objs[i].Bucket+objs[i].Key != objs[j].Bucket+objs[j].Key {

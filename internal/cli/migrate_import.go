@@ -23,10 +23,12 @@ import (
 )
 
 type importOptions struct {
-	plan    bool
-	sample  int
-	run     migrate.RunOptions
-	verbose bool
+	plan       bool
+	sample     int
+	maxObjects int64
+	run        migrate.RunOptions
+	state      stateOptions
+	verbose    bool
 }
 
 // runImport implements `pinion migrate import DRIVE... TARGET`: the drives of
@@ -75,7 +77,8 @@ func (a *App) runImport(args []string, o importOptions) error {
 	}
 	defer stop()
 	if o.plan {
-		p, err := migrate.MakePlan(a.Ctx, src, dst.c, migrate.PlanOptions{Buckets: o.run.Buckets, Sample: o.sample, Progress: a.planProgress(), ProgressInterval: 5 * time.Second})
+		p, err := migrate.MakePlan(a.Ctx, src, dst.c, migrate.PlanOptions{Buckets: o.run.Buckets, Sample: o.sample, MaxObjects: o.maxObjects,
+			Progress: a.planProgress(), ProgressInterval: 5 * time.Second})
 		if err != nil {
 			return err
 		}
@@ -85,6 +88,12 @@ func (a *App) runImport(args []string, o importOptions) error {
 		}
 		printPlan(a.Stdout, p, "minio-drives", dst.Alias, "pinion migrate import "+strings.Join(args, " ")+" --versions all")
 		return nil
+	}
+	// The loopback endpoint changes on every run: the state is keyed by the
+	// MinIO deployment instead.
+	o.run.SourceID, o.run.TargetID = "minio-deployment:"+dep.ID, dst.c.Endpoint.String()
+	if err := a.setState(&o.run, o.state, "import"); err != nil {
+		return err
 	}
 	return a.runMigration(src, dst.c, o.run, o.verbose)
 }

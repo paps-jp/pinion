@@ -30,7 +30,7 @@ func TestMigrateImport(t *testing.T) {
 	// The plan sees the buckets and their settings.
 	code, out, errs := run(t, env, append([]string{"migrate", "import", "--plan"}, append(drives[:2], "t")...)...)
 	if code != 0 || !strings.Contains(out, "obsv") || !strings.Contains(out, "obslock") || !strings.Contains(errs, "2 missing") ||
-		!strings.Contains(errs, "scanned  obs (1/3): 12 objects") || strings.Contains(out, "scanned") {
+		!strings.Contains(errs, "scanned  obs (1/3): 26 objects") || strings.Contains(out, "scanned") {
 		t.Fatalf("plan: %d\n%s\n%s", code, out, errs)
 	}
 	t.Logf("plan output:\n%s", out)

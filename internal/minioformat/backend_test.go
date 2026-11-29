@@ -93,7 +93,7 @@ func TestBackend(t *testing.T) {
 		}
 		after = page[len(page)-1].Key
 	}
-	if len(keys) != 12 || keys[0] != "dir/nested/key.bin" {
+	if len(keys) != 26 || keys[0] != "dir/nested/key.bin" {
 		t.Errorf("keys %v", keys)
 	}
 	if page, _ := b.ListKeys(ctx, "obs", "ec-", "", 0, false); len(page) != 3 {

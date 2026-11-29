@@ -50,7 +50,17 @@ func New(endpoint, ak, sk, region string) (*Client, error) {
 	if region == "" {
 		region = "us-east-1"
 	}
-	return &Client{Endpoint: u, AccessKey: ak, SecretKey: sk, Region: region, HTTP: &http.Client{}}, nil
+	return &Client{Endpoint: u, AccessKey: ak, SecretKey: sk, Region: region, HTTP: &http.Client{Transport: newTransport()}}, nil
+}
+
+// newTransport keeps enough idle connections for many requests in flight
+// (migrations run hundreds): Go's default keeps 2 per host, so the others
+// are closed after each request and the client runs out of ports.
+func newTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 1024
+	tr.MaxIdleConnsPerHost = 512
+	return tr
 }
 
 // APIError is an S3 error response.
@@ -193,9 +203,17 @@ type ListPage struct {
 
 // List lists objects, calling fn for every page.
 func (c *Client) List(ctx context.Context, bucket, prefix, delimiter string, fn func(ListPage) error) error {
+	return c.ListFrom(ctx, bucket, prefix, delimiter, "", fn)
+}
+
+// ListFrom is List starting after the key startAfter ("" = from the start).
+func (c *Client) ListFrom(ctx context.Context, bucket, prefix, delimiter, startAfter string, fn func(ListPage) error) error {
 	token := ""
 	for {
 		q := url.Values{"list-type": {"2"}, "prefix": {prefix}}
+		if startAfter != "" && token == "" {
+			q.Set("start-after", startAfter)
+		}
 		if delimiter != "" {
 			q.Set("delimiter", delimiter)
 		}
@@ -351,9 +369,19 @@ type Version struct {
 // ListVersions lists every version and delete marker under prefix, in S3
 // order (by key, newest first), calling fn for each.
 func (c *Client) ListVersions(ctx context.Context, bucket, prefix string, fn func(Version) error) error {
-	keyMarker, idMarker := "", ""
+	return c.ListVersionsFrom(ctx, bucket, prefix, "", "", fn)
+}
+
+// ListVersionsFrom is ListVersions with a delimiter (keys under a common
+// prefix are left out) starting after every version of the key afterKey
+// ("" = from the start).
+func (c *Client) ListVersionsFrom(ctx context.Context, bucket, prefix, delimiter, afterKey string, fn func(Version) error) error {
+	keyMarker, idMarker := afterKey, ""
 	for {
 		q := url.Values{"versions": {""}, "prefix": {prefix}}
+		if delimiter != "" {
+			q.Set("delimiter", delimiter)
+		}
 		if keyMarker != "" {
 			q.Set("key-marker", keyMarker)
 			q.Set("version-id-marker", idMarker)
@@ -657,8 +685,9 @@ func (c *Client) CountVersions(ctx context.Context, bucket string) (noncurrent, 
 }
 
 // CountVersionsProgress is CountVersions that calls page, when not nil,
-// after every page with the number of versions and delete markers seen.
-func (c *Client) CountVersionsProgress(ctx context.Context, bucket string, page func(seen int64)) (noncurrent, deleteMarkers int64, err error) {
+// after every page with the number of versions and delete markers seen;
+// counting stops (without an error) when page returns false.
+func (c *Client) CountVersionsProgress(ctx context.Context, bucket string, page func(seen int64) bool) (noncurrent, deleteMarkers int64, err error) {
 	keyMarker, idMarker := "", ""
 	var seen int64
 	for {
@@ -686,8 +715,8 @@ func (c *Client) CountVersionsProgress(ctx context.Context, bucket string, page 
 		}
 		deleteMarkers += int64(len(out.DeleteMarkers))
 		seen += int64(len(out.Versions) + len(out.DeleteMarkers))
-		if page != nil {
-			page(seen)
+		if page != nil && !page(seen) {
+			return noncurrent, deleteMarkers, nil
 		}
 		if !out.IsTruncated || out.NextKey == "" {
 			return noncurrent, deleteMarkers, nil
@@ -869,7 +898,7 @@ func (c *Client) SetTLSPEM(pem []byte, insecure bool) error {
 		}
 		cfg.RootCAs = pool
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := newTransport()
 	tr.TLSClientConfig = cfg
 	c.HTTP = &http.Client{Transport: tr}
 	return nil

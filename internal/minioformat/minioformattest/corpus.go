@@ -41,6 +41,9 @@ type Object struct {
 	RetainUntil        string            `json:"retainUntil,omitempty"`
 	LegalHold          string            `json:"legalHold,omitempty"`
 	Content            string            `json:"content,omitempty"`
+	// Hidden marks a key MinIO serves but does not list (a key below
+	// another key, such as "a/b" next to "a").
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // Dir returns a directory holding the captures obs1, obs4 and obs8 (1, 4

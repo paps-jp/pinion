@@ -237,3 +237,51 @@ func TestReadCorruptNoParity(t *testing.T) {
 		}
 	}
 }
+
+// TestWalkKeys checks the walk against the manifest (S3 order, as MinIO
+// listed it) for many prefix and start positions.
+func TestWalkKeys(t *testing.T) {
+	for _, name := range []string{"obs1", "obs4", "obs8"} {
+		capture := filepath.Join(minioformattest.Dir(t), name)
+		d, err := Open(minioformattest.Drives(t, capture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all []string
+		for _, o := range minioformattest.Manifest(t, capture) {
+			if o.Bucket == "obs" && (len(all) == 0 || all[len(all)-1] != o.Key) {
+				all = append(all, o.Key)
+			}
+		}
+		if got, _ := d.Keys("obs"); !reflect.DeepEqual(got, all) {
+			t.Fatalf("%s: walk order\n got %q\nwant %q", name, got, all)
+		}
+		starts := []string{"", "a", "dir", "dir/", "dir/nested/key.bin", "order/a", "order/a-", "order/a/", "sort/p", "sort/p/",
+			"sort/p/1", "sort/p/1x", "sort/p/1x/deep", "sort/p0", "zzz", "\xff"}
+		prefixes := []string{"", "sort/", "sort/p", "sort/p/", "order/a", "dir/n", "nope/", "日本語/"}
+		for _, prefix := range prefixes {
+			for _, after := range append(starts, all...) {
+				var want []string
+				for _, k := range all {
+					if strings.HasPrefix(k, prefix) && k > after {
+						want = append(want, k)
+					}
+				}
+				var got []string
+				d.WalkKeys("obs", prefix, after, func(k string) bool {
+					got = append(got, k)
+					return true
+				})
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s: prefix %q after %q\n got %q\nwant %q", name, prefix, after, got, want)
+				}
+			}
+		}
+		// Stopping early.
+		n := 0
+		d.WalkKeys("obs", "", "", func(string) bool { n++; return n < 3 })
+		if n != 3 {
+			t.Errorf("stop: %d", n)
+		}
+	}
+}

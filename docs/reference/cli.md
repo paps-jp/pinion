@@ -99,15 +99,27 @@ pinion admin info ALIAS
 Migrate buckets and objects from MinIO or any S3 server (plan, run, sync, import).
 
 ```
-pinion migrate plan SOURCE TARGET [--buckets a,b] [--sample 50]
-       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
-       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--dry-run] [--remove] [--verbose]
-       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--versions latest|all] [--dry-run] [--verbose]
+pinion migrate plan SOURCE TARGET [--buckets a,b] [--sample 50] [--max-objects N]
+       pinion migrate run  SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
+       pinion migrate sync SOURCE TARGET [--buckets a,b] [--workers 4] [--parallel 1] [--dry-run] [--remove] [--verbose]
+       pinion migrate import DRIVE... TARGET [--plan] [--buckets a,b] [--workers 4] [--parallel 1] [--versions latest|all] [--dry-run] [--verbose]
 
 SOURCE and TARGET are aliases (e.g. "minio" and "local"); ALIAS/BUCKET limits
 the migration to one bucket. Objects are copied over the S3 API, so any S3
-compatible source works. run and sync are resumable: objects that are already
-up to date on the target are skipped.
+compatible source works. The source and target listings are compared as
+sorted streams, so memory does not grow with the number of objects.
+
+--workers is the number of copies in flight per stream; --parallel N splits
+every bucket by its top-level prefixes and runs up to N of them at the same
+time (N x workers copies in flight). Progress is saved (--state FILE, by
+default under the config directory; --no-state turns it off): when a run
+stops, the same command resumes it after the last completed key of every
+prefix; --fresh starts over. A run that finished starts over the next time,
+comparing everything again (objects already up to date are skipped).
+
+plan lists every object; --max-objects N stops counting a bucket after N
+objects (the counts are then lower bounds), for a quick look at very large
+buckets. Its progress goes to stderr.
 
 import reads the drives of a stopped MinIO server directly (format "xl" or
 "xl-single"; DRIVE may use ellipses such as /data{1...4}), without the MinIO

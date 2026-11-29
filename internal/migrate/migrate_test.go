@@ -11,7 +11,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -276,5 +279,106 @@ func TestPlanProgress(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(phases["plan-b"], ","), PhaseVersions) {
 		t.Errorf("phases of b: %v", phases["plan-b"])
+	}
+	// --max-objects: the counts become lower bounds.
+	p, err := MakePlan(ctx, src, dst, PlanOptions{MaxObjects: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Listings come in pages of 1000: these small buckets fit in the first
+	// page, so they are counted completely and not marked truncated.
+	for _, b := range p.Buckets {
+		if b.Truncated || (b.Name == "plan-a" && b.Objects != 25) {
+			t.Errorf("plan with --max-objects %+v", b)
+		}
+	}
+}
+
+// TestMigrateShardedResume interrupts a run split by prefix, resumes it from
+// the saved state, then syncs with --remove.
+func TestMigrateShardedResume(t *testing.T) {
+	ctx := context.Background()
+	src, dst := newServer(t), newServer(t)
+	src.MakeBucket(ctx, "big")
+	var keys []string
+	for p := 0; p < 3; p++ {
+		for i := 0; i < 150; i++ {
+			keys = append(keys, fmt.Sprintf("p%d/%03d", p, i))
+		}
+	}
+	for i := 0; i < 20; i++ {
+		keys = append(keys, fmt.Sprintf("top-%02d", i))
+	}
+	keys = append(keys, "p1-sibling", "p1/x/deeper")
+	for _, k := range keys {
+		if _, err := src.PutObject(ctx, "big", k, strings.NewReader(k), int64(len(k)), client.PutOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := filepath.Join(t.TempDir(), "state.json")
+	o := RunOptions{Parallel: 3, Workers: 3, StateFile: state}
+
+	// Stop after about a third of the objects.
+	cctx, cancel := context.WithCancel(ctx)
+	var copied int
+	var mu sync.Mutex
+	first, err := Run(cctx, src, dst, o, func(e Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if e.Type == EventCopied {
+			if copied++; copied == 150 {
+				cancel()
+			}
+		}
+	})
+	cancel()
+	if err == nil {
+		t.Fatalf("interrupted run finished: %+v", first)
+	}
+	if _, err := os.Stat(state); err != nil {
+		t.Fatalf("no state saved: %v", err)
+	}
+
+	second, err := Run(ctx, src, dst, o, nil)
+	t.Logf("first %+v; second %+v", first, second)
+	if err != nil || !second.Resumed || second.Failed != 0 {
+		t.Fatalf("resumed run: %v %+v", err, second)
+	}
+	// The resumed run starts after the saved positions: it neither copies
+	// nor even compares most of what the first run did.
+	if second.Copied+second.Skipped >= int64(len(keys)) {
+		t.Errorf("resumed run looked at %d keys of %d", second.Copied+second.Skipped, len(keys))
+	}
+	got := map[string]bool{}
+	dst.List(ctx, "big", "", "", func(pg client.ListPage) error {
+		for _, o := range pg.Objects {
+			got[o.Key] = true
+		}
+		return nil
+	})
+	for _, k := range keys {
+		if !got[k] {
+			t.Errorf("missing %s", k)
+		}
+	}
+	if len(got) != len(keys) {
+		t.Errorf("target has %d keys, want %d", len(got), len(keys))
+	}
+
+	// The finished state starts a new run: everything is compared again.
+	third, err := Run(ctx, src, dst, o, nil)
+	if err != nil || third.Resumed || third.Skipped != int64(len(keys)) || third.Copied != 0 {
+		t.Fatalf("third run: %v %+v", err, third)
+	}
+
+	// sync --remove removes keys that are only on the target, in every
+	// shard, including prefixes the source does not have.
+	for _, k := range []string{"p0/zzz", "p2/000a", "onlytarget/a", "top-99"} {
+		dst.PutObject(ctx, "big", k, strings.NewReader("x"), 1, client.PutOptions{})
+	}
+	src.PutObject(ctx, "big", "p0/000", strings.NewReader("changed!"), 8, client.PutOptions{})
+	sum, err := Run(ctx, src, dst, RunOptions{Parallel: 4, Workers: 2, Remove: true}, nil)
+	if err != nil || sum.Removed != 4 || sum.Copied != 1 {
+		t.Fatalf("sync: %v %+v", err, sum)
 	}
 }
