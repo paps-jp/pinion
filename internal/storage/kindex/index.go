@@ -521,10 +521,11 @@ func (x *Index) change(t Ticket, e entry) error {
 	if err != nil {
 		return err
 	}
-	if x.active.len() < x.o.FlushEntries {
-		x.mu.RLock()
-		defer x.mu.RUnlock()
-		return x.bgErr
+	x.mu.RLock()
+	small, bgErr := x.active.len() < x.o.FlushEntries, x.bgErr
+	x.mu.RUnlock()
+	if small {
+		return bgErr
 	}
 	x.walMu.Lock()
 	defer x.walMu.Unlock()
