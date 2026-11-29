@@ -111,8 +111,25 @@ func newConverter(s *Set) (*converter, error) {
 	return c, nil
 }
 
+// rateIdle is how long after the last key the rate display drops to 0.
+const rateIdle = 10 * time.Second
+
+// rateLocked returns the keys per second over the last keys, or 0 when
+// no key finished within rateIdle.
+func (c *converter) rateLocked(now time.Time) float64 {
+	n := len(c.recent)
+	if n < 2 || now.Sub(c.recent[n-1]) > rateIdle {
+		return 0
+	}
+	if d := c.recent[n-1].Sub(c.recent[0]).Seconds(); d > 0 {
+		return float64(n-1) / d
+	}
+	return 0
+}
+
 func (c *converter) saveLocked() error {
 	c.st.Updated = time.Now().UTC()
+	c.st.KeysPerS = c.rateLocked(time.Now())
 	raw, err := json.MarshalIndent(c.st, "", "  ")
 	if err != nil {
 		return err
@@ -136,11 +153,7 @@ func (s *Set) ConvertStatus() ConvertStatus {
 		b := *v
 		st.Buckets[k] = &b
 	}
-	if n := len(c.recent); n > 1 {
-		if d := c.recent[n-1].Sub(c.recent[0]).Seconds(); d > 0 {
-			st.KeysPerS = float64(n-1) / d
-		}
-	}
+	st.KeysPerS = c.rateLocked(time.Now())
 	return st
 }
 

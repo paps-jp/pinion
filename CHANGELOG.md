@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- MinIO takeover conversion: the saved progress (`.pinion.sys/convert.json`) now records the current rate instead of always 0, and the rate drops to 0 when no key finished in the last 10 seconds (paused or waiting).
+
 ## v1.0.0-rc.6
 
 - Console: a new layout with an app bar (logo, global object search with Ctrl+K or /, user menu with the language and sign out) and a sidebar with icons and a count of pending approvals; a search page across every bucket, an About page (version, uptime, deployment), empty states, dark mode and a drawer on narrow screens.
