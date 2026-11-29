@@ -237,10 +237,18 @@ These condition keys are available:
 
 ### Policy variables
 
-In `Resource` and `NotResource`, `${aws:username}` and `${aws:userid}` are replaced with the caller's user name: the parent user for a service account, and the session name for OpenID Connect credentials (see [Single sign-on with OpenID Connect](#single-sign-on-with-openid-connect)).
+In `Resource`, `NotResource` and the values of string conditions (`StringEquals`, `StringLike` and the other `String...` operators), `${aws:username}` and `${aws:userid}` are replaced with the caller's user name: the parent user for a service account, and the session name for OpenID Connect credentials (see [Single sign-on with OpenID Connect](#single-sign-on-with-openid-connect)).
 
-> [!WARNING]
-> Variables are not replaced inside `Condition` values. `"s3:prefix": ["${aws:username}/*"]` is compared literally with the text `${aws:username}/*`. To restrict listings per folder, write one policy per user with the user name in the condition value.
+For example, this statement lets every user list only their own folder of the `home` bucket:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:ListBucket"],
+  "Resource": ["arn:aws:s3:::home"],
+  "Condition": {"StringLike": {"s3:prefix": ["${aws:username}/*"]}}
+}
+```
 
 ### Admin permissions
 
@@ -552,7 +560,6 @@ Policies, users, groups and bucket settings can also be written in `pinion.yaml`
 | `AccessDenied` with the hint "is not allowed to ..." | no policy allows the action; attach a policy that allows the action and resource named in the hint |
 | `AccessDenied` with the hint "is explicitly denied ..." | a `Deny` matches; check the user's policies, its groups' policies and the bucket policy |
 | anonymous requests get `AccessDenied` | no bucket policy allows `Principal: "*"`; listing (`s3:ListBucket`) is not allowed by `public-read` |
-| a condition with `${aws:username}` never matches | variables are not replaced in `Condition` values (see [Policy variables](#policy-variables)) |
 | `PolicyInUse` | the policy is attached to a user or group; detach it with `pinion admin policy detach` before deleting |
 | `BuiltinPolicy` | built-in policies cannot be changed; create one under another name |
 | `IAM data cannot be decrypted` at startup | the root password changed; start once with `PINION_ROOT_PASSWORD_OLD` |

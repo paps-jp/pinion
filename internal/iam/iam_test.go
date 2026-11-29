@@ -34,7 +34,9 @@ func TestEvaluate(t *testing.T) {
 		{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::lan/*","Condition":{"IpAddress":{"aws:SourceIp":"10.0.0.0/8"}}},
 		{"Effect":"Deny","Action":"s3:*","Resource":"arn:aws:s3:::secure/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}},
 		{"Effect":"Allow","Action":"s3:*","Resource":"arn:aws:s3:::secure/*"},
-		{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::home/${aws:username}/*"}
+		{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::home/${aws:username}/*"},
+		{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::home","Condition":{"StringLike":{"s3:prefix":["${aws:username}/*"]}}},
+		{"Effect":"Deny","Action":"s3:GetObject","Resource":"arn:aws:s3:::data/*","Condition":{"StringEquals":{"s3:ExistingObjectTag/owner":"x-${aws:username}"}}}
 	]}`)
 	req := func(a, r string, cond map[string][]string) Request {
 		return Request{Action: a, Resource: r, Conditions: cond, Vars: map[string]string{"aws:username": "alice"}}
@@ -57,6 +59,10 @@ func TestEvaluate(t *testing.T) {
 		{"secure allowed", req("s3:GetObject", "arn:aws:s3:::secure/x", map[string][]string{"aws:SecureTransport": {"true"}}), Allow},
 		{"policy variable", req("s3:PutObject", "arn:aws:s3:::home/alice/f", nil), Allow},
 		{"policy variable other user", req("s3:PutObject", "arn:aws:s3:::home/bob/f", nil), NoMatch},
+		{"variable in condition", req("s3:ListBucket", "arn:aws:s3:::home", map[string][]string{"s3:prefix": {"alice/docs/"}}), Allow},
+		{"variable in condition other user", req("s3:ListBucket", "arn:aws:s3:::home", map[string][]string{"s3:prefix": {"bob/"}}), NoMatch},
+		{"variable in condition literal", req("s3:ListBucket", "arn:aws:s3:::home", map[string][]string{"s3:prefix": {"${aws:username}/x"}}), NoMatch},
+		{"variable in StringEquals", req("s3:GetObject", "arn:aws:s3:::data/a", map[string][]string{"s3:ExistingObjectTag/owner": {"x-alice"}}), Deny},
 	}
 	for _, c := range cases {
 		if got := Evaluate(c.r, p); got != c.want {
