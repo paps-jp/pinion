@@ -91,8 +91,8 @@ type converter struct {
 	recent []time.Time // completion times of the last keys (rate display)
 
 	removals chan removal
-	pending  sync.WaitGroup // queued removals not done yet
-	next     time.Time      // rate limiter
+	pending  int       // queued removals not done yet (mu)
+	next     time.Time // rate limiter
 }
 
 type removal struct {
@@ -250,16 +250,19 @@ func (c *converter) remover(ctx context.Context) {
 			select {
 			case <-time.After(d):
 			case <-ctx.Done():
-				c.pending.Done()
+				n := 1
 				for range c.removals {
-					c.pending.Done()
+					n++
 				}
+				c.mu.Lock()
+				c.pending -= n
+				c.mu.Unlock()
 				return
 			}
 		}
 		err := c.s.lower.RemoveKey(r.bucket, r.key)
-		c.pending.Done()
 		c.mu.Lock()
+		c.pending--
 		if b := c.st.Buckets[r.bucket]; b != nil {
 			if err != nil {
 				c.st.LastError = fmt.Sprintf("remove the MinIO files of %s/%s: %v", r.bucket, r.key, err)
@@ -346,12 +349,18 @@ func (c *converter) convertBucket(ctx context.Context, bucket string, b *Convert
 		// The end of a pass: once the queued removals are done, the next
 		// pass sees only what is left (failures and failed removals). A
 		// whole pass that moved nothing ends the bucket.
-		drained := make(chan struct{})
-		go func() { c.pending.Wait(); close(drained) }()
-		select {
-		case <-drained:
-		case <-ctx.Done():
-			return ctx.Err()
+		for {
+			c.mu.Lock()
+			n := c.pending
+			c.mu.Unlock()
+			if n <= 0 {
+				break
+			}
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		c.mu.Lock()
 		b.Done = !moved && !b.Recheck
@@ -437,11 +446,10 @@ func (c *converter) convertKey(ctx context.Context, bucket string, b *ConvertBuc
 		b.Converted++
 		b.Bytes += size
 	}
-	c.pending.Add(1)
 	select {
 	case c.removals <- removal{bucket: bucket, key: key, at: now.Add(removeDelay)}:
+		c.pending++
 	default: // the queue is full: the next pass deletes it
-		c.pending.Done()
 	}
 	return true
 }
