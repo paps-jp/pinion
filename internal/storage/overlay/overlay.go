@@ -137,6 +137,9 @@ func (s *Set) save() error {
 	return os.Rename(tmp, s.path)
 }
 
+// Close closes the upper set.
+func (s *Set) Close() error { return s.upper.Close() }
+
 // LowerDeployment returns the MinIO deployment ID.
 func (s *Set) LowerDeployment() string { return s.lower.ID }
 
@@ -151,9 +154,23 @@ func (s *Set) lowerActive(bucket string) bool {
 	return ok && !b.Detached
 }
 
+type upperOnlyKey struct{}
+
+// UpperOnly returns a context in which listings show only the keys the
+// Pinion set holds (the lifecycle scanner of a takeover uses it, so it does
+// not walk the whole MinIO deployment every hour).
+func UpperOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, upperOnlyKey{}, true)
+}
+
+func upperOnly(ctx context.Context) bool { return ctx.Value(upperOnlyKey{}) != nil }
+
 // onUpper reports whether key is served by the upper set.
-func (s *Set) onUpper(bucket, key string) bool {
-	return s.upper.HasKey(bucket, key) || !s.lowerActive(bucket)
+func (s *Set) onUpper(bucket, key string) (bool, error) {
+	if !s.lowerActive(bucket) {
+		return true, nil
+	}
+	return s.upper.HasKey(bucket, key)
 }
 
 // ---------------------------------------------------------------- buckets
@@ -222,8 +239,8 @@ func (s *Set) ensureUpper(ctx context.Context, bucket, key string, light bool) e
 	}
 	unlock := s.upper.LockKey(bucket, key)
 	defer unlock()
-	if s.upper.HasKey(bucket, key) {
-		return nil
+	if has, err := s.upper.HasKey(bucket, key); err != nil || has {
+		return err
 	}
 	vs, err := s.lower.Versions(bucket, key)
 	if errors.Is(err, minioformat.ErrNotFound) {
@@ -298,7 +315,11 @@ func (s *Set) PutObject(ctx context.Context, bucket, key string, r io.Reader, op
 }
 
 func (s *Set) DeleteObject(ctx context.Context, bucket, key string, opts storage.DeleteOptions) (storage.DeleteResult, error) {
-	hid := !s.onUpper(bucket, key)
+	up, err := s.onUpper(bucket, key)
+	if err != nil {
+		return storage.DeleteResult{}, err
+	}
+	hid := !up
 	if err := s.ensureUpper(ctx, bucket, key, opts.VersionID == ""); err != nil {
 		return storage.DeleteResult{}, err
 	}
@@ -331,21 +352,30 @@ func (s *Set) SetReplicationStatus(ctx context.Context, bucket, key, vid, status
 }
 
 func (s *Set) StatObject(ctx context.Context, bucket, key, vid string) (storage.ObjectInfo, error) {
-	if s.onUpper(bucket, key) {
+	if up, err := s.onUpper(bucket, key); err != nil {
+		return storage.ObjectInfo{}, err
+	} else if up {
 		return s.upper.StatObject(ctx, bucket, key, vid)
 	}
 	return s.lb.StatObject(ctx, bucket, key, vid)
 }
 
 func (s *Set) OpenObject(ctx context.Context, bucket, key, vid string) (storage.Object, error) {
-	if s.onUpper(bucket, key) {
+	if up, err := s.onUpper(bucket, key); err != nil {
+		return nil, err
+	} else if up {
 		return s.upper.OpenObject(ctx, bucket, key, vid)
 	}
 	return s.lb.OpenObject(ctx, bucket, key, vid)
 }
 
 func (s *Set) ListVersions(ctx context.Context, bucket, key string) ([]storage.ObjectInfo, error) {
-	if s.onUpper(bucket, key) {
+	if upperOnly(ctx) {
+		return s.upper.ListVersions(ctx, bucket, key)
+	}
+	if up, err := s.onUpper(bucket, key); err != nil {
+		return nil, err
+	} else if up {
 		return s.upper.ListVersions(ctx, bucket, key)
 	}
 	vs, err := s.lb.ListVersions(ctx, bucket, key)
@@ -364,7 +394,7 @@ func (s *Set) ListKeys(ctx context.Context, bucket, prefix, after string, limit 
 	if _, err := s.upper.BucketInfo(ctx, bucket); err != nil {
 		return nil, err
 	}
-	lowerOn := s.lowerActive(bucket)
+	lowerOn := s.lowerActive(bucket) && !upperOnly(ctx)
 	batch := max(limit, 1)
 	batch = min(batch, listBatch)
 	var (

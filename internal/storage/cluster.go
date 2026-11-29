@@ -35,6 +35,16 @@ func NewClusterLayer(topo *topology.Cluster, sets []SetBackend) *ClusterLayer {
 // Topology returns the cluster topology.
 func (c *ClusterLayer) Topology() *topology.Cluster { return c.topo }
 
+// Close closes the sets that hold resources (io.Closer).
+func (c *ClusterLayer) Close() error {
+	for _, s := range c.sets {
+		if cl, ok := s.(io.Closer); ok {
+			cl.Close()
+		}
+	}
+	return nil
+}
+
 func (c *ClusterLayer) setFor(bucket, key string) SetBackend {
 	_, s := c.topo.Locate(bucket, key)
 	return c.sets[s]

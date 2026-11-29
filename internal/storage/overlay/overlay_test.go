@@ -36,6 +36,7 @@ type env struct {
 	lower   []string
 	upper   string
 	c       *s3.Client
+	inst    *server.Instance
 	closeFn func()
 }
 
@@ -49,6 +50,7 @@ func (e *env) start() {
 		e.t.Fatal(err)
 	}
 	ts := httptest.NewServer(inst.Handler)
+	e.inst = inst
 	e.closeFn = func() { ts.Close(); inst.Close() }
 	e.c = s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(ts.URL), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider(ak, sk, "")})
@@ -352,5 +354,43 @@ func TestTakeoverBuckets(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "obs,obslock" {
 		t.Fatalf("buckets after restart %v", names)
+	}
+}
+
+// TestTakeoverLifecycle: the lifecycle scan of a takeover expires
+// noncurrent versions of the keys Pinion holds and leaves MinIO's alone.
+func TestTakeoverLifecycle(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEnv(t, "obs4")
+	c := e.c
+	if _, err := c.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{Bucket: aws.String("obsv"),
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{{
+			ID: aws.String("noncurrent"), Status: types.ExpirationStatusEnabled, Filter: &types.LifecycleRuleFilter{Prefix: aws.String("")},
+			NoncurrentVersionExpiration: &types.NoncurrentVersionExpiration{NoncurrentDays: aws.Int32(1)},
+		}}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"one", "two", "three"} {
+		if _, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("obsv"), Key: aws.String("new"), Body: strings.NewReader(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(key string) int {
+		out, err := c.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: aws.String("obsv"), Prefix: aws.String(key)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(out.Versions) + len(out.DeleteMarkers)
+	}
+	docBefore := count("doc")
+	st := e.inst.Scanner.ScanOnce(ctx, time.Now().Add(72*time.Hour))
+	if st.ExpiredNoncurrent != 2 {
+		t.Fatalf("expired %d noncurrent versions, want 2 (stats %+v)", st.ExpiredNoncurrent, st)
+	}
+	if n := count("new"); n != 1 {
+		t.Errorf("new has %d versions after the scan", n)
+	}
+	if n := count("doc"); n != docBefore {
+		t.Errorf("MinIO key doc: %d versions, want %d untouched", n, docBefore)
 	}
 }

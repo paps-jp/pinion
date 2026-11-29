@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/kindex"
 	"github.com/paps-jp/pinion/internal/storage/objmeta"
 	"github.com/paps-jp/pinion/internal/topology"
 )
@@ -77,7 +78,7 @@ type Set struct {
 
 type bucket struct {
 	info storage.BucketInfo
-	idx  *index
+	idx  *kindex.Index
 
 	cfgMu sync.RWMutex
 	cfg   storage.BucketConfig
@@ -96,7 +97,6 @@ type (
 	version = objmeta.Version
 	objMeta = objmeta.Meta
 	entry   = objmeta.Entry
-	index   = objmeta.Index
 )
 
 const metaVersion = objmeta.MetaVersion
@@ -208,12 +208,10 @@ func (s *Set) loadBuckets() error {
 		if bf.V > bucketVersion {
 			return fmt.Errorf("%w: bucket %s uses version %d", storage.ErrUnsupportedFormat, bf.Name, bf.V)
 		}
-		b := &bucket{info: storage.BucketInfo{Name: bf.Name, Created: bf.Created}, idx: &index{}, cfg: bf.Config}
-		es, err := s.scanObjects(filepath.Join(dir, "objects"))
-		if err != nil {
+		b := &bucket{info: storage.BucketInfo{Name: bf.Name, Created: bf.Created}, cfg: bf.Config}
+		if b.idx, err = s.openIndex(bf.Name); err != nil {
 			return err
 		}
-		b.idx.Load(es)
 		s.buckets[bf.Name] = b
 	}
 	return nil
@@ -289,8 +287,13 @@ func (s *Set) MakeBucket(_ context.Context, name string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "objects"), 0o755); err != nil {
 		return err
 	}
-	b := &bucket{info: storage.BucketInfo{Name: name, Created: s.now()}, idx: &index{}}
+	b := &bucket{info: storage.BucketInfo{Name: name, Created: s.now()}}
+	var err error
+	if b.idx, err = kindex.Build(s.indexDir(name), nil, s.indexOptions(name)); err != nil {
+		return err
+	}
 	if err := s.writeBucketFile(b); err != nil {
+		b.idx.Close()
 		return err
 	}
 	s.buckets[name] = b
@@ -304,9 +307,12 @@ func (s *Set) DeleteBucket(_ context.Context, name string) error {
 	if !ok {
 		return storage.ErrBucketNotFound
 	}
-	if len(b.idx.List("", "", 1, true)) > 0 { // whiteouts do not count
+	if es, err := b.idx.List("", "", 1, true); err != nil {
+		return err
+	} else if len(es) > 0 { // whiteouts do not count
 		return storage.ErrBucketNotEmpty
 	}
+	b.idx.Close()
 	s.upMu.Lock()
 	for id, u := range s.uploads {
 		if u.Bucket == name {
@@ -351,7 +357,8 @@ func (s *Set) BucketEmpty(_ context.Context, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return len(b.idx.List("", "", 1, true)) == 0, nil
+	es, err := b.idx.List("", "", 1, true)
+	return len(es) == 0, err
 }
 
 func (s *Set) GetBucketConfig(_ context.Context, name string) (storage.BucketConfig, error) {
@@ -492,6 +499,10 @@ func removeData(dir string, removed, kept []version) {
 // remain and no MinIO key underneath has to stay hidden) and updates the
 // index.
 func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
+	t, err := b.idx.Log(m.Key) // before the change, so a crash cannot hide it from the index
+	if err != nil {
+		return err
+	}
 	if len(m.Versions) == 0 && !m.LowerHidden {
 		trash := filepath.Join(s.tmpDir(), "rm-"+topology.NewID())
 		if err := renameRetry(dir, trash); err == nil {
@@ -505,15 +516,13 @@ func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
 			}
 			_ = os.RemoveAll(dir)
 		}
-		b.idx.Del(m.Key)
-		return nil
+		return b.idx.Del(t, m.Key)
 	}
 	m.V = metaVersion
 	if err := s.writeJSON(filepath.Join(dir, metaFile), m); err != nil {
 		return err
 	}
-	b.idx.Put(objmeta.EntryOf(m))
-	return nil
+	return b.idx.Put(t, objmeta.EntryOf(m))
 }
 
 func readMeta(dir string) (*objMeta, error) {
@@ -529,7 +538,9 @@ func (s *Set) statVersion(bucketName, key, vid string) (*objMeta, *version, bool
 	if err != nil {
 		return nil, nil, false, err
 	}
-	if _, ok := b.idx.Get(key); !ok {
+	if _, ok, err := b.idx.Get(key); err != nil {
+		return nil, nil, false, err
+	} else if !ok {
 		if vid != "" {
 			return nil, nil, false, storage.ErrVersionNotFound
 		}
@@ -576,8 +587,8 @@ func (s *Set) ListVersions(_ context.Context, bucketName, key string) ([]storage
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := b.idx.Get(key); !ok {
-		return nil, nil
+	if _, ok, err := b.idx.Get(key); err != nil || !ok {
+		return nil, err
 	}
 	m, err := readMeta(s.objDir(bucketName, key))
 	if err != nil {
@@ -722,7 +733,9 @@ func (s *Set) PutObjectTags(_ context.Context, bucketName, key, vid string, tags
 	l := s.lockFor(bucketName, key)
 	l.Lock()
 	defer l.Unlock()
-	if _, ok := b.idx.Get(key); !ok {
+	if _, ok, err := b.idx.Get(key); err != nil {
+		return err
+	} else if !ok {
 		return storage.ErrObjectNotFound
 	}
 	m, err := s.loadMeta(bucketName, key)
@@ -749,7 +762,9 @@ func (s *Set) SetReplicationStatus(_ context.Context, bucketName, key, vid, stat
 	l := s.lockFor(bucketName, key)
 	l.Lock()
 	defer l.Unlock()
-	if _, ok := b.idx.Get(key); !ok {
+	if _, ok, err := b.idx.Get(key); err != nil {
+		return err
+	} else if !ok {
 		return storage.ErrObjectNotFound
 	}
 	m, err := s.loadMeta(bucketName, key)
@@ -776,7 +791,9 @@ func (s *Set) PutObjectLock(_ context.Context, bucketName, key, vid string, u st
 	l := s.lockFor(bucketName, key)
 	l.Lock()
 	defer l.Unlock()
-	if _, ok := b.idx.Get(key); !ok {
+	if _, ok, err := b.idx.Get(key); err != nil {
+		return err
+	} else if !ok {
 		return storage.ErrObjectNotFound
 	}
 	m, err := s.loadMeta(bucketName, key)
@@ -804,7 +821,10 @@ func (s *Set) ListKeys(_ context.Context, bucketName, prefix, after string, limi
 	if err != nil {
 		return nil, err
 	}
-	es := b.idx.List(prefix, after, limit, includeDeleted)
+	es, err := b.idx.List(prefix, after, limit, includeDeleted)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]storage.ObjectInfo, len(es))
 	for i, e := range es {
 		out[i] = e.Info(bucketName)
@@ -870,4 +890,61 @@ func (s *Set) BucketUsage(bucket string) (objects, bytes int64, err error) {
 	}
 	o, n := b.idx.Usage()
 	return o, n, nil
+}
+
+// ---------------------------------------------------------------- key index
+
+func (s *Set) indexDir(bucket string) string { return filepath.Join(s.bucketDir(bucket), "index") }
+
+func (s *Set) indexOptions(bucket string) kindex.Options {
+	return kindex.Options{
+		Fsync: s.opts.Fsync,
+		// The WAL names keys whose meta.json may have changed: their
+		// entries are re-read from meta.json, the source of truth.
+		Load: func(key string) (objmeta.Entry, bool, error) {
+			m, err := readMeta(s.objDir(bucket, key))
+			if errors.Is(err, fs.ErrNotExist) {
+				return objmeta.Entry{}, false, nil
+			}
+			if err != nil {
+				return objmeta.Entry{}, false, err
+			}
+			if len(m.Versions) == 0 && !m.LowerHidden {
+				return objmeta.Entry{}, false, nil
+			}
+			return objmeta.EntryOf(m), true, nil
+		},
+	}
+}
+
+// openIndex opens a bucket's key index. A bucket without one (written by a
+// format v2 server) or with a damaged one is scanned once and indexed.
+func (s *Set) openIndex(bucket string) (*kindex.Index, error) {
+	dir := s.indexDir(bucket)
+	idx, err := kindex.Open(dir, s.indexOptions(bucket))
+	if err == nil {
+		return idx, nil
+	}
+	if !errors.Is(err, kindex.ErrNoIndex) {
+		fmt.Fprintf(os.Stderr, "pinion: rebuilding the key index of bucket %s: %v\n", bucket, err)
+	}
+	es, err := s.scanObjects(filepath.Join(s.bucketDir(bucket), "objects"))
+	if err != nil {
+		return nil, err
+	}
+	idx, err = kindex.Build(dir, es, s.indexOptions(bucket))
+	if err != nil {
+		return nil, fmt.Errorf("index bucket %s: %w", bucket, err)
+	}
+	return idx, nil
+}
+
+// Close closes the key indexes (pending changes stay in their WAL).
+func (s *Set) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.buckets {
+		b.idx.Close()
+	}
+	return nil
 }

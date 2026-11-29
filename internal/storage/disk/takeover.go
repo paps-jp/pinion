@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/kindex"
 	"github.com/paps-jp/pinion/internal/storage/objmeta"
 	"github.com/paps-jp/pinion/internal/topology"
 )
@@ -28,13 +29,13 @@ func (s *Set) LockKey(bucket, key string) func() {
 
 // HasKey reports whether the set has metadata for key: versions, or a
 // whiteout that hides the MinIO key underneath.
-func (s *Set) HasKey(bucket, key string) bool {
+func (s *Set) HasKey(bucket, key string) (bool, error) {
 	b, err := s.getBucket(bucket)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	_, ok := b.idx.Get(key)
-	return ok
+	_, ok, err := b.idx.Get(key)
+	return ok, err
 }
 
 // ListEntries lists the index entries of a bucket, delete markers and
@@ -44,7 +45,7 @@ func (s *Set) ListEntries(bucket, prefix, after string, limit int) ([]objmeta.En
 	if err != nil {
 		return nil, err
 	}
-	return b.idx.ListAll(prefix, after, limit), nil
+	return b.idx.ListAll(prefix, after, limit)
 }
 
 // HideLowerLocked records a whiteout for key: the MinIO key underneath is
@@ -167,8 +168,13 @@ func (s *Set) ImportBucket(_ context.Context, name string, created time.Time, cf
 	if created.IsZero() {
 		created = s.now()
 	}
-	b := &bucket{info: storage.BucketInfo{Name: name, Created: created.UTC()}, idx: &index{}, cfg: cfg}
+	b := &bucket{info: storage.BucketInfo{Name: name, Created: created.UTC()}, cfg: cfg}
+	var err error
+	if b.idx, err = kindex.Build(s.indexDir(name), nil, s.indexOptions(name)); err != nil {
+		return err
+	}
 	if err := s.writeBucketFile(b); err != nil {
+		b.idx.Close()
 		return err
 	}
 	s.buckets[name] = b

@@ -22,6 +22,9 @@ type Scanner struct {
 	Now func() time.Time
 	// Events receives s3:LifecycleExpiration:* events (optional).
 	Events ext.EventSink
+	// Context, when set, wraps the context of every scan (a MinIO takeover
+	// scans only the keys Pinion holds: see overlay.UpperOnly).
+	Context func(context.Context) context.Context
 
 	mu sync.Mutex // one scan at a time
 
@@ -84,6 +87,9 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 	defer s.mu.Unlock()
 	if at.IsZero() {
 		at = s.now()
+	}
+	if s.Context != nil {
+		ctx = s.Context(ctx)
 	}
 	var st Stats
 	buckets, err := s.Layer.ListBuckets(ctx)

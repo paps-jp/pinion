@@ -32,13 +32,16 @@ type Format struct {
 	Erasure json.RawMessage `json:"erasure,omitempty"`
 }
 
-// formatVersion is the format written by the single-drive backend. Erasure
-// pools use v3 (internal/storage/erasure).
-const formatVersion = 2
+// formatVersion is the format written by the single-drive backend: v3 adds
+// the on-disk key index of every bucket (buckets/bkt-NAME/index,
+// internal/storage/kindex), built once when a v2 drive is opened. Older
+// builds refuse v3, so they cannot change objects without updating the
+// index. Erasure pools use their own v3 (internal/storage/erasure).
+const formatVersion = 3
 
 // ErrMinIOData is returned when a drive contains MinIO data.
-var ErrMinIOData = errors.New("this directory contains MinIO data (.minio.sys); Pinion cannot read the MinIO on-disk format directly. " +
-	"Start Pinion on an empty directory and copy the data over the S3 API (for example with `mc mirror` or rclone)")
+var ErrMinIOData = errors.New("this directory contains MinIO data (.minio.sys): start Pinion on an empty data directory and " +
+	"serve the MinIO data in place with --minio-takeover DIR, or copy it with `pinion migrate import`")
 
 // ReadFormat reads the format file of a drive, if any.
 func ReadFormat(root string) (Format, bool, error) {

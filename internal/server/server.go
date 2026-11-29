@@ -376,6 +376,11 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	h.Events = ext.MultiSink{h.Events, repl}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
+	if lay.takeover != nil {
+		// The MinIO objects are expired when they are converted; scanning
+		// them every hour would walk the whole deployment.
+		scanner.Context = overlay.UpperOnly
+	}
 	in := &Instance{iamRepl: iamRepl, dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval, Takeover: lay.takeover,
 		cluster: cl, localDrives: lay.localDrives}
@@ -775,6 +780,9 @@ func (in *Instance) Close() {
 	}
 	if in.Plugins != nil {
 		in.Plugins.Close()
+	}
+	if in.Layer != nil {
+		in.Layer.Close()
 	}
 }
 

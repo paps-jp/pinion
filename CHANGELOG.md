@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Single-drive servers keep the key index of every bucket on disk (format v3, `internal/storage/kindex`, `docs/disk-format.md`): sorted run files with block indexes and bloom filters, a write-ahead log of changed keys, background merges of runs of a similar size. Startup no longer reads every meta.json, and memory does not grow with the number of keys. A v2 drive is indexed once and upgraded; older builds refuse v3 drives. A damaged index is rebuilt from meta.json.
+- MinIO takeover: the lifecycle scan covers only the keys Pinion holds (MinIO's objects are expired when they are converted), so the hourly scan no longer walks the whole deployment.
+- The server closes its storage on shutdown.
+
 ## v1.0.0-rc.4
 
 - MinIO takeover imports the MinIO IAM users at start (same access key, secret key, status and attached policies; users that already exist on Pinion are left alone), so applications keep their credentials.

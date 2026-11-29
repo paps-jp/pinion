@@ -42,7 +42,10 @@ func (s *Set) Heal(ctx context.Context, o storage.HealOptions, fn func(storage.H
 		}
 		after := ""
 		for {
-			es := b.idx.List(o.Prefix, after, 1000, true)
+			es, err := b.idx.List(o.Prefix, after, 1000, true)
+			if err != nil {
+				return err
+			}
 			if len(es) == 0 {
 				break
 			}
