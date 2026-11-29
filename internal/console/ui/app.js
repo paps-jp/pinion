@@ -53,6 +53,15 @@ const I18N = {
     "users.created": "ユーザーを作成しました。シークレットキーは今だけ表示されます：", "users.enable": "有効にする", "users.disable": "無効にする",
     "users.copy": "コピー", "users.none": "IAM ユーザーはまだいません（root だけです）。", "users.noadmin": "ユーザー管理には admin 権限が必要です。",
     "err.network": "サーバーに接続できません", saved: "保存しました", cancel: "キャンセル", root: "root",
+    "brand.console": "Console", "search.global": "オブジェクトを検索", "nav.search": "検索", "nav.about": "このサーバーについて", language: "言語",
+    "role.admin": "管理者", "role.user": "ユーザー",
+    "search.title": "検索", "search.lead": "すべてのバケットから、キー・サイズ・更新日時・タグで探します。", "col.bucket": "バケット",
+    "search.examples": "例", "buckets.lead": "{n} 個のバケット", "buckets.new": "バケットを作成",
+    "buckets.emptyLead": "用途を選ぶだけで、おすすめの設定のバケットを作れます。",
+    "about.title": "このサーバーについて", "about.version": "バージョン", "about.commit": "コミット", "about.deployment": "デプロイメント ID",
+    "about.uptime": "稼働時間", "about.region": "リージョン", "about.buckets": "バケット数", "about.users": "IAM ユーザー数",
+    "about.level": "保護レベル", "about.drives": "ドライブ", "about.dev": "開発モード", "about.noadmin": "サーバーの詳しい情報は管理者だけが見られます。",
+    "about.docs": "ドキュメント", "about.signedIn": "サインイン中", "online": "稼働中",
   },
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users", "nav.approvals": "Approvals",
@@ -103,6 +112,15 @@ const I18N = {
     "users.created": "User created. The secret key is shown only now:", "users.enable": "Enable", "users.disable": "Disable",
     "users.copy": "Copy", "users.none": "No IAM users yet (only root).", "users.noadmin": "Managing users requires admin rights.",
     "err.network": "Cannot reach the server", saved: "Saved", cancel: "Cancel", root: "root",
+    "brand.console": "Console", "search.global": "Search objects", "nav.search": "Search", "nav.about": "About this server", language: "Language",
+    "role.admin": "Admin", "role.user": "User",
+    "search.title": "Search", "search.lead": "Find objects in every bucket by key, size, modification time and tags.", "col.bucket": "Bucket",
+    "search.examples": "Examples", "buckets.lead": "{n} bucket(s)", "buckets.new": "Create bucket",
+    "buckets.emptyLead": "Pick a purpose and Pinion creates a bucket with recommended settings.",
+    "about.title": "About this server", "about.version": "Version", "about.commit": "Commit", "about.deployment": "Deployment ID",
+    "about.uptime": "Uptime", "about.region": "Region", "about.buckets": "Buckets", "about.users": "IAM users",
+    "about.level": "Protection level", "about.drives": "Drives", "about.dev": "Development mode", "about.noadmin": "Only administrators can see the server details.",
+    "about.docs": "Documentation", "about.signedIn": "Signed in as", "online": "Online",
   },
 };
 
@@ -186,6 +204,45 @@ function fmtDate(s) {
 const enc = encodeURIComponent;
 function go(hash) { if (location.hash !== hash) location.hash = hash; else render(); }
 
+// Line icons (24x24, drawn with the current text color).
+const ICONS = {
+  bucket: ["M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z", "M4 6l1.6 13c.2 1.2 3 2 6.4 2s6.2-.8 6.4-2L20 6"],
+  search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", "m20 20-4-4"],
+  wand: ["M15 4V2M15 10V8M12 6h-2M20 6h-2M17.8 8.8 19 10M17.8 3.2 19 2M3 21l9-9M12.2 3.2 11 2"],
+  shield: ["M12 3 4 6v6c0 4.4 3.4 8.4 8 9 4.6-.6 8-4.6 8-9V6l-8-3Z", "m9 12 2 2 4-4"],
+  users: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"],
+  check: ["M9 11l3 3L22 4", "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"],
+  info: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z", "M12 16v-4M12 8h.01"],
+  help: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z", "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"],
+  menu: ["M4 6h16M4 12h16M4 18h16"],
+  folder: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"],
+  file: ["M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z", "M14 3v5h5"],
+  plus: ["M12 5v14M5 12h14"],
+  refresh: ["M21 12a9 9 0 1 1-2.6-6.4L21 8", "M21 3v5h-5"],
+  download: ["M12 3v12M7 10l5 5 5-5M5 21h14"],
+  trash: ["M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"],
+  history: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5M12 7v5l3 3"],
+  upload: ["M12 21V9M7 14l5-5 5 5M5 3h14"],
+  logout: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"],
+};
+
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "i");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ICONS[name] || []) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+// btn builds a button with an icon in front of its label.
+function btn(name, label, attrs) { return h("button", attrs || {}, icon(name), label); }
+
 // ---------------------------------------------------------------- views
 
 function viewLogin(main) {
@@ -200,12 +257,13 @@ function viewLogin(main) {
       go("#/buckets");
     } catch (e) { err.textContent = e.message; }
   } },
+    logoBig(),
     h("h1", {}, t("login.title")),
     h("label", { for: "ak" }, t("login.ak")), ak,
     h("label", { for: "sk" }, t("login.sk")), sk,
     h("button", { type: "submit" }, t("login.submit")), err,
     h("p", { class: "hint" }, t("login.hint")));
-  main.append(form);
+  main.append(h("div", { class: "login-wrap" }, form));
   ak.focus();
   const params = new URLSearchParams(location.search);
   if (params.get("login_error")) {
@@ -214,7 +272,7 @@ function viewLogin(main) {
   }
   api("GET", "/oidc").then((o) => {
     if (!o.enabled) return;
-    form.prepend(h("a", { class: "button sso", href: "api/oidc/login" }, t("login.sso")), h("p", { class: "or" }, t("login.or")));
+    form.querySelector("h1").after(h("a", { class: "button sso", href: "api/oidc/login" }, t("login.sso")), h("p", { class: "or" }, t("login.or")));
   }).catch(() => {});
 }
 
@@ -226,18 +284,45 @@ function versioningBadge(v) {
   return h("span", { class: "badge" }, t("off"));
 }
 
+function logoBig() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 32 32");
+  svg.setAttribute("class", "logo-big");
+  svg.setAttribute("aria-hidden", "true");
+  const ring = document.createElementNS(ns, "circle");
+  for (const [k, v] of Object.entries({ cx: 16, cy: 16, r: 12, fill: "none", stroke: "currentColor", "stroke-width": 3.6, "stroke-dasharray": "4.6 2.9" })) ring.setAttribute(k, v);
+  const hub = document.createElementNS(ns, "circle");
+  for (const [k, v] of Object.entries({ cx: 16, cy: 16, r: 4.8, fill: "currentColor" })) hub.setAttribute(k, v);
+  svg.append(ring, hub);
+  return svg;
+}
+
+// pageHead is the title row of a page: a title, an optional sub-line and
+// buttons on the right.
+function pageHead(title, sub, ...buttons) {
+  return h("div", { class: "page-head" }, h("div", {}, h("h1", {}, title), sub ? h("p", { class: "muted sub" }, sub) : ""),
+    h("div", { class: "row" }, buttons));
+}
+
+function emptyState(iconName, title, lead, action) {
+  return h("div", { class: "empty" }, h("div", { class: "big" }, icon(iconName)), h("h2", {}, title), lead ? h("p", {}, lead) : "", action || "");
+}
+
 async function viewBuckets(main) {
-  const panel = h("section", { class: "panel" }, h("div", { class: "row" }, h("h1", {}, t("buckets.title")), h("span", { class: "spacer" }),
-    h("button", { class: "ghost", onclick: () => render() }, t("refresh"))));
-  main.append(panel);
   const data = await api("GET", "/buckets");
+  main.append(pageHead(t("buckets.title"), data.buckets.length ? t("buckets.lead", { n: data.buckets.length }) : "",
+    btn("refresh", t("refresh"), { class: "ghost", onclick: () => render() }),
+    btn("plus", t("buckets.new"), { onclick: () => go("#/setup") })));
+  const panel = h("section", { class: "panel flush" });
   if (data.buckets.length === 0) {
-    panel.append(h("p", {}, t("buckets.empty"), " ", h("a", { href: "#/setup" }, t("buckets.setup"))));
+    main.append(emptyState("bucket", t("buckets.empty"), t("buckets.emptyLead"), btn("wand", t("buckets.setup"), { onclick: () => go("#/setup") })));
   } else {
+    main.append(panel);
     const tbody = h("tbody");
     for (const b of data.buckets) {
       tbody.append(h("tr", {},
-        h("td", {}, h("a", { href: "#/b/" + enc(b.name) + "/" }, b.name)),
+        h("td", {}, h("a", { class: "name", href: "#/b/" + enc(b.name) + "/" }, icon("bucket"), b.name)),
         h("td", { class: "hide-sm" }, fmtDate(b.created)),
         h("td", {}, versioningBadge(b.versioning)),
         h("td", {}, b.trashDays ? h("span", { class: "badge on" }, t("days", { n: b.trashDays })) : h("span", { class: "badge" }, t("off"))),
@@ -322,16 +407,8 @@ async function viewBucket(main, bucket, prefix) {
     if (!q) return;
     try {
       const res = await api("GET", "/search?bucket=" + enc(bucket) + "&q=" + enc(q) + (after ? "&after=" + enc(after) : ""));
-      const tb = h("tbody");
-      for (const o of res.objects) {
-        tb.append(h("tr", {}, h("td", { class: "mono" }, o.key), h("td", { class: "num" }, fmtSize(o.size)),
-          h("td", { class: "hide-sm" }, fmtDate(o.modified)),
-          h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
-          h("td", { class: "num" }, h("a", { href: "api/buckets/" + enc(bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));
-      }
-      results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned })),
-        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", { class: "num" }, t("col.size")),
-          h("th", { class: "hide-sm" }, t("col.modified")), h("th", { class: "hide-sm" }), h("th", {}))), tb));
+      for (const o of res.objects) o.bucket = o.bucket || bucket;
+      results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned })), searchTable(res.objects, false));
       if (res.truncated) results.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); runSearch(res.next); } }, t("search.more")));
     } catch (e) { results.append(h("p", { class: "error" }, e.message + (e.hint ? " — " + e.hint : ""))); }
   }
@@ -343,14 +420,14 @@ async function viewBucket(main, bucket, prefix) {
   const tbody = h("tbody");
   for (const p of data.prefixes) {
     const rest = p.slice(prefix.length);
-    tbody.append(h("tr", {}, h("td", {}, h("a", { href: "#/b/" + enc(bucket) + "/" + p.split("/").map(enc).join("/") }, "📁 " + rest)),
+    tbody.append(h("tr", {}, h("td", {}, h("a", { class: "name", href: "#/b/" + enc(bucket) + "/" + p.split("/").map(enc).join("/") }, icon("folder"), rest)),
       h("td", { class: "num" }), h("td", { class: "hide-sm" }), h("td", {})));
   }
   for (const o of data.objects) {
     const dl = "api/buckets/" + enc(bucket) + "/download?key=" + enc(o.key);
     const histRow = h("tr", { hidden: true });
     tbody.append(h("tr", {},
-      h("td", { class: "mono" }, o.key.slice(prefix.length)),
+      h("td", {}, h("span", { class: "name mono" }, icon("file"), o.key.slice(prefix.length))),
       h("td", { class: "num" }, fmtSize(o.size)),
       h("td", { class: "hide-sm" }, fmtDate(o.lastModified)),
       h("td", { class: "num" }, h("div", { class: "row" },
@@ -514,24 +591,126 @@ async function viewUsers(main) {
   } }, h("h2", {}, t("users.add")), h("div", { class: "row" }, ak, pol, h("button", { type: "submit" }, t("create.submit"))), result));
 }
 
+// searchTable renders search hits (with a bucket column when searching
+// every bucket).
+function searchTable(objects, withBucket) {
+  const tb = h("tbody");
+  for (const o of objects) {
+    tb.append(h("tr", {},
+      withBucket ? h("td", {}, h("a", { class: "name", href: "#/b/" + enc(o.bucket) + "/" }, icon("bucket"), o.bucket)) : "",
+      h("td", {}, h("span", { class: "name mono" }, icon("file"), o.key)), h("td", { class: "num" }, fmtSize(o.size)),
+      h("td", { class: "hide-sm" }, fmtDate(o.modified)),
+      h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
+      h("td", { class: "num" }, h("a", { href: "api/buckets/" + enc(o.bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));
+  }
+  return h("table", {}, h("thead", {}, h("tr", {}, withBucket ? h("th", {}, t("col.bucket")) : "", h("th", {}, t("col.name")),
+    h("th", { class: "num" }, t("col.size")), h("th", { class: "hide-sm" }, t("col.modified")), h("th", { class: "hide-sm" }), h("th", {}))), tb);
+}
+
+async function viewSearch(main, query) {
+  const q = h("input", { type: "search", class: "grow", value: query, "aria-label": t("search.button"), placeholder: t("search.placeholder") });
+  const results = h("div");
+  main.append(pageHead(t("search.title"), t("search.lead")),
+    h("form", { class: "row search", onsubmit: (ev) => { ev.preventDefault(); go("#/search/" + enc(q.value.trim())); } },
+      q, btn("search", t("search.button"), { type: "submit" })), results);
+  if (!query) {
+    const ex = ["size>100MB", "modified<7d", "key^logs/", "tag.project=x", "type=image/png"];
+    results.append(h("p", { class: "muted" }, t("search.examples"), ": ",
+      ex.map((e) => h("a", { class: "badge chip", href: "#/search/" + enc(e) }, e))));
+    q.focus();
+    return;
+  }
+  async function more(after) {
+    const res = await api("GET", "/search?q=" + enc(query) + (after ? "&after=" + enc(after) : ""));
+    results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned })),
+      res.objects.length ? h("section", { class: "panel flush" }, searchTable(res.objects, true)) : "");
+    if (res.truncated) results.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); more(res.next).catch(showErr); } }, t("search.more")));
+  }
+  try { await more(""); } catch (e) { results.append(h("p", { class: "error" }, e.message + (e.hint ? " — " + e.hint : ""))); }
+}
+
+function fmtUptime(s) {
+  const d = Math.floor(s / 86400), hr = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return (d ? d + "d " : "") + (d || hr ? hr + "h " : "") + m + "m";
+}
+
+async function viewAbout(main) {
+  const info = await api("GET", "/info");
+  const srv = info.server;
+  main.append(pageHead(t("about.title"), t("about.signedIn") + " " + info.user + (info.admin ? " · " + t("role.admin") : "")));
+  if (!srv) { main.append(h("section", { class: "panel" }, h("p", { class: "muted" }, t("about.noadmin")))); return; }
+  const stat = (k, v) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
+  main.append(h("div", { class: "stats" },
+    stat(t("about.version"), srv.version || "?"),
+    stat(t("about.uptime"), fmtUptime(srv.uptimeSeconds || 0)),
+    stat(t("about.buckets"), String(srv.buckets || 0)),
+    stat(t("about.users"), String(srv.users || 0)),
+    stat(t("about.level"), String(srv.protectionLevel || 0))));
+  const row = (k, v) => v ? h("tr", {}, h("th", {}, k), h("td", { class: "mono" }, v)) : "";
+  main.append(h("section", { class: "panel" }, h("table", { class: "kv" }, h("tbody", {},
+    row(t("about.commit"), srv.commit), row(t("about.deployment"), srv.deploymentId), row(t("about.region"), srv.region),
+    row(t("about.drives"), (srv.drives || []).join(", ")), srv.dev ? row(t("about.dev"), "on") : ""))));
+}
+
+// ---------------------------------------------------------------- chrome
+
+// chrome updates the app bar and the sidebar for the signed-in user.
+function chrome(hash) {
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); el.setAttribute("aria-label", el.title); });
+  const signed = !!me;
+  document.body.classList.toggle("signed-out", !signed);
+  $("#side").hidden = !signed;
+  $("#gsearch").hidden = !signed;
+  $("#usermenu").hidden = !signed;
+  $("#menu").hidden = !signed;
+  $("#help").hidden = !signed;
+  $("#lang-login").hidden = signed;
+  document.querySelectorAll(".admin-only").forEach((el) => { el.hidden = !(me && me.admin); });
+  if (signed) {
+    $("#who").textContent = me.user;
+    $("#who-role").textContent = me.admin ? t("role.admin") : t("role.user");
+    $("#avatar").textContent = (me.user || "?").slice(0, 1).toUpperCase();
+    $("#avatar").title = me.user;
+  }
+  const route = hash.startsWith("#/b/") ? "buckets" : (hash.slice(2).split("/")[0] || "buckets");
+  document.querySelectorAll("#nav a").forEach((a) => {
+    const on = a.dataset.route === route;
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  if (route !== "search") $("#gq").value = "";
+  document.body.classList.remove("nav-open");
+  $("#scrim").hidden = true;
+  closeMenu();
+  if (me && me.admin) {
+    api("GET", "/approvals?status=pending").then((d) => {
+      const n = (d.approvals || []).length;
+      const c = $("#approvals-count");
+      c.textContent = String(n);
+      c.hidden = n === 0;
+    }).catch(() => {});
+  }
+}
+
+function closeMenu() {
+  $("#menu-panel").hidden = true;
+  $("#avatar").setAttribute("aria-expanded", "false");
+}
+
 // ---------------------------------------------------------------- router
 
 async function render() {
   document.documentElement.lang = lang;
-  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   const main = $("#main");
   main.replaceChildren();
   const hash = location.hash || "#/buckets";
   if (!me && hash !== "#/login") {
     try { me = await api("GET", "/session"); } catch (e) { if (e.status !== 401) showErr(e); go("#/login"); return; }
   }
-  $("#nav").hidden = !me;
-  $("#logout").hidden = !me;
-  $("#nav-users").hidden = !(me && me.admin);
-  $("#nav-approvals").hidden = !(me && me.admin);
-  $("#who").textContent = me ? me.user + (me.admin ? " (admin)" : "") : "";
-  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", hash.startsWith(a.getAttribute("href")) ||
-    (a.getAttribute("href") === "#/buckets" && hash.startsWith("#/b/"))));
+  chrome(hash);
+  main.scrollTop = 0;
   try {
     if (hash === "#/login") { if (me) { go("#/buckets"); return; } viewLogin(main); }
     else if (hash.startsWith("#/b/")) {
@@ -541,6 +720,8 @@ async function render() {
       const prefix = i < 0 ? "" : rest.slice(i + 1).split("/").map(decodeURIComponent).join("/");
       await viewBucket(main, bucket, prefix);
     }
+    else if (hash === "#/search" || hash.startsWith("#/search/")) await viewSearch(main, decodeURIComponent(hash.slice(9)));
+    else if (hash === "#/about") await viewAbout(main);
     else if (hash === "#/setup") viewSetup(main);
     else if (hash === "#/protection") await viewProtection(main);
     else if (hash === "#/users") await viewUsers(main);
@@ -551,17 +732,54 @@ async function render() {
 
 window.addEventListener("hashchange", render);
 document.addEventListener("DOMContentLoaded", () => {
-  const sel = $("#lang");
-  sel.value = lang;
-  sel.addEventListener("change", () => {
-    lang = sel.value;
-    try { localStorage.setItem("pinion.lang", lang); } catch (e) { /* ignore */ }
-    render();
-  });
+  document.querySelectorAll("[data-icon]").forEach((el) => el.prepend(icon(el.dataset.icon)));
+  $("#menu").append(icon("menu"));
+  for (const sel of [$("#lang"), $("#lang-login")]) {
+    sel.value = lang;
+    sel.addEventListener("change", () => {
+      lang = sel.value;
+      $("#lang").value = lang;
+      $("#lang-login").value = lang;
+      try { localStorage.setItem("pinion.lang", lang); } catch (e) { /* ignore */ }
+      render();
+    });
+  }
+  $("#logout").prepend(icon("logout"));
   $("#logout").addEventListener("click", async () => {
     try { await api("POST", "/logout"); } catch (e) { /* ignore */ }
     me = null;
     go("#/login");
+  });
+  $("#avatar").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const p = $("#menu-panel");
+    p.hidden = !p.hidden;
+    $("#avatar").setAttribute("aria-expanded", String(!p.hidden));
+  });
+  $("#menu-panel").addEventListener("click", (ev) => ev.stopPropagation());
+  document.addEventListener("click", closeMenu);
+  $("#menu").addEventListener("click", () => {
+    const open = !document.body.classList.contains("nav-open");
+    document.body.classList.toggle("nav-open", open);
+    $("#scrim").hidden = !open;
+  });
+  $("#scrim").addEventListener("click", () => { document.body.classList.remove("nav-open"); $("#scrim").hidden = true; });
+  $("#gsearch").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const q = $("#gq").value.trim();
+    go(q ? "#/search/" + enc(q) : "#/search");
+  });
+  document.addEventListener("keydown", (ev) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+    if (((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") || (ev.key === "/" && !typing)) {
+      if ($("#gsearch").hidden) return;
+      ev.preventDefault();
+      $("#gq").focus();
+      $("#gq").select();
+    } else if (ev.key === "Escape") {
+      closeMenu();
+      if (document.activeElement === $("#gq")) $("#gq").blur();
+    }
   });
   render();
 });

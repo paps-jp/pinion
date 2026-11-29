@@ -9,22 +9,48 @@
 <script src="app.js" defer></script>
 </head>
 <body>
-<header class="top">
-  <div class="brand"><img src="favicon.svg" alt="" width="22" height="22"> Pinion <span class="muted">Console</span></div>
-  <nav id="nav" hidden>
-    <a href="#/buckets" data-i18n="nav.buckets"></a>
-    <a href="#/setup" data-i18n="nav.setup"></a>
-    <a href="#/protection" data-i18n="nav.protection"></a>
-    <a href="#/users" id="nav-users" data-i18n="nav.users" hidden></a>
-    <a href="#/approvals" id="nav-approvals" data-i18n="nav.approvals" hidden></a>
-  </nav>
-  <div class="right">
-    <select id="lang" aria-label="Language"><option value="ja">日本語</option><option value="en">English</option></select>
-    <span id="who" class="muted"></span>
-    <button id="logout" class="ghost" data-i18n="logout" hidden></button>
+<header class="appbar">
+  <button id="menu" class="icon-btn only-sm" type="button" aria-label="Menu" hidden></button>
+  <a class="brand" href="#/buckets">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="3.6" stroke-dasharray="4.6 2.9"/><circle cx="16" cy="16" r="4.8" fill="currentColor"/></svg>
+    <span class="word">pinion</span><span class="pill" data-i18n="brand.console"></span>
+  </a>
+  <form id="gsearch" class="gsearch" role="search" hidden>
+    <span class="ico" data-icon="search"></span>
+    <input id="gq" type="search" autocomplete="off" data-i18n-placeholder="search.global">
+    <kbd>Ctrl+K</kbd>
+  </form>
+  <div class="actions">
+    <a class="icon-btn" id="help" href="#/about" data-i18n-title="nav.about" data-icon="help"></a>
+    <div class="menu-wrap" id="usermenu" hidden>
+      <button class="avatar" id="avatar" type="button" aria-haspopup="true" aria-expanded="false"></button>
+      <div class="menu" id="menu-panel" role="menu" hidden>
+        <div class="menu-head"><strong id="who"></strong><span id="who-role" class="tag"></span></div>
+        <label class="menu-row"><span data-i18n="language"></span>
+          <select id="lang" aria-label="Language"><option value="ja">日本語</option><option value="en">English</option></select></label>
+        <button id="logout" class="menu-row danger-text start" type="button" role="menuitem"><span data-i18n="logout"></span></button>
+      </div>
+    </div>
+    <select id="lang-login" class="lang-login" aria-label="Language"><option value="ja">日本語</option><option value="en">English</option></select>
   </div>
 </header>
-<main id="main"></main>
+<div class="shell">
+  <aside class="side" id="side" hidden>
+    <nav id="nav" aria-label="Main">
+      <a href="#/buckets" data-route="buckets"><span data-icon="bucket"></span><span data-i18n="nav.buckets"></span></a>
+      <a href="#/search" data-route="search"><span data-icon="search"></span><span data-i18n="nav.search"></span></a>
+      <a href="#/setup" data-route="setup"><span data-icon="wand"></span><span data-i18n="nav.setup"></span></a>
+      <a href="#/protection" data-route="protection"><span data-icon="shield"></span><span data-i18n="nav.protection"></span></a>
+      <a href="#/users" data-route="users" class="admin-only"><span data-icon="users"></span><span data-i18n="nav.users"></span></a>
+      <a href="#/approvals" data-route="approvals" class="admin-only"><span data-icon="check"></span><span data-i18n="nav.approvals"></span><span class="count" id="approvals-count" hidden></span></a>
+      <hr>
+      <a href="#/about" data-route="about"><span data-icon="info"></span><span data-i18n="nav.about"></span></a>
+    </nav>
+    <div class="side-foot" id="side-foot"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div id="scrim" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>
