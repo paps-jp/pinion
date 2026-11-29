@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.2
 
 - `pinion migrate import DRIVE... TARGET` imports a stopped MinIO deployment straight from its drives (formats `xl-single` and `xl`, xl.meta 1.3), without the MinIO process: read-only, missing drives rebuilt from parity, every object checked against its ETag. `--plan` gives the migration plan. The format was derived from black-box observation of the files a released MinIO writes (`scripts/minio-observe.sh`, `docs/minio-format.md`; `internal/minioformat`).
 - `migrate run`, `sync` and `import` now copy bucket policies, bucket tags, lifecycle and CORS rules, the default encryption, the Object Lock configuration and the versioning status (after the objects; settings the target already has are kept), create Object Lock buckets with Object Lock, and carry over unexpired object retention and legal holds. New `config` events and the `configs` and `configErrors` summary fields report them.
