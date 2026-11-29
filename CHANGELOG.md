@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.0-rc.4
+
+- MinIO takeover imports the MinIO IAM users at start (same access key, secret key, status and attached policies; users that already exist on Pinion are left alone), so applications keep their credentials.
+- `migrate plan` sends its first progress report at once.
+
 ## v1.0.0-rc.3
 
 - MinIO takeover: `pinion server DIR --minio-takeover MINIO_DRIVES` serves a stopped MinIO deployment in place (`internal/storage/overlay`). Its objects are read where they are, in MinIO's format, and every change goes to the Pinion data directory. Before a MinIO key is first changed, its versions are copied unchanged (IDs, dates, ETags, metadata, Object Lock); unversioned overwrites and deletes of plain objects only record a whiteout. Listings merge both sides in key order. Buckets are imported with their settings on the first start. The MinIO files are never written, so MinIO can be started again on them.
