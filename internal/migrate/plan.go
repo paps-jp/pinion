@@ -223,7 +223,7 @@ func MakePlan(ctx context.Context, src, dst *client.Client, o PlanOptions) (*Pla
 		var pr *progress
 		if o.Progress != nil {
 			now := time.Now()
-			pr = &progress{fn: o.Progress, every: every, start: now, last: now,
+			pr = &progress{fn: o.Progress, every: every, start: now, // the first report is sent at once
 				cur: PlanProgress{Bucket: name, Index: i + 1, Buckets: len(names), Phase: PhaseObjects}}
 		}
 		bp, err := planBucket(ctx, src, dst, name, o.Sample, o.MaxObjects, targetBuckets[name], pr)
