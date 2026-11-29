@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/paps-jp/pinion/internal/storage/objmeta"
 )
@@ -54,8 +55,12 @@ type Index struct {
 	walSeq   uint64
 	walOpen  bool // the WAL accepts records (false once closed)
 	walMu    sync.Mutex
-	keys     int64 // keys with an entry (whiteouts and delete markers included)
-	objects  int64 // latest versions that are not delete markers
+	walN     uint64   // records written (walMu)
+	dirty    []uint64 // segments with records written since the last sync (walMu)
+	syncMu   sync.Mutex
+	synced   uint64 // records known to be on disk (syncMu)
+	keys     int64  // keys with an entry (whiteouts and delete markers included)
+	objects  int64  // latest versions that are not delete markers
 	bytes    int64
 	frozenAt manifest // counters when the frozen memtable was frozen
 	saved    manifest // counters of the last manifest written
@@ -319,14 +324,24 @@ func readWAL(path string, fn func(string)) error {
 type Ticket uint64
 
 // Log records that key is about to change. Call it before writing the
-// key's metadata, then Put or Del with the ticket.
+// key's metadata, then Put or Del with the ticket. With Options.Fsync it
+// returns once the record is on disk; concurrent callers share one fsync
+// (group commit), so the WAL does not serialize the writers of a bucket.
 func (x *Index) Log(key string) (Ticket, error) {
 	x.walMu.Lock()
-	defer x.walMu.Unlock()
-	return x.logLocked(key)
+	t, err := x.logLocked(key, false)
+	n := x.walN
+	x.walMu.Unlock()
+	if err != nil || !x.o.Fsync {
+		return t, err
+	}
+	return t, x.syncWAL(n)
 }
 
-func (x *Index) logLocked(key string) (Ticket, error) {
+// logLocked appends a record to the current segment. syncNow syncs it
+// before returning (used with walMu held, where syncWAL cannot run);
+// otherwise the caller waits for syncWAL.
+func (x *Index) logLocked(key string, syncNow bool) (Ticket, error) {
 	if !x.walOpen {
 		return 0, errors.New("kindex: index is closed")
 	}
@@ -338,7 +353,7 @@ func (x *Index) logLocked(key string) (Ticket, error) {
 		return 0, err
 	}
 	_, err = f.Write(rec)
-	if err == nil && x.o.Fsync {
+	if err == nil && syncNow && x.o.Fsync {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -347,7 +362,57 @@ func (x *Index) logLocked(key string) (Ticket, error) {
 	if err != nil {
 		return 0, err
 	}
+	x.walN++
+	if !syncNow && x.o.Fsync && (len(x.dirty) == 0 || x.dirty[len(x.dirty)-1] != x.walSeq) {
+		x.dirty = append(x.dirty, x.walSeq)
+	}
 	return Ticket(x.walSeq), nil
+}
+
+// walSyncs counts the WAL fsyncs of syncWAL (tests).
+var walSyncs atomic.Int64
+
+// syncWAL returns once the first n records are on disk. One caller syncs
+// the segments written since the last sync while the others wait for it;
+// a caller whose record a finished sync covered returns at once.
+func (x *Index) syncWAL(n uint64) error {
+	x.syncMu.Lock()
+	defer x.syncMu.Unlock()
+	if x.synced >= n {
+		return nil
+	}
+	x.walMu.Lock()
+	upto, segs := x.walN, x.dirty
+	x.dirty = nil
+	x.walMu.Unlock()
+	for i, seq := range segs {
+		if err := syncFile(walPath(x.dir, seq)); err != nil {
+			x.walMu.Lock()
+			x.dirty = append(append([]uint64(nil), segs[i:]...), x.dirty...)
+			x.walMu.Unlock()
+			return err
+		}
+	}
+	walSyncs.Add(1)
+	x.synced = upto
+	return nil
+}
+
+// syncFile fsyncs the file at path. A segment that is gone was flushed to a
+// run (written to disk before the segment is removed).
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // ---------------------------------------------------------------- reads
@@ -511,7 +576,7 @@ func (x *Index) change(t Ticket, e entry) error {
 	// current one before it reaches the current memtable.
 	x.walMu.Lock()
 	if uint64(t) != x.walSeq {
-		if _, err := x.logLocked(e.Key); err != nil {
+		if _, err := x.logLocked(e.Key, true); err != nil {
 			x.walMu.Unlock()
 			return err
 		}

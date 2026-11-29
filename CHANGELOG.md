@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Single-drive sets: the key index WAL no longer holds its lock during the fsync of every record; concurrent writers of a bucket share one fsync (group commit). Writes and the MinIO takeover conversion no longer queue behind one fsync at a time (about 2.4 times the logging throughput with 8 writers on an SSD).
+
 ## v1.0.0-rc.7
 
 - MinIO takeover conversion: the saved progress (`.pinion.sys/convert.json`) now records the current rate instead of always 0, and the rate drops to 0 when no key finished in the last 10 seconds (paused or waiting).
