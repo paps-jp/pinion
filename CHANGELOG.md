@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.7
 
 - MinIO takeover conversion: the saved progress (`.pinion.sys/convert.json`) now records the current rate instead of always 0, and the rate drops to 0 when no key finished in the last 10 seconds (paused or waiting).
 

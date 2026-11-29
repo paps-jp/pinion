@@ -387,7 +387,7 @@ on_error: fail-open          # 失敗したとき：fail-open（処理を続け�
 
 ## 13. フェーズ計画（目安。2〜3 名で開発する想定）
 
-> **進捗（2026-11-29）**：P0・P1・P2 を実装し、テストが通過済み（`v1.0.0-rc.6`）。対応している範囲は README.md、S3 互換性の詳細は docs/compat.md を参照。
+> **進捗（2026-11-30）**：P0・P1・P2 を実装し、テストが通過済み（`v1.0.0-rc.7`）。対応している範囲は README.md、S3 互換性の詳細は docs/compat.md を参照。
 > - **P2 で実装したもの**：マルチドライブの EC（形式 v3）、heal・`verify`・chaos、分散構成（内部 RPC、分散ロック、Raft、`cluster init/join`、`dev --nodes`）、Object Lock、SSE（SSE-S3・SSE-KMS・SSE-C と組み込み KMS）、外部 S3 への一方向レプリケーションと保護レベル 3・4、Kafka・NATS への通知と OpenTelemetry、OIDC と STS、メタデータ検索、MCP の書き込み操作（人の承認付き）と MCP over HTTP、WASM と gRPC のプラグイン（外部 KMS を含む）、Go・TypeScript・Rust の SDK と `pinion plugin new/dev/test`、POST Object。
 > - **P2 で計画から変えたこと**：Raft・gRPC・WASM などを外部ライブラリではなく自作した（§11）。`mc admin` 互換は引き続き法務の確認待ち。IAM の複製は、ノードをまたいだ同時の変更を検出して再実行する方式にした。
 > - **P1 で実装したもの**：Versioning（メタデータ v2、`migrate --versions all`）、IAM（ユーザー・グループ・ポリシー・サービスアカウント、暗号化保存）とバケットポリシー、Pinion 独自の管理 API（`/pinion/admin/v1`、OpenAPI 3.1）と `pinion admin`、`backup-config`、Lifecycle とゴミ箱・`pinion restore --at`・保護レベル、CORS、TLS、Prometheus メトリクス、`pinion doctor`、`pinion apply`/`diff`、Webhook 通知（永続キュー・DLQ・replay）、Webhook フック、CLI プラグインとマニフェスト、MCP サーバー（既定は読み取り専用）、llms.txt とリファレンス、Web Console（日本語・英語、ウィザード付き）、Testcontainers モジュール、リリース用ワークフロー。
