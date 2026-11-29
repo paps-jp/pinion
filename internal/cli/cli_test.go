@@ -185,6 +185,19 @@ func TestAliasCommands(t *testing.T) {
 	if err != nil || st.Size() == 0 {
 		t.Fatalf("config not written: %v", err)
 	}
+	if code, _, errs := run(t, env, "alias", "set", "aws", "https://s3.ap-northeast-1.amazonaws.com", "AK", "SECRETKEY", "--region", "ap-northeast-1"); code != 0 {
+		t.Fatalf("alias set --region: %s", errs)
+	}
+	raw, _ := os.ReadFile(filepath.Join(env.vars["PINION_CONFIG_DIR"], "config.json"))
+	if !strings.Contains(string(raw), `"region": "ap-northeast-1"`) {
+		t.Fatalf("region not saved: %s", raw)
+	}
+	if code, out, _ := run(t, env, "alias", "ls"); code != 0 || !strings.Contains(out, "region ap-northeast-1") {
+		t.Fatalf("alias ls with a region: %s", out)
+	}
+	if code, _, _ := run(t, env, "alias", "set", "bad", "http://x.test", "AK", "SK", "--region", "Tokyo 1"); code != ExitUsage {
+		t.Fatalf("invalid region: %d", code)
+	}
 	if code, _, _ := run(t, env, "alias", "rm", "prod"); code != 0 {
 		t.Fatal("alias rm")
 	}

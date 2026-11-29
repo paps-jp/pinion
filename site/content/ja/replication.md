@@ -185,7 +185,7 @@ pinion replicate ls local/prod
 
 root のパスワードを変えたときは、古いパスワードを `PINION_ROOT_PASSWORD_OLD` に渡して一度起動します（[IAM](/iam/) を見てください）。保存した送り先の認証情報も、IAM のデータと同じく新しいパスワードで暗号化し直します。
 
-AWS S3 の `us-east-1` 以外のリージョンのバケットに送るときは、CLI の設定ファイル（`~/.pinion/config.json`）の alias に `"region": "ap-northeast-1"` のようにリージョンを書き足してから `replicate add` を実行します。書かないと `us-east-1` で署名します。
+AWS S3 の `us-east-1` 以外のリージョンのバケットに送るときは、`pinion alias set aws https://s3.ap-northeast-1.amazonaws.com AK SK --region ap-northeast-1` のように送り先の alias をリージョン付きで登録してから `replicate add` を実行します。書かないと `us-east-1` で署名します。
 
 ## キューと再送
 

@@ -185,7 +185,7 @@ When the destination key changes, update the alias with `pinion alias set`, then
 
 When the root password is changed, start the server once with the old one in `PINION_ROOT_PASSWORD_OLD` (see [IAM](/iam/)); the stored destination credentials are encrypted again with the new password, like the IAM data.
 
-To replicate to an AWS S3 bucket outside `us-east-1`, add the region to the alias in the CLI configuration file (`~/.pinion/config.json`), such as `"region": "ap-northeast-1"`, before running `replicate add`. Without it, requests are signed for `us-east-1`.
+To replicate to an AWS S3 bucket outside `us-east-1`, register the destination alias with its region, such as `pinion alias set aws https://s3.ap-northeast-1.amazonaws.com AK SK --region ap-northeast-1`, before running `replicate add`. Without it, requests are signed for `us-east-1`.
 
 ## Queue and retries
 

@@ -57,11 +57,11 @@ Pinion は Amazon S3 と同じ API を話します。そのため、組み込み
 
 | サブコマンド | 意味 |
 |---|---|
-| `alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE]` | 別名を登録する（同じ名前は上書き）。`--ca` で、信頼する CA の証明書を加える |
+| `alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] [--region REGION]` | 別名を登録する（同じ名前は上書き）。`--ca` で、信頼する CA の証明書を加える。`--region` で、署名に使うリージョンを指定する |
 | `alias ls` | 別名の一覧（`alias list` でも可） |
 | `alias rm NAME` | 別名を消す（`alias remove` でも可） |
 
-別名は `~/.pinion/config.json`（`PINION_CONFIG_DIR` で場所を変更可）に、権限 0600 で保存します。別名に `/`、`\`、`:` は使えません。CLI は既定で `us-east-1` として署名します。別のリージョンのサーバーにつなぐときは、`config.json` のその別名に `"region": "..."` を書き加えます。
+別名は `~/.pinion/config.json`（`PINION_CONFIG_DIR` で場所を変更可）に、権限 0600 で保存します。別名に `/`、`\`、`:` は使えません。CLI は既定で `us-east-1` として署名します。別のリージョンのサーバーにつなぐときは、`--region ap-northeast-1` のように `--region` を付けて別名を登録します。
 
 ### 環境変数で接続先を渡す
 

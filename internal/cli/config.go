@@ -165,6 +165,20 @@ func (a *App) parseTarget(arg string, mustRemote bool) (target, error) {
 	return target{Local: arg}, nil
 }
 
+// validRegion accepts an empty region (us-east-1) or a name of lowercase
+// letters, digits, '-' and '_' (us-east-1, ap-northeast-1, garage).
+func validRegion(r string) bool {
+	if len(r) > 64 {
+		return false
+	}
+	for _, c := range r {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 func runAlias(a *App, args []string) error {
 	if len(args) == 0 {
 		return usagef("missing subcommand")
@@ -177,13 +191,17 @@ func runAlias(a *App, args []string) error {
 	case "set":
 		fl := newFlags()
 		caFile := fl.String("ca", "")
+		region := fl.String("region", "")
 		pos, err := fl.Parse(args[1:])
 		if err != nil {
 			return err
 		}
 		args = append([]string{"set"}, pos...)
 		if len(args) != 5 {
-			return usagef("alias set needs NAME URL ACCESS_KEY SECRET_KEY [--ca FILE]")
+			return usagef("alias set needs NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] [--region REGION]")
+		}
+		if !validRegion(*region) {
+			return usagef("--region %q: use a region name such as us-east-1 or ap-northeast-1", *region)
 		}
 		if *caFile != "" {
 			if abs, err := filepath.Abs(*caFile); err == nil {
@@ -196,17 +214,27 @@ func runAlias(a *App, args []string) error {
 		if strings.ContainsAny(args[1], `/\:`) {
 			return usagef("alias names must not contain '/', '\\' or ':'")
 		}
-		if _, err := client.New(args[2], args[3], args[4], ""); err != nil {
+		if _, err := client.New(args[2], args[3], args[4], *region); err != nil {
 			return usagef("%v", err)
 		}
-		cf.Aliases[args[1]] = Alias{URL: args[2], AccessKey: args[3], SecretKey: args[4], CAFile: *caFile}
+		cf.Aliases[args[1]] = Alias{URL: args[2], AccessKey: args[3], SecretKey: args[4], CAFile: *caFile, Region: *region}
 		if err := a.saveConfig(cf); err != nil {
 			return err
 		}
-		a.emit(map[string]any{"status": "ok", "alias": args[1], "url": args[2]}, fmt.Sprintf("Added alias %q -> %s", args[1], args[2]))
+		out := map[string]any{"status": "ok", "alias": args[1], "url": args[2]}
+		if *region != "" {
+			out["region"] = *region
+		}
+		a.emit(out, fmt.Sprintf("Added alias %q -> %s", args[1], args[2]))
 	case "ls", "list":
 		for name, al := range cf.Aliases {
-			a.emit(map[string]any{"alias": name, "url": al.URL, "accessKey": al.AccessKey}, fmt.Sprintf("%-12s %s  (access key %s)", name, al.URL, al.AccessKey))
+			out := map[string]any{"alias": name, "url": al.URL, "accessKey": al.AccessKey}
+			text := fmt.Sprintf("%-12s %s  (access key %s)", name, al.URL, al.AccessKey)
+			if al.Region != "" {
+				out["region"] = al.Region
+				text = fmt.Sprintf("%-12s %s  (access key %s, region %s)", name, al.URL, al.AccessKey, al.Region)
+			}
+			a.emit(out, text)
 		}
 	case "rm", "remove":
 		if len(args) != 2 {

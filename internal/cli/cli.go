@@ -61,7 +61,7 @@ func init() {
 		{"rm", "rm [--recursive --force] [--dry-run] ALIAS/BUCKET/KEY...", "Remove objects", runRM},
 		{"cat", "cat ALIAS/BUCKET/KEY...", "Write objects to stdout", runCat},
 		{"stat", "stat ALIAS/BUCKET/KEY...", "Show object metadata", runStat},
-		{"alias", "alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] | alias ls | alias rm NAME", "Manage server aliases", runAlias},
+		{"alias", "alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] [--region REGION] | alias ls | alias rm NAME", "Manage server aliases", runAlias},
 		{"admin", adminUsage, "Manage users, groups, policies, service accounts and configuration backups", runAdmin},
 		{"minio", minioUsage, "Check the drives of a MinIO deployment before an import or takeover (read-only)", runMinio},
 		{"migrate", migrateUsage, "Migrate buckets and objects from MinIO or any S3 server (plan, run, sync, import)", runMigrate},

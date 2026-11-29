@@ -57,11 +57,11 @@ Every client needs these five settings:
 
 | Subcommand | Meaning |
 |---|---|
-| `alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE]` | Register an alias (overwrites the same name); `--ca` adds a CA certificate to trust |
+| `alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] [--region REGION]` | Register an alias (overwrites the same name); `--ca` adds a CA certificate to trust, `--region` sets the region requests are signed for |
 | `alias ls` | List the aliases (also `alias list`) |
 | `alias rm NAME` | Remove an alias (also `alias remove`) |
 
-Aliases are saved in `~/.pinion/config.json` (moved with `PINION_CONFIG_DIR`) with mode 0600. Alias names cannot contain `/`, `\` or `:`. The CLI signs requests for `us-east-1`; for a server in another region, add `"region": "..."` to that alias in `config.json`.
+Aliases are saved in `~/.pinion/config.json` (moved with `PINION_CONFIG_DIR`) with mode 0600. Alias names cannot contain `/`, `\` or `:`. The CLI signs requests for `us-east-1`; for a server in another region, register the alias with `--region`, such as `--region ap-northeast-1`.
 
 ### Pass a server in the environment
 
