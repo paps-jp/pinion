@@ -113,12 +113,17 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 			var total int64
 			for i := range v.Parts {
 				p := &v.Parts[i]
-				tmp, n, _, err := s.writeTemp(io.LimitReader(iv.Data, p.Size))
+				tmp, n, sum, err := s.writeTemp(io.LimitReader(iv.Data, p.Size))
 				if err != nil {
 					return fmt.Errorf("import %s/%s: %w", bucket, key, err)
 				}
 				p.File = "d-" + topology.NewID()
 				moves[tmp] = p.File
+				if p.ETag == "" {
+					// The parts of a multipart upload come without their
+					// ETag; it is the MD5 of the part (checked by heal).
+					p.ETag = sum
+				}
 				if n != p.Size {
 					return fmt.Errorf("import %s/%s: part %d: read %d of %d bytes", bucket, key, p.N, n, p.Size)
 				}

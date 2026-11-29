@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/overlay"
 )
 
@@ -137,6 +138,15 @@ func TestConvert(t *testing.T) {
 		}
 	}
 	check("converted")
+	// A deep scrub finds nothing wrong with the converted data (multipart
+	// parts included).
+	if err := ov.Heal(ctx, storage.HealOptions{Deep: true, DryRun: true}, func(it storage.HealItem) {
+		if it.State != storage.HealOK {
+			t.Errorf("heal %s/%s: %s %s", it.Bucket, it.Key, it.State, it.Detail)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	e.closeFn()
 	e.start()
 	check("restarted")
@@ -173,6 +183,50 @@ func TestConvertResume(t *testing.T) {
 	b, _ := get(t, e.c, "obs", "small.txt", "")
 	if string(b) != "hello minio\n" {
 		t.Fatalf("small.txt %q", b)
+	}
+}
+
+// TestConvertPauseBeforeRemoval pauses while the last keys of a bucket wait
+// for their delayed removal: the resumed conversion must still delete
+// their MinIO files before it calls the bucket done.
+func TestConvertPauseBeforeRemoval(t *testing.T) {
+	restore := overlay.SetRemoveDelayForTest(time.Hour)
+	defer restore()
+	e, _ := newEnv(t, "obs1")
+	ov := e.inst.Takeover
+	if err := ov.StartConvert(overlay.ConvertOptions{Workers: 2}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the first bucket's keys are all copied and its pass waits
+	// for the removals (the rate display drops to 0 after 10 idle seconds).
+	deadline := time.Now().Add(time.Minute)
+	for {
+		st := ov.ConvertStatus()
+		var conv int64
+		for _, b := range st.Buckets {
+			conv += b.Converted
+		}
+		if conv > 0 && st.KeysPerS == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no progress: %+v", st)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := ov.PauseConvert(); err != nil {
+		t.Fatal(err)
+	}
+	if left := minioKeys(t, e.lower); len(left) == 0 {
+		t.Fatal("removals ran before the pause")
+	}
+	overlay.SetRemoveDelayForTest(10 * time.Millisecond)
+	if err := ov.StartConvert(overlay.ConvertOptions{Workers: 2}); err != nil {
+		t.Fatal(err)
+	}
+	waitConverted(t, ov)
+	if left := minioKeys(t, e.lower); len(left) > 0 {
+		t.Fatalf("MinIO files left behind: %v", left)
 	}
 }
 

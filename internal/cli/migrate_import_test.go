@@ -15,6 +15,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/minioformat/minioformattest"
+	"github.com/paps-jp/pinion/internal/storage/overlay"
 )
 
 // TestMigrateImport imports the captured 4-drive MinIO deployment (two of its
@@ -174,6 +175,9 @@ func TestMinioCheck(t *testing.T) {
 // TestServerMinIOTakeover starts `pinion server --minio-takeover` on a
 // captured MinIO deployment and reads one of its objects.
 func TestServerMinIOTakeover(t *testing.T) {
+	old := overlay.MinFreeRatio
+	overlay.MinFreeRatio = 0 // do not depend on the test machine's free disk space
+	t.Cleanup(func() { overlay.MinFreeRatio = old })
 	capture := filepath.Join(minioformattest.Dir(t), "obs1")
 	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir(), "PINION_MINIO_TAKEOVER": minioformattest.Drives(t, capture)[0]}}
 	url := startDevServer(t, env)

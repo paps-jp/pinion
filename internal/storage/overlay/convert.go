@@ -36,9 +36,13 @@ type ConvertOptions struct {
 
 // ConvertBucket is the progress of one bucket.
 type ConvertBucket struct {
-	After     string   `json:"after,omitempty"` // keys up to here were handled in the current pass
-	Pass      int      `json:"pass"`
-	Done      bool     `json:"done,omitempty"`
+	After string `json:"after,omitempty"` // keys up to here were handled in the current pass
+	Pass  int    `json:"pass"`
+	Done  bool   `json:"done,omitempty"`
+	// Recheck asks for one more full pass: the current pass was interrupted
+	// (pause, restart), and the MinIO files of keys before After whose
+	// delayed removal was pending then were left behind.
+	Recheck   bool     `json:"recheck,omitempty"`
 	Converted int64    `json:"converted"`          // keys copied into the Pinion set
 	Bytes     int64    `json:"bytes"`              // their size (all versions)
 	Removed   int64    `json:"removed"`            // keys whose MinIO files were deleted
@@ -66,8 +70,11 @@ type ConvertStatus struct {
 // that opened them before the conversion can finish (a variable for tests).
 var removeDelay = 30 * time.Second
 
+// MinFreeRatio is the free disk space below which the conversion waits (a
+// variable so that tests do not depend on the machine's disk).
+var MinFreeRatio = 0.05
+
 const (
-	minFreeRatio   = 0.05
 	convertBatch   = 500
 	maxFailExample = 20
 )
@@ -235,7 +242,8 @@ func (c *converter) run(ctx context.Context) {
 
 // remover deletes MinIO's files of converted keys after removeDelay. On
 // shutdown the pending ones are left: their keys are in the Pinion set, so
-// the MinIO files are hidden, and the next pass deletes them.
+// the MinIO files are hidden, and a later pass deletes them (an interrupted
+// pass is always followed by a full one, see ConvertBucket.Recheck).
 func (c *converter) remover(ctx context.Context) {
 	for r := range c.removals {
 		if d := time.Until(r.at); d > 0 {
@@ -294,6 +302,11 @@ func (c *converter) convertAll(ctx context.Context) error {
 // convertBucket runs passes over a bucket's MinIO keys until a pass finds
 // nothing it can still move.
 func (c *converter) convertBucket(ctx context.Context, bucket string, b *ConvertBucket) error {
+	c.mu.Lock()
+	if b.After != "" {
+		b.Recheck = true // resuming an interrupted pass
+	}
+	c.mu.Unlock()
 	for {
 		c.mu.Lock()
 		after := b.After
@@ -332,7 +345,7 @@ func (c *converter) convertBucket(ctx context.Context, bucket string, b *Convert
 		}
 		// The end of a pass: once the queued removals are done, the next
 		// pass sees only what is left (failures and failed removals). A
-		// pass that moved nothing ends the bucket.
+		// whole pass that moved nothing ends the bucket.
 		drained := make(chan struct{})
 		go func() { c.pending.Wait(); close(drained) }()
 		select {
@@ -341,7 +354,8 @@ func (c *converter) convertBucket(ctx context.Context, bucket string, b *Convert
 			return ctx.Err()
 		}
 		c.mu.Lock()
-		b.Done = !moved
+		b.Done = !moved && !b.Recheck
+		b.Recheck = false
 		b.After, b.Pass = "", b.Pass+1
 		b.FailedIn = 0
 		c.saveLocked()
@@ -458,18 +472,18 @@ func (c *converter) limit(ctx context.Context) error {
 }
 
 // waitForSpace pauses while the Pinion data directory's file system has
-// less than minFreeRatio free.
+// less than MinFreeRatio free.
 func (c *converter) waitForSpace(ctx context.Context) error {
 	for {
 		total, free, err := metrics.DiskUsage(c.s.upper.Root())
-		if err != nil || total == 0 || float64(free)/float64(total) >= minFreeRatio {
+		if err != nil || total == 0 || float64(free)/float64(total) >= MinFreeRatio {
 			c.mu.Lock()
 			c.st.Paused = ""
 			c.mu.Unlock()
 			return nil
 		}
 		c.mu.Lock()
-		c.st.Paused = fmt.Sprintf("low disk space: %.1f%% free (below %.0f%%)", 100*float64(free)/float64(total), 100*minFreeRatio)
+		c.st.Paused = fmt.Sprintf("low disk space: %.1f%% free (below %.0f%%)", 100*float64(free)/float64(total), 100*MinFreeRatio)
 		c.mu.Unlock()
 		select {
 		case <-time.After(time.Minute):

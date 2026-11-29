@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
 )
 
 var _ storage.Healer = (*Set)(nil)
@@ -71,6 +72,11 @@ func (s *Set) verifyKey(bucketName, key string, deep bool) storage.HealItem {
 	}
 	var problems []string
 	for _, v := range m.Versions {
+		// Parts copied from MinIO before v1.0.0-rc.9 have no ETag: their
+		// MD5s are checked together against the multipart ETag
+		// (MD5 of the part MD5s, "-", part count) instead.
+		var sums []byte
+		unknown := 0
 		for _, p := range v.Parts {
 			path := filepath.Join(dir, p.File)
 			fi, err := os.Stat(path)
@@ -98,8 +104,24 @@ func (s *Set) verifyKey(bucketName, key string, deep bool) storage.HealItem {
 				problems = append(problems, fmt.Sprintf("version %s part %d: %v", v.VersionID, p.N, err))
 				continue
 			}
-			if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, p.ETag) {
+			sum := h.Sum(nil)
+			sums = append(sums, sum...)
+			if p.ETag == "" {
+				unknown++
+				continue
+			}
+			if got := hex.EncodeToString(sum); !strings.EqualFold(got, p.ETag) {
 				problems = append(problems, fmt.Sprintf("version %s part %d: content does not match its MD5 (bitrot)", v.VersionID, p.N))
+			}
+		}
+		if unknown > 0 && len(sums) == md5.Size*len(v.Parts) {
+			got := hex.EncodeToString(sums)
+			if v.Multipart {
+				whole := md5.Sum(sums)
+				got = fmt.Sprintf("%s-%d", hex.EncodeToString(whole[:]), len(v.Parts))
+			}
+			if !strings.EqualFold(objmeta.TrimETag(v.ETag), got) {
+				problems = append(problems, fmt.Sprintf("version %s: content does not match its ETag (bitrot)", v.VersionID))
 			}
 		}
 	}
