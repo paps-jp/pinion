@@ -98,8 +98,7 @@ An event plugin becomes a notification target with the ARN `arn:pinion:sqs::<plu
 pinion events add local/uploads arn:pinion:sqs::slack-notify:plugin --event put
 ```
 
-> [!NOTE]
-> Only the `event-target/v1` plugins loaded when the server starts become targets. Restart the server after adding a new one. Replacing an existing plugin with `pinion plugin reload` needs no restart.
+A new `event-target/v1` plugin becomes a target when it is loaded, at the start or by `pinion plugin reload`; no restart is needed.
 
 ### kms/v1: external key management
 
@@ -406,8 +405,7 @@ What `plugin new` produces for each language:
 | `rust` | WASM | No `kms`; needs `rustup target add wasm32-wasip1` |
 | `ts` | gRPC (`entry: node`, `args: [index.mjs]`) | Node.js 20+. There is no scaffold for AssemblyScript WASM plugins; start from the `as-key-guard` sample |
 
-> [!WARNING]
-> `pinion plugin dev` does not register `event-target/v1` plugins as notification targets. The hint it prints, `pinion events add dev/BUCKET arn:pinion:sqs::NAME:plugin`, fails with an unknown-ARN error. Test event plugins with `events` cases in `pinion plugin test`, or on a server started with `PINION_PLUGINS_DIR`.
+`pinion plugin dev` registers an `event-target/v1` plugin as a notification target; send it events with the command it prints, `pinion events add dev/BUCKET arn:pinion:sqs::NAME:plugin --event put`.
 
 ### Writing test cases
 

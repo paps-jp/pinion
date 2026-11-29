@@ -98,8 +98,7 @@ Contact: ****e@example.com, ***-****-**78
 pinion events add local/uploads arn:pinion:sqs::slack-notify:plugin --event put
 ```
 
-> [!NOTE]
-> 通知先として登録されるのは、サーバーの起動時に読み込まれていた `event-target/v1` のプラグインです。新しく足したときは、サーバーを再起動してください。すでにあるプラグインを `pinion plugin reload` で入れ替えた場合は、再起動は要りません。
+新しい `event-target/v1` のプラグインは、読み込まれた時点（起動時か `pinion plugin reload`）で通知先になります。サーバーの再起動は要りません。
 
 ### kms/v1：外部の鍵管理
 
@@ -406,8 +405,7 @@ SDK は [sdk/](https://github.com/paps-jp/pinion/tree/main/sdk) にあり、ど�
 | `rust` | WASM | `kms` は作れません。`rustup target add wasm32-wasip1` が必要です |
 | `ts` | gRPC（`entry: node`、`args: [index.mjs]`） | Node.js 20 以降。AssemblyScript の WASM はひな形がないので、サンプルの `as-key-guard` を参考にします |
 
-> [!WARNING]
-> `pinion plugin dev` は、`event-target/v1` のプラグインを通知先として登録しません。表示される `pinion events add dev/BUCKET arn:pinion:sqs::NAME:plugin` を実行すると、ARN が存在しないというエラーになります。イベントを受け取るプラグインは、`pinion plugin test` の `events` の例で確かめるか、`PINION_PLUGINS_DIR` を指定して起動したサーバーで試してください。
+`pinion plugin dev` は、`event-target/v1` のプラグインを通知先として登録します。表示される `pinion events add dev/BUCKET arn:pinion:sqs::NAME:plugin --event put` でイベントを送れます。
 
 ### テストの例の書き方
 

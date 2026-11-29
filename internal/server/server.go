@@ -414,7 +414,10 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	} else if cfg.KMSPlugin != "" {
 		return nil, errors.New("PINION_KMS_PLUGIN needs PINION_PLUGINS_DIR")
 	}
-	if len(notifyTargets) > 0 {
+	// With a plugins directory, the notifier exists even without targets:
+	// event-target/v1 plugins loaded later (pinion plugin reload, plugin
+	// dev) are added to it.
+	if len(notifyTargets) > 0 || in.Plugins != nil {
 		n, err := notify.New(notify.Options{Dir: filepath.Join(root, ".pinion.sys", "events"), Targets: notifyTargets,
 			Layer: layer, Region: cfg.Region, Log: cfg.Log, BackoffBase: cfg.NotifyBackoff, MaxAttempts: cfg.NotifyMaxAttempts})
 		if err != nil {
@@ -423,6 +426,16 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		in.Notifier = n
 		h.Events = ext.MultiSink{h.Events, n}
 		h.NotifyTargets = n.Known
+		if pm := in.Plugins; pm != nil {
+			pm.Loaded = func(man *plugin.Manifest) {
+				if man.API != "event-target/v1" {
+					return
+				}
+				if err := n.AddTarget(pm.EventTarget(man.Name)); err != nil {
+					cfg.Log.Warn("plugin not registered as a notification target", "plugin", man.Name, "err", err)
+				}
+			}
+		}
 	}
 	scanner.Events = h.Events
 	adm := &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {

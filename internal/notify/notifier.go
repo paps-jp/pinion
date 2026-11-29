@@ -89,7 +89,9 @@ type Options struct {
 // Notifier implements ext.EventSink for bucket notifications.
 type Notifier struct {
 	o       Options
+	mu      sync.RWMutex // guards targets and runCtx
 	targets map[string]*worker
+	runCtx  context.Context // set by Start; targets added later start at once
 	seq     atomic.Uint64
 
 	cacheMu sync.Mutex
@@ -124,41 +126,91 @@ func New(o Options) (*Notifier, error) {
 	}
 	n := &Notifier{o: o, targets: map[string]*worker{}, cache: map[string]*Configuration{}}
 	for _, t := range o.Targets {
-		switch t.kind() {
-		case TypeWebhook:
-			if _, err := url.ParseRequestURI(t.Endpoint); err != nil {
-				return nil, fmt.Errorf("notify target %s: invalid endpoint %q", t.ID, t.Endpoint)
-			}
-		case TypeKafka:
-			if t.Kafka == nil || len(t.Kafka.Brokers) == 0 || t.Kafka.Topic == "" {
-				return nil, fmt.Errorf("notify target %s: Kafka needs brokers and a topic", t.ID)
-			}
-		case TypeNATS:
-			if t.NATS == nil || t.NATS.Address == "" || t.NATS.Subject == "" {
-				return nil, fmt.Errorf("notify target %s: NATS needs an address and a subject", t.ID)
-			}
-		case TypePlugin:
-			if t.Deliver == nil {
-				return nil, fmt.Errorf("notify target %s: no plugin", t.ID)
-			}
-		}
 		if _, dup := n.targets[t.ID]; dup {
 			return nil, fmt.Errorf("notify target ID %q is used twice (IDs must be unique across webhook, Kafka and NATS)", t.ID)
 		}
-		snd, err := newSender(t, o.HTTP)
+		w, err := n.newWorker(t)
 		if err != nil {
-			return nil, fmt.Errorf("notify target %s: %w", t.ID, err)
-		}
-		w := &worker{t: t, snd: snd, n: n, dir: filepath.Join(o.Dir, t.ID), wake: make(chan struct{}, 1), attempts: map[string]int{},
-			st: TargetStatus{ID: t.ID, ARN: t.ARN(), Endpoint: t.describe()}}
-		for _, d := range []string{"queue", "dlq", "log"} {
-			if err := os.MkdirAll(filepath.Join(w.dir, d), 0o700); err != nil {
-				return nil, err
-			}
+			return nil, err
 		}
 		n.targets[t.ID] = w
 	}
 	return n, nil
+}
+
+func (n *Notifier) newWorker(t Target) (*worker, error) {
+	switch t.kind() {
+	case TypeWebhook:
+		if _, err := url.ParseRequestURI(t.Endpoint); err != nil {
+			return nil, fmt.Errorf("notify target %s: invalid endpoint %q", t.ID, t.Endpoint)
+		}
+	case TypeKafka:
+		if t.Kafka == nil || len(t.Kafka.Brokers) == 0 || t.Kafka.Topic == "" {
+			return nil, fmt.Errorf("notify target %s: Kafka needs brokers and a topic", t.ID)
+		}
+	case TypeNATS:
+		if t.NATS == nil || t.NATS.Address == "" || t.NATS.Subject == "" {
+			return nil, fmt.Errorf("notify target %s: NATS needs an address and a subject", t.ID)
+		}
+	case TypePlugin:
+		if t.Deliver == nil {
+			return nil, fmt.Errorf("notify target %s: no plugin", t.ID)
+		}
+	}
+	snd, err := newSender(t, n.o.HTTP)
+	if err != nil {
+		return nil, fmt.Errorf("notify target %s: %w", t.ID, err)
+	}
+	w := &worker{t: t, snd: snd, n: n, dir: filepath.Join(n.o.Dir, t.ID), wake: make(chan struct{}, 1), attempts: map[string]int{},
+		st: TargetStatus{ID: t.ID, ARN: t.ARN(), Endpoint: t.describe()}}
+	for _, d := range []string{"queue", "dlq", "log"} {
+		if err := os.MkdirAll(filepath.Join(w.dir, d), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return w, nil
+}
+
+// AddTarget adds a target to the notifier, running or not (an
+// event-target/v1 plugin loaded after the start). A target with the same ID
+// and type is kept as it is.
+func (n *Notifier) AddTarget(t Target) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if old, ok := n.targets[t.ID]; ok {
+		if old.t.kind() == t.kind() {
+			return nil
+		}
+		return fmt.Errorf("notify target ID %q is already used by a %s target", t.ID, old.t.kind())
+	}
+	w, err := n.newWorker(t)
+	if err != nil {
+		return err
+	}
+	n.targets[t.ID] = w
+	if n.runCtx != nil {
+		go w.run(n.runCtx)
+	}
+	return nil
+}
+
+// target returns the worker of a target ID.
+func (n *Notifier) target(id string) (*worker, bool) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	w, ok := n.targets[id]
+	return w, ok
+}
+
+// workers returns every worker.
+func (n *Notifier) workers() []*worker {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	ws := make([]*worker, 0, len(n.targets))
+	for _, w := range n.targets {
+		ws = append(ws, w)
+	}
+	return ws
 }
 
 // Known returns the configured target IDs.
@@ -167,6 +219,8 @@ func (n *Notifier) Known() map[string]bool {
 	if n == nil {
 		return out
 	}
+	n.mu.RLock()
+	defer n.mu.RUnlock()
 	for id := range n.targets {
 		out[id] = true
 	}
@@ -175,6 +229,9 @@ func (n *Notifier) Known() map[string]bool {
 
 // Start runs the delivery workers until ctx is done.
 func (n *Notifier) Start(ctx context.Context) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.runCtx = ctx
 	for _, w := range n.targets {
 		go w.run(ctx)
 	}
@@ -234,7 +291,13 @@ func (n *Notifier) config(raw []byte) *Configuration {
 
 // Emit implements ext.EventSink.
 func (n *Notifier) Emit(ctx context.Context, e ext.Event) {
-	if n == nil || len(n.targets) == 0 {
+	if n == nil {
+		return
+	}
+	n.mu.RLock()
+	none := len(n.targets) == 0
+	n.mu.RUnlock()
+	if none {
 		return
 	}
 	cfg, err := n.o.Layer.GetBucketConfig(ctx, e.Bucket)
@@ -246,8 +309,8 @@ func (n *Notifier) Emit(ctx context.Context, e ext.Event) {
 		return
 	}
 	for _, m := range c.Match(e.Name, e.Key) {
-		w := n.targets[m[1]]
-		if w == nil {
+		w, ok := n.target(m[1])
+		if !ok {
 			continue
 		}
 		msg := n.message(e, m[0])
@@ -405,7 +468,7 @@ func (n *Notifier) Status() []TargetStatus {
 	if n == nil {
 		return out
 	}
-	for _, w := range n.targets {
+	for _, w := range n.workers() {
 		w.mu.Lock()
 		st := w.st
 		w.mu.Unlock()
@@ -419,13 +482,9 @@ func (n *Notifier) Status() []TargetStatus {
 
 func (n *Notifier) pick(id string) ([]*worker, error) {
 	if id == "" {
-		var ws []*worker
-		for _, w := range n.targets {
-			ws = append(ws, w)
-		}
-		return ws, nil
+		return n.workers(), nil
 	}
-	w, ok := n.targets[id]
+	w, ok := n.target(id)
 	if !ok {
 		return nil, fmt.Errorf("unknown notification target %q", id)
 	}
