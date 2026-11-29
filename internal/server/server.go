@@ -25,6 +25,7 @@ import (
 	"github.com/paps-jp/pinion/internal/kms"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/metrics"
+	"github.com/paps-jp/pinion/internal/minioformat"
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
@@ -37,6 +38,7 @@ import (
 	"github.com/paps-jp/pinion/internal/storage/disk" // registers the "disk" backend
 	"github.com/paps-jp/pinion/internal/storage/drive"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
+	"github.com/paps-jp/pinion/internal/storage/overlay"
 	"github.com/paps-jp/pinion/internal/topology"
 	"github.com/paps-jp/pinion/internal/version"
 )
@@ -50,6 +52,10 @@ type Config struct {
 	// then only the directory for the server's own state. Used to serve a
 	// read-only MinIO deployment to `pinion migrate import`.
 	Backend storage.SetBackend
+	// MinIOTakeover lists the drives of a stopped MinIO deployment to serve
+	// in place (internal/storage/overlay): its objects are read where they
+	// are and every change goes to the single Pinion drive (Drives[0]).
+	MinIOTakeover []string
 	// Address is the S3 listen address (host:port) of this node; it
 	// identifies the node's own endpoints in a distributed pool.
 	Address string
@@ -144,9 +150,11 @@ type Instance struct {
 	Started time.Time
 	// Erasure is set when the server runs an erasure-coded pool.
 	Erasure *ErasureInfo
-	sets    []*erasure.Set
-	chaos   []*drive.Chaos
-	heal    time.Duration
+	// Takeover is set when a MinIO deployment is served in place.
+	Takeover *overlay.Set
+	sets     []*erasure.Set
+	chaos    []*drive.Chaos
+	heal     time.Duration
 	// Distributed pool state (nil on a single node).
 	cluster  *cluster
 	dev      bool
@@ -366,7 +374,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	h.Events = ext.MultiSink{h.Events, repl}
 	scanner := &lifecycle.Scanner{Layer: layer, Log: cfg.Log, Interval: cfg.ScannerInterval}
 	in := &Instance{iamRepl: iamRepl, dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
-		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval,
+		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval, Takeover: lay.takeover,
 		cluster: cl, localDrives: lay.localDrives}
 	if cl != nil {
 		cl.attach(in)
@@ -465,11 +473,16 @@ type layout struct {
 	chaos     []*drive.Chaos
 	// localDrives maps pool indexes of local drives to their chaos index.
 	localDrives map[int]int
+	// takeover is set when a MinIO deployment is served in place.
+	takeover *overlay.Set
 }
 
 func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 	if len(cfg.Drives) == 0 {
 		return nil, errors.New("no data directory given")
+	}
+	if len(cfg.MinIOTakeover) > 0 && (len(cfg.Drives) != 1 || cl != nil || cfg.Backend != nil) {
+		return nil, errors.New("a MinIO takeover needs a single Pinion data directory (one drive, not a cluster)")
 	}
 	lay := &layout{localDrives: map[int]int{}}
 	var drives []drive.Drive
@@ -531,6 +544,22 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync})
 			if err != nil {
 				return nil, err
+			}
+			if len(cfg.MinIOTakeover) > 0 {
+				ds, ok := set.(*disk.Set)
+				if !ok {
+					return nil, errors.New("a MinIO takeover needs the disk backend")
+				}
+				dep, err := minioformat.Open(cfg.MinIOTakeover)
+				if err != nil {
+					return nil, fmt.Errorf("open the MinIO drives: %w", err)
+				}
+				ov, err := overlay.New(ctx, ds, dep)
+				if err != nil {
+					return nil, fmt.Errorf("MinIO takeover: %w", err)
+				}
+				lay.takeover = ov
+				set = ov
 			}
 			lay.layer = storage.NewClusterLayer(topo, []storage.SetBackend{set})
 			return lay, nil

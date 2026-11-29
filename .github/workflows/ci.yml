@@ -32,6 +32,9 @@ jobs:
         run: |
           PINION_TEST_DRIVES=4 go test -race -count=1 ./internal/s3/
           PINION_TEST_DRIVES=8 go test -count=1 ./internal/s3/
+      - name: S3 suite on a MinIO takeover
+        if: runner.os == 'Linux'
+        run: PINION_TEST_TAKEOVER=1 go test -race -count=1 ./internal/s3/
 
   sdk-go:
     runs-on: ubuntu-latest

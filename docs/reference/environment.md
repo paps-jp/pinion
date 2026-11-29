@@ -25,6 +25,7 @@
 | `PINION_CHAOS` | | `1` allows fault injection with `pinion chaos` (always allowed with `--dev`). Never enable it in production. |
 | `PINION_STORAGE_CLASS_STANDARD` | `MINIO_STORAGE_CLASS_STANDARD` | Erasure parity for new objects on multi-drive servers, `EC:N` (default: EC:1 for 2-3 drives per set, EC:2 for 4-5, EC:3 for 6-7, EC:4 for 8 or more). |
 | `PINION_TRASH_DEFAULT` | | Enable the trash (e.g. `7d`) on every new bucket. |
+| `PINION_MINIO_TAKEOVER` | | Drives of a stopped MinIO deployment to serve in place (`--minio-takeover`; ellipses such as `/minio{1...4}` allowed). Changes go to the Pinion data directory; the MinIO files are only read. |
 | `PINION_SCANNER_INTERVAL` | | Lifecycle scan period (Go duration, default `1h`). |
 | `PINION_CORS_ALLOW_ALL` | | `1` answers every cross-origin request (development only). |
 | `PINION_PROMETHEUS_TOKEN` | | Bearer token required by the metrics endpoints. |

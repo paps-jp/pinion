@@ -26,10 +26,18 @@ type Entry struct {
 	ContentType string
 	UserMeta    map[string]string
 	Tags        map[string]string
+	// Whiteout marks a key without versions that only hides the key of a
+	// MinIO deployment underneath (Meta.LowerHidden). It is never listed
+	// (except by ListAll) and not counted by Usage.
+	Whiteout bool
 }
 
-// EntryOf summarizes the latest version of m (which must have versions).
+// EntryOf summarizes the latest version of m. A meta without versions must
+// have LowerHidden set and yields a whiteout entry.
 func EntryOf(m *Meta) Entry {
+	if len(m.Versions) == 0 {
+		return Entry{Key: m.Key, Deleted: true, Whiteout: true}
+	}
 	l := m.Versions[0]
 	return Entry{Key: m.Key, Size: l.Size, ETag: l.ETag, ModTime: l.ModTime, Deleted: l.DeleteMarker, VersionID: l.VersionID,
 		ContentType: l.ContentType, UserMeta: maps.Clone(l.UserMeta), Tags: maps.Clone(l.Tags)}
@@ -181,7 +189,36 @@ func (x *Index) List(prefix, after string, limit int, includeDeleted bool) []Ent
 				}
 				continue
 			}
-			if e.Deleted && !includeDeleted {
+			if e.Whiteout || (e.Deleted && !includeDeleted) {
+				continue
+			}
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// ListAll is List with delete markers and whiteouts included.
+func (x *Index) ListAll(prefix, after string, limit int) []Entry {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	from, strict := after, true
+	if prefix > after {
+		from, strict = prefix, false
+	}
+	b, i, found := x.locate(from)
+	if found && strict {
+		i++
+	}
+	var out []Entry
+	for ; b < len(x.blocks) && len(out) < limit; b, i = b+1, 0 {
+		blk := x.blocks[b]
+		for ; i < len(blk) && len(out) < limit; i++ {
+			e := blk[i]
+			if !strings.HasPrefix(e.Key, prefix) {
+				if e.Key > prefix {
+					return out
+				}
 				continue
 			}
 			out = append(out, e)

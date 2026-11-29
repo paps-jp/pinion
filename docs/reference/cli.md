@@ -94,6 +94,26 @@ pinion admin info ALIAS
        pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS
 ```
 
+## pinion minio
+
+Check the drives of a MinIO deployment before an import or takeover (read-only).
+
+```
+pinion minio check DRIVE... [--buckets a,b] [--prefix P] [--sample 10000] [--all] [--no-read]
+
+Reads the drives of a MinIO deployment (format "xl" or "xl-single"; DRIVE may
+use ellipses such as /data{1...4}) and reports what an import or a takeover
+would meet: the xl.meta versions, objects that cannot be read (encrypted or
+compressed), keys stored below another key (MinIO does not list them), and
+every object whose data does not match its ETag. Only reads: MinIO may keep
+running (objects written during the check may then show up as failures).
+
+--sample N checks N keys per bucket spread over its top-level prefixes
+(default 10000); --all checks every key; --no-read reads only the metadata.
+The IAM section counts the users, policies and other entries MinIO keeps,
+without reading their names or contents.
+```
+
 ## pinion migrate
 
 Migrate buckets and objects from MinIO or any S3 server (plan, run, sync, import).

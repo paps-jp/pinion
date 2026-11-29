@@ -249,7 +249,7 @@ func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 				}
 				return nil, err
 			}
-			if len(m.Versions) == 0 {
+			if len(m.Versions) == 0 && !m.LowerHidden {
 				_ = os.RemoveAll(dir)
 				continue
 			}
@@ -304,7 +304,7 @@ func (s *Set) DeleteBucket(_ context.Context, name string) error {
 	if !ok {
 		return storage.ErrBucketNotFound
 	}
-	if b.idx.Len() > 0 {
+	if len(b.idx.List("", "", 1, true)) > 0 { // whiteouts do not count
 		return storage.ErrBucketNotEmpty
 	}
 	s.upMu.Lock()
@@ -351,7 +351,7 @@ func (s *Set) BucketEmpty(_ context.Context, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return b.idx.Len() == 0, nil
+	return len(b.idx.List("", "", 1, true)) == 0, nil
 }
 
 func (s *Set) GetBucketConfig(_ context.Context, name string) (storage.BucketConfig, error) {
@@ -489,9 +489,10 @@ func removeData(dir string, removed, kept []version) {
 }
 
 // saveMetaLocked writes meta.json (or removes the object when no versions
-// remain) and updates the index.
+// remain and no MinIO key underneath has to stay hidden) and updates the
+// index.
 func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
-	if len(m.Versions) == 0 {
+	if len(m.Versions) == 0 && !m.LowerHidden {
 		trash := filepath.Join(s.tmpDir(), "rm-"+topology.NewID())
 		if err := renameRetry(dir, trash); err == nil {
 			_ = os.RemoveAll(trash)
@@ -540,6 +541,9 @@ func (s *Set) statVersion(bucketName, key, vid string) (*objMeta, *version, bool
 			return nil, nil, false, storage.ErrObjectNotFound
 		}
 		return nil, nil, false, err
+	}
+	if len(m.Versions) == 0 && vid != "" { // a whiteout
+		return nil, nil, false, storage.ErrVersionNotFound
 	}
 	v, latest, err := objmeta.FindVersion(m, vid)
 	if err != nil {
@@ -697,7 +701,7 @@ func (s *Set) DeleteObject(_ context.Context, bucketName, key string, opts stora
 	if err != nil {
 		return storage.DeleteResult{}, err
 	}
-	if len(m.Versions) > 0 {
+	if len(m.Versions) > 0 || m.LowerHidden {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return storage.DeleteResult{}, err
 		}

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,5 +139,45 @@ func TestMigrateImport(t *testing.T) {
 	}
 	if code, _, _ := run(t, env, "migrate", "run", "--plan", "t", "t"); code != ExitUsage {
 		t.Errorf("--plan with run: %d", code)
+	}
+}
+
+func TestMinioCheck(t *testing.T) {
+	capture := filepath.Join(minioformattest.Dir(t), "obs4")
+	drives := minioformattest.Drives(t, capture)
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	code, out, errs := run(t, env, append([]string{"minio", "check", "--all"}, drives...)...)
+	if code != 0 || !strings.Contains(out, "format xl, 1 set(s), 4 drive(s)") || !strings.Contains(out, "1.3:") ||
+		!strings.Contains(out, "3 keys are below another key") {
+		t.Fatalf("check: %d\n%s\n%s", code, out, errs)
+	}
+	code, out, _ = run(t, env, append([]string{"minio", "check", "--sample", "5", "--buckets", "obs", "-o", "json"}, drives[1:]...)...)
+	lines := jsonLines(t, out)
+	b := lines[0]["buckets"].([]any)[0].(map[string]any)
+	if code != 0 || b["keys"].(float64) != 5 || b["read"].(float64) < 1 || b["failed"].(float64) != 0 {
+		t.Fatalf("sample: %d %s", code, out)
+	}
+	// A damaged object without enough parity fails the check.
+	parts, _ := filepath.Glob(filepath.Join(minioformattest.Drives(t, filepath.Join(minioformattest.Dir(t), "obs1"))[0], "obs", "large-3m", "*", "part.1"))
+	if len(parts) == 1 {
+		raw, _ := os.ReadFile(parts[0])
+		raw[4000] ^= 1
+		os.WriteFile(parts[0], raw, 0o644)
+		code, out, _ = run(t, env, "minio", "check", "--all", filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(parts[0])))))
+		if code == 0 || !strings.Contains(out, "FAILED large-3m") {
+			t.Fatalf("damaged: %d %s", code, out)
+		}
+	}
+}
+
+// TestServerMinIOTakeover starts `pinion server --minio-takeover` on a
+// captured MinIO deployment and reads one of its objects.
+func TestServerMinIOTakeover(t *testing.T) {
+	capture := filepath.Join(minioformattest.Dir(t), "obs1")
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir(), "PINION_MINIO_TAKEOVER": minioformattest.Drives(t, capture)[0]}}
+	url := startDevServer(t, env)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	if code, out, errs := run(t, env, "cat", "t/obs/small.txt"); code != 0 || out != "hello minio\n" {
+		t.Fatalf("cat: %d %q %s", code, out, errs)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	minio "github.com/minio/minio-go/v7"
 	miniocreds "github.com/minio/minio-go/v7/pkg/credentials"
 
+	"github.com/paps-jp/pinion/internal/minioformat/minioformattest"
 	"github.com/paps-jp/pinion/internal/server"
 )
 
@@ -53,12 +54,22 @@ func testDrives(t *testing.T) []string {
 	return ds
 }
 
+// testTakeover returns MinIO drives to serve underneath (a captured MinIO
+// deployment) when PINION_TEST_TAKEOVER=1, so the suite also runs against a
+// MinIO takeover (internal/storage/overlay).
+func testTakeover(t *testing.T) []string {
+	if os.Getenv("PINION_TEST_TAKEOVER") != "1" {
+		return nil
+	}
+	return minioformattest.Drives(t, filepath.Join(minioformattest.Dir(t), "obs4"))
+}
+
 func startServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	inst, err := server.New(context.Background(), server.Config{
 		Drives: testDrives(t), RootUser: testAK, RootPassword: testSK,
-		Region: "us-east-1", Log: log,
+		Region: "us-east-1", Log: log, MinIOTakeover: testTakeover(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +264,13 @@ func TestAWSSDKBasics(t *testing.T) {
 		t.Fatalf("DeleteBucket: %v", err)
 	}
 	out, err := c.ListBuckets(ctx, &s3.ListBucketsInput{})
-	if err != nil || len(out.Buckets) != 0 {
+	n := 0
+	for _, b := range out.Buckets {
+		if !strings.HasPrefix(aws.ToString(b.Name), "obs") { // the MinIO buckets of PINION_TEST_TAKEOVER
+			n++
+		}
+	}
+	if err != nil || n != 0 {
 		t.Fatalf("ListBuckets: %v %v", err, out)
 	}
 }

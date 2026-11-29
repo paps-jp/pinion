@@ -211,9 +211,16 @@ func runServer(a *App, args []string) error {
 	noAlias := fl.Bool("no-alias")
 	trashDefault := fl.String("trash-default", a.env("PINION_TRASH_DEFAULT"))
 	clusterDirFlag := fl.String("cluster-dir", a.env("PINION_CLUSTER_DIR"))
+	takeoverFlag := fl.String("minio-takeover", a.env("PINION_MINIO_TAKEOVER"))
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
+	}
+	var takeover []string
+	if *takeoverFlag != "" {
+		if takeover, err = topology.ExpandEllipses(strings.Fields(*takeoverFlag)); err != nil {
+			return usagef("--minio-takeover: %v", err)
+		}
 	}
 	// A cluster created with `pinion cluster init/join` provides the pool,
 	// the listen port and the node certificates.
@@ -378,7 +385,7 @@ func runServer(a *App, args []string) error {
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
 		MetricsToken:  a.env("PINION_PROMETHEUS_TOKEN"),
-		NotifyTargets: a.notifyTargets(), Hooks: hooks,
+		NotifyTargets: a.notifyTargets(), Hooks: hooks, MinIOTakeover: takeover,
 	})
 	if err != nil {
 		_ = mainSrv.Close()
@@ -493,6 +500,9 @@ func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, cr
 		}
 	} else {
 		fmt.Fprintf(w, "  Data       : %s\n", inst.Drive)
+	}
+	if inst.Takeover != nil {
+		fmt.Fprintf(w, "  MinIO      : deployment %s served in place (read-only; changes go to the data directory)\n", inst.Takeover.LowerDeployment())
 	}
 	for i, n := range inst.Nodes() {
 		if n.Self {

@@ -71,6 +71,11 @@ type Meta struct {
 	V        int       `json:"v"`
 	Key      string    `json:"key"`
 	Versions []Version `json:"versions"` // newest first
+	// LowerHidden is set when this key replaces a key of a MinIO deployment
+	// served underneath (MinIO takeover, internal/storage/overlay): the
+	// lower key is not visible any more, even when Versions is empty (a
+	// whiteout: the key was deleted).
+	LowerHidden bool `json:"lowerHidden,omitempty"`
 }
 
 // metaV1 is the P0 format (one unversioned object).
