@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.8
 
 - Single-drive sets: the key index WAL no longer holds its lock during the fsync of every record; concurrent writers of a bucket share one fsync (group commit). Writes and the MinIO takeover conversion no longer queue behind one fsync at a time (about 2.4 times the logging throughput with 8 writers on an SSD).
 
