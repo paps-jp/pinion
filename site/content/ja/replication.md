@@ -173,12 +173,9 @@ pinion replicate ls local/prod
 
 ## 削除の扱い
 
-`--delete-markers` を付けると、送り元でバージョンを指定せずに削除したときにできる削除マーカーを、送り先でも削除として送ります。付けないと、送り元で消しても送り先には残ります。
+`--delete-markers` を付けると、送り元でバージョンを指定せずに削除したときにできる削除マーカーを、送り先でも削除として送ります。付けないと、送り元で消しても送り先には残ります。 1 件ずつの DeleteObject（`aws s3api delete-object` など）でも、複数のキーを 1 回で消す DeleteObjects（`pinion rm` や `aws s3 rm --recursive` が使います）でも同じです。
 
 `versionId` を指定した削除（バージョンの完全な削除）と、ライフサイクルやゴミ箱による削除は複製しません。送り先は、送り元で消したデータの控えとして残ります。送り先でも古いデータを片付けたいときは、送り先のバケットにゴミ箱やライフサイクルルールを設定してください。
-
-> [!WARNING]
-> 現在のリリースでは、複数のキーを 1 回で消す DeleteObjects（`pinion rm` や `aws s3 rm --recursive` が使います）で作られた削除マーカーは、`--delete-markers` を付けていても複製されません。複製されるのは、1 件ずつの DeleteObject（`aws s3api delete-object` など）で作られた削除マーカーです。
 
 ## 送り先の認証情報
 
@@ -238,7 +235,7 @@ Removed replication target dr-prod-copy.
 | `cannot reach ... with these credentials` | 送り元のサーバーから送り先に届かないか、鍵の権限が足りません。送り先のバケットがあるか、送り元のサーバーから URL に届くかを確かめます |
 | `QUEUED` と `LAG` が増え続ける | 送り先が止まっているか、鍵が使えません。`pinion replicate status` の `last error:` を見ます |
 | `pinion verify --replica` が `missing` を報告する | まだ送っていないか、ルールを設定する前のオブジェクトです。`pinion replicate resync` を実行し、`pinion replicate status` を確かめます |
-| 削除が送り先に届かない | `--delete-markers` を付けたか確かめます。DeleteObjects による削除は、現在のリリースでは複製されません |
+| 削除が送り先に届かない | `--delete-markers` を付けたか確かめます。`versionId` を指定した削除は複製しません |
 | `No replication targets.` と表示され、複製が止まった | root のパスワードを変えた可能性があります（上の注意を見てください） |
 
 ## 関連

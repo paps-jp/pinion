@@ -185,8 +185,8 @@ aws --endpoint-url http://127.0.0.1:9000 s3api put-bucket-notification-configura
 | `s3:ObjectCreated:Put` | PutObject、HTML フォームからのアップロード（POST Object） |
 | `s3:ObjectCreated:Copy` | CopyObject |
 | `s3:ObjectCreated:CompleteMultipartUpload` | マルチパートアップロードの完了 |
-| `s3:ObjectRemoved:Delete` | DeleteObject、DeleteObjects |
-| `s3:ObjectRemoved:DeleteMarkerCreated` | バージョニングが有効なバケットで、削除マーカーを作ったとき |
+| `s3:ObjectRemoved:Delete` | DeleteObject、DeleteObjects（次の行の削除を除く） |
+| `s3:ObjectRemoved:DeleteMarkerCreated` | バージョニングが有効なバケットで、DeleteObject か DeleteObjects がバージョンを指定せずに削除マーカーを作ったとき |
 | `s3:ObjectTagging:Put` / `s3:ObjectTagging:Delete` | タグの設定・削除 |
 | `s3:LifecycleExpiration:Delete` / `s3:LifecycleExpiration:DeleteMarkerCreated` | ライフサイクルのルールによる削除 |
 

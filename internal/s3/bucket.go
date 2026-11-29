@@ -242,7 +242,7 @@ func (q *request) deleteObjects() error {
 			res.Errors = append(res.Errors, deleteErrorXML{Key: o.Key, VersionID: o.VersionID, Code: e.Code, Message: e.Message})
 			continue
 		}
-		q.emit("s3:ObjectRemoved:Delete", storage.ObjectInfo{Key: o.Key, VersionID: dr.VersionID})
+		q.emit(deleteEventName(dr, o.VersionID), storage.ObjectInfo{Key: o.Key, VersionID: dr.VersionID})
 		if !req.Quiet {
 			d := deletedXML{Key: o.Key, VersionID: o.VersionID}
 			if dr.DeleteMarker {

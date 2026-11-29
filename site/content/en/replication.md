@@ -173,12 +173,9 @@ pinion replicate ls local/prod
 
 ## How deletes are handled
 
-With `--delete-markers`, the delete marker created by a delete without a version on the source is sent to the destination as a delete. Without it, objects deleted on the source stay on the destination.
+With `--delete-markers`, the delete marker created by a delete without a version on the source is sent to the destination as a delete. Without it, objects deleted on the source stay on the destination. This applies both to single DeleteObject requests (such as `aws s3api delete-object`) and to DeleteObjects, which deletes many keys in one request (used by `pinion rm` and `aws s3 rm --recursive`).
 
 Deletes with a `versionId` (permanent deletes of a version) and deletes made by lifecycle rules or the trash are not replicated. The destination keeps a record of data removed on the source. To clean up old data on the destination too, set up the trash or lifecycle rules on the destination bucket.
-
-> [!WARNING]
-> In this release, delete markers created by DeleteObjects, which deletes many keys in one request (used by `pinion rm` and `aws s3 rm --recursive`), are not replicated, even with `--delete-markers`. Delete markers created by single DeleteObject requests (such as `aws s3api delete-object`) are.
 
 ## Destination credentials
 
@@ -238,7 +235,7 @@ Removed replication target dr-prod-copy.
 | `cannot reach ... with these credentials` | The source server cannot reach the destination, or the key lacks permissions. Check that the destination bucket exists and that the URL is reachable from the source server |
 | `QUEUED` and `LAG` keep growing | The destination is down or the key does not work. Look at the `last error:` line of `pinion replicate status` |
 | `pinion verify --replica` reports `missing` | Not sent yet, or the object predates the rule. Run `pinion replicate resync` and check `pinion replicate status` |
-| Deletes do not reach the destination | Check that `--delete-markers` was given. Deletes made with DeleteObjects are not replicated in this release |
+| Deletes do not reach the destination | Check that `--delete-markers` was given. Deletes with a `versionId` are never replicated |
 | `No replication targets.` is shown and replication stopped | The root password may have been changed (see the caution above) |
 
 ## Related

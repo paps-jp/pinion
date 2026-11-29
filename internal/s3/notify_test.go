@@ -227,3 +227,39 @@ func TestWriteHooks(t *testing.T) {
 		t.Fatalf("fail-open: %v", err)
 	}
 }
+
+func TestDeleteObjectsEventNames(t *testing.T) {
+	recv := newReceiver(t)
+	ts, _ := notifyServer(t, recv.ts.URL)
+	c := awsClient(t, ts.URL)
+	ctx := context.Background()
+	b := aws.String("multi")
+	c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: b})
+	if _, err := c.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: b,
+		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PutBucketNotificationConfiguration(ctx, &s3.PutBucketNotificationConfigurationInput{Bucket: b,
+		NotificationConfiguration: &types.NotificationConfiguration{QueueConfigurations: []types.QueueConfiguration{{
+			Id: aws.String("rm"), QueueArn: aws.String("arn:pinion:sqs::ci:webhook"), Events: []types.Event{"s3:ObjectRemoved:*"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	put, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: b, Key: aws.String("a"), Body: strings.NewReader("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: b, Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}}}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := recv.wait(t, 1)
+	if msgs[0].EventName != "s3:ObjectRemoved:DeleteMarkerCreated" {
+		t.Fatalf("delete without a version: %s", msgs[0].EventName)
+	}
+	if _, err := c.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: b, Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a"), VersionId: put.VersionId}}}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs = recv.wait(t, 2)
+	if msgs[1].EventName != "s3:ObjectRemoved:Delete" {
+		t.Fatalf("delete of a version: %s", msgs[1].EventName)
+	}
+}

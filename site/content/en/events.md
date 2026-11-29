@@ -185,8 +185,8 @@ aws --endpoint-url http://127.0.0.1:9000 s3api put-bucket-notification-configura
 | `s3:ObjectCreated:Put` | PutObject, HTML form uploads (POST Object) |
 | `s3:ObjectCreated:Copy` | CopyObject |
 | `s3:ObjectCreated:CompleteMultipartUpload` | A completed multipart upload |
-| `s3:ObjectRemoved:Delete` | DeleteObject, DeleteObjects |
-| `s3:ObjectRemoved:DeleteMarkerCreated` | A delete marker is created in a versioned bucket |
+| `s3:ObjectRemoved:Delete` | DeleteObject, DeleteObjects (except the deletes below) |
+| `s3:ObjectRemoved:DeleteMarkerCreated` | DeleteObject or DeleteObjects without a version creates a delete marker in a versioned bucket |
 | `s3:ObjectTagging:Put` / `s3:ObjectTagging:Delete` | Tags are set or removed |
 | `s3:LifecycleExpiration:Delete` / `s3:LifecycleExpiration:DeleteMarkerCreated` | A lifecycle rule deletes an object |
 
