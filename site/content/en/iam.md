@@ -69,7 +69,7 @@ pinion: Error: load IAM data: IAM data cannot be decrypted with the current root
 ```
 
 > [!CAUTION]
-> Changing the password revokes every temporary credential already issued (STS and console sign-ins). `PINION_ROOT_PASSWORD_OLD` re-encrypts the IAM data only; other stored secrets, such as the credentials of replication targets, are also sealed with the root password. After the change, check the targets with `pinion replicate status` and register them again if they can no longer be read.
+> Changing the password revokes every temporary credential already issued (STS and console sign-ins). `PINION_ROOT_PASSWORD_OLD` re-encrypts everything sealed with the root password: the IAM data, the credentials of replication targets and the approval requests of AI agents.
 
 ## Create users
 

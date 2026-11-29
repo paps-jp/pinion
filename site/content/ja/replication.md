@@ -183,8 +183,7 @@ pinion replicate ls local/prod
 
 送り先の鍵を変えたときは、`pinion alias set` で alias を更新してから、同じ `--id` で `pinion replicate add` をもう一度実行します。同じ ID の送り先は置き換わります。
 
-> [!CAUTION]
-> 現在のリリースでは、root のパスワードを変えると（`PINION_ROOT_PASSWORD_OLD` を付けて起動しても）、保存した送り先の認証情報を読めなくなります。送り先が見えなくなり、複製が止まります。`replicate add` や `replicate target rm` でも直せません。レプリケーションを使っているサーバーでは、root のパスワードを変える前に影響を確かめてください。
+root のパスワードを変えたときは、古いパスワードを `PINION_ROOT_PASSWORD_OLD` に渡して一度起動します（[IAM](/iam/) を見てください）。保存した送り先の認証情報も、IAM のデータと同じく新しいパスワードで暗号化し直します。
 
 AWS S3 の `us-east-1` 以外のリージョンのバケットに送るときは、CLI の設定ファイル（`~/.pinion/config.json`）の alias に `"region": "ap-northeast-1"` のようにリージョンを書き足してから `replicate add` を実行します。書かないと `us-east-1` で署名します。
 
@@ -236,7 +235,7 @@ Removed replication target dr-prod-copy.
 | `QUEUED` と `LAG` が増え続ける | 送り先が止まっているか、鍵が使えません。`pinion replicate status` の `last error:` を見ます |
 | `pinion verify --replica` が `missing` を報告する | まだ送っていないか、ルールを設定する前のオブジェクトです。`pinion replicate resync` を実行し、`pinion replicate status` を確かめます |
 | 削除が送り先に届かない | `--delete-markers` を付けたか確かめます。`versionId` を指定した削除は複製しません |
-| `No replication targets.` と表示され、複製が止まった | root のパスワードを変えた可能性があります（上の注意を見てください） |
+| `No replication targets.` と表示され、複製が止まった | `PINION_ROOT_PASSWORD_OLD` を付けずに root のパスワードを変えた可能性があります。古いパスワードを渡して一度起動します |
 
 ## 関連
 

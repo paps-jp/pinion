@@ -69,7 +69,7 @@ pinion: Error: load IAM data: IAM data cannot be decrypted with the current root
 ```
 
 > [!CAUTION]
-> パスワードを変えると、発行済みの一時的な鍵（STS と Console のサインイン）はすべて使えなくなります。また `PINION_ROOT_PASSWORD_OLD` で暗号化し直すのは IAM のデータだけです。レプリケーションの送り先の認証情報など、ほかにも root のパスワードで暗号化して保存しているものがあります。変えたあとは `pinion replicate status` で送り先を確認し、読めなくなっていれば登録し直してください。
+> パスワードを変えると、発行済みの一時的な鍵（STS と Console のサインイン）はすべて使えなくなります。`PINION_ROOT_PASSWORD_OLD` を付けて起動すると、root のパスワードで暗号化して保存しているもの（IAM のデータ、レプリケーションの送り先の認証情報、AI エージェントの承認リクエスト）をすべて暗号化し直します。
 
 ## ユーザーを作る
 

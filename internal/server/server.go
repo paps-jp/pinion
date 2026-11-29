@@ -101,7 +101,8 @@ type Config struct {
 	HealInterval time.Duration
 	RootUser     string
 	RootPassword string
-	// RootPasswordOld re-encrypts IAM data after a root password change.
+	// RootPasswordOld re-encrypts the IAM data, the replication targets and
+	// the approval requests after a root password change.
 	RootPasswordOld string
 	Region          string
 	Domains         []string
@@ -353,15 +354,19 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		MetricsAuth:      cfg.MetricsAuth,
 		MetricsToken:     cfg.MetricsToken,
 	}
+	rootKey := rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}
 	var tstore replication.TargetStore
 	if cl != nil {
-		tstore = raftTargetStore{c: cl, secret: cfg.RootPassword}
+		tstore = raftTargetStore{c: cl, key: rootKey, reseal: &resealer{log: cfg.Log}}
 	} else {
 		var paths []string
 		for _, r := range lay.roots {
 			paths = append(paths, filepath.Join(r, ".pinion.sys", "config", "replication.json"))
 		}
-		tstore = &fileTargetStore{paths: paths, secret: cfg.RootPassword}
+		tstore = &fileTargetStore{paths: paths, key: rootKey, log: cfg.Log}
+	}
+	if cfg.RootPasswordOld != "" {
+		_, _ = tstore.Targets() // re-encrypts targets sealed with the old root password
 	}
 	repl := replication.New(replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
 		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff})
@@ -446,6 +451,14 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 			dirs = append(dirs, filepath.Join(r, ".pinion.sys", "config", "approvals"))
 		}
 		apb = fileApprovals{dirs: dirs}
+	}
+	if cfg.RootPasswordOld != "" {
+		rb := &resealingApprovals{Backend: apb, key: rootKey, log: cfg.Log}
+		if cl != nil {
+			rb.reseal = &resealer{log: cfg.Log}
+		}
+		_, _ = rb.Load() // re-encrypts requests sealed with the old root password
+		apb = rb
 	}
 	in.Approvals = in.newApprovals(cfg, apb)
 	adm.Approvals = in.Approvals

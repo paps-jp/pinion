@@ -64,7 +64,7 @@ Without drives on the command line, data goes to `~/.pinion/data` and generated 
 
 ## How do I change the root password?
 
-Start the server once with the new password in `PINION_ROOT_PASSWORD` and the old one in `PINION_ROOT_PASSWORD_OLD`. IAM data is encrypted with a key derived from the root credentials, so the server reads it with the old password and encrypts it again with the new one. After that, `PINION_ROOT_PASSWORD_OLD` is no longer needed. In a distributed setup, use the same values on every node. Changing the root password invalidates every temporary (STS) credential issued so far.
+Start the server once with the new password in `PINION_ROOT_PASSWORD` and the old one in `PINION_ROOT_PASSWORD_OLD`. IAM data, the credentials of replication targets and the approval requests of AI agents are encrypted with a key derived from the root credentials, so the server reads them with the old password and encrypts them again with the new one. After that, `PINION_ROOT_PASSWORD_OLD` is no longer needed. In a distributed setup, use the same values on every node. Changing the root password invalidates every temporary (STS) credential issued so far.
 
 ## Ports 9000 or 9001 are already in use
 

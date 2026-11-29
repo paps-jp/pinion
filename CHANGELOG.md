@@ -3,6 +3,7 @@
 ## Unreleased
 
 - DeleteObjects (used by `pinion rm` and `aws s3 rm --recursive`) emits `s3:ObjectRemoved:DeleteMarkerCreated` when it creates a delete marker, as DeleteObject does, instead of `s3:ObjectRemoved:Delete`. Notifications carry the right event name, and replication with `--delete-markers` now sends these delete markers.
+- Root password change: starting with `PINION_ROOT_PASSWORD_OLD` re-encrypts the credentials of replication targets and the approval requests of AI agents too, not only the IAM data. Before, the targets became unreadable and replication stopped.
 - Documentation site in Japanese and English (https://paps-jp.github.io/pinion/), built from `site/` by `scripts/sitegen` (standard library only) and published by the `pages` workflow; the README links to it and to the released binaries and image.
 - MinIO takeover conversion: the parts of converted multipart objects now record their MD5 (part ETag). A deep `pinion verify` checks the parts converted by earlier versions against the multipart ETag instead of reporting them as bitrot.
 - MinIO takeover conversion: pausing or restarting while a bucket's last keys waited for their delayed removal no longer ends the bucket with MinIO files left behind; an interrupted pass is always followed by a full pass (`recheck` in `convert.json`).

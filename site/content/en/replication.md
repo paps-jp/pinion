@@ -183,8 +183,7 @@ Deletes with a `versionId` (permanent deletes of a version) and deletes made by 
 
 When the destination key changes, update the alias with `pinion alias set`, then run `pinion replicate add` again with the same `--id`. A target with the same ID is replaced.
 
-> [!CAUTION]
-> In this release, changing the root password (even when starting with `PINION_ROOT_PASSWORD_OLD`) makes the stored destination credentials unreadable. The targets disappear and replication stops, and neither `replicate add` nor `replicate target rm` can repair it. Check the impact before changing the root password on a server that replicates.
+When the root password is changed, start the server once with the old one in `PINION_ROOT_PASSWORD_OLD` (see [IAM](/iam/)); the stored destination credentials are encrypted again with the new password, like the IAM data.
 
 To replicate to an AWS S3 bucket outside `us-east-1`, add the region to the alias in the CLI configuration file (`~/.pinion/config.json`), such as `"region": "ap-northeast-1"`, before running `replicate add`. Without it, requests are signed for `us-east-1`.
 
@@ -236,7 +235,7 @@ Removed replication target dr-prod-copy.
 | `QUEUED` and `LAG` keep growing | The destination is down or the key does not work. Look at the `last error:` line of `pinion replicate status` |
 | `pinion verify --replica` reports `missing` | Not sent yet, or the object predates the rule. Run `pinion replicate resync` and check `pinion replicate status` |
 | Deletes do not reach the destination | Check that `--delete-markers` was given. Deletes with a `versionId` are never replicated |
-| `No replication targets.` is shown and replication stopped | The root password may have been changed (see the caution above) |
+| `No replication targets.` is shown and replication stopped | The root password may have been changed without `PINION_ROOT_PASSWORD_OLD`. Start once with the old password in it |
 
 ## Related
 
