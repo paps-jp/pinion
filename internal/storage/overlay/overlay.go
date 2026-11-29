@@ -49,6 +49,8 @@ type Set struct {
 
 	usage   map[string]minioformat.BucketUsage
 	usageAt time.Time
+
+	conv *converter
 }
 
 var (
@@ -119,8 +121,14 @@ func New(ctx context.Context, upper *disk.Set, lower *minioformat.Deployment) (*
 		return nil, err
 	}
 	s.usage, s.usageAt, _ = lower.Usage()
+	if s.conv, err = newConverter(s); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
+
+// Start resumes a conversion that was running when the server stopped.
+func (s *Set) Start(ctx context.Context) { s.resumeConvert(ctx) }
 
 func (s *Set) save() error {
 	raw, err := json.MarshalIndent(s.state, "", "  ")
@@ -137,8 +145,19 @@ func (s *Set) save() error {
 	return os.Rename(tmp, s.path)
 }
 
-// Close closes the upper set.
-func (s *Set) Close() error { return s.upper.Close() }
+// Close stops the conversion (it resumes at the next start) and closes the
+// upper set.
+func (s *Set) Close() error {
+	c := s.conv
+	c.mu.Lock()
+	cancel, done := c.cancel, c.done
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+	return s.upper.Close()
+}
 
 // LowerDeployment returns the MinIO deployment ID.
 func (s *Set) LowerDeployment() string { return s.lower.ID }
@@ -500,6 +519,12 @@ func (s *Set) BucketUsage(bucket string) (int64, int64, error) {
 		if u, ok := s.usage[bucket]; ok {
 			objects += u.Objects
 			bytes += u.Size
+		}
+		// Keys converted since MinIO counted are no longer in MinIO.
+		st := s.ConvertStatus()
+		if b := st.Buckets[bucket]; b != nil {
+			objects = max(objects-b.Converted, 0)
+			bytes = max(bytes-b.Bytes, 0)
 		}
 	}
 	return objects, bytes, nil

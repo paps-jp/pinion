@@ -423,6 +423,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	adm := &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {
 		return in.Info(ctx, cfg.Region)
 	}}
+	if lay.takeover != nil {
+		adm.Convert = takeoverConvert{lay.takeover}
+	}
 	if in.Notifier != nil {
 		adm.Notify = in.Notifier
 	}
@@ -792,6 +795,9 @@ func (in *Instance) Start(ctx context.Context) {
 	if in.iamRepl != nil {
 		go in.iamRepl.run(ctx)
 	}
+	if in.Takeover != nil {
+		in.Takeover.Start(ctx) // resumes a conversion in progress
+	}
 	go in.Scanner.Run(ctx)
 	fresh := map[string]bool{}
 	if in.Erasure != nil {
@@ -866,3 +872,12 @@ func importMinIOUsers(store *iam.Store, dep *minioformat.Deployment, log *slog.L
 		}
 	}
 }
+
+// takeoverConvert adapts the MinIO takeover's conversion to the admin API.
+type takeoverConvert struct{ s *overlay.Set }
+
+func (t takeoverConvert) Status() any { return t.s.ConvertStatus() }
+func (t takeoverConvert) Start(rate float64, workers int) error {
+	return t.s.StartConvert(overlay.ConvertOptions{Rate: rate, Workers: workers})
+}
+func (t takeoverConvert) Pause() error { return t.s.PauseConvert() }

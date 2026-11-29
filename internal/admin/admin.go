@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	mrand "math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,14 @@ type Handler struct {
 		Status() []notify.TargetStatus
 		Replay(target string, since time.Time) (int, error)
 		RetryDLQ(target string) (int, error)
+	}
+	// Convert controls the conversion of a MinIO deployment served in
+	// place (GET /convert, POST /convert?action=start|pause); nil without a
+	// takeover.
+	Convert interface {
+		Status() any
+		Start(rate float64, workers int) error
+		Pause() error
 	}
 	// Lifecycle runs a lifecycle scan on demand (POST /lifecycle/run).
 	Lifecycle interface {
@@ -318,6 +327,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		}
 		writeJSON(w, http.StatusOK, h.Lifecycle.ScanOnce(r.Context(), at))
 		return nil
+	case res == "convert" && name == "":
+		return h.convert(w, r, id)
 	case res == "heal" && name == "":
 		return h.heal(w, r, id, "heal")
 	case res == "verify" && name == "" && m == http.MethodPost:
@@ -818,4 +829,52 @@ func (h *Handler) notify(w http.ResponseWriter, r *http.Request, id iam.Identity
 		return errf(http.StatusNotFound, "NotFound", "", "no such notify endpoint")
 	}
 	return nil
+}
+
+// convert reports and controls the conversion of a MinIO takeover.
+func (h *Handler) convert(w http.ResponseWriter, r *http.Request, id iam.Identity) error {
+	if err := h.allow(id, "admin:Heal"); err != nil {
+		return err
+	}
+	if h.Convert == nil {
+		return errf(http.StatusNotFound, "NoTakeover", "Start the server with --minio-takeover to serve a MinIO deployment in place.",
+			"this server does not serve a MinIO deployment")
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, h.Convert.Status())
+		return nil
+	case http.MethodPost:
+		q := r.URL.Query()
+		switch q.Get("action") {
+		case "start":
+			rate, workers := 0.0, 0
+			if v := q.Get("rate"); v != "" {
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil || f < 0 {
+					return errf(http.StatusBadRequest, "InvalidRequest", "", "invalid rate %q", v)
+				}
+				rate = f
+			}
+			if v := q.Get("workers"); v != "" {
+				n, err := strconv.Atoi(v)
+				if err != nil || n < 1 || n > 64 {
+					return errf(http.StatusBadRequest, "InvalidRequest", "", "workers must be between 1 and 64")
+				}
+				workers = n
+			}
+			if err := h.Convert.Start(rate, workers); err != nil {
+				return errf(http.StatusConflict, "ConvertNotStarted", "", "%v", err)
+			}
+		case "pause":
+			if err := h.Convert.Pause(); err != nil {
+				return err
+			}
+		default:
+			return errf(http.StatusBadRequest, "InvalidRequest", "Use action=start or action=pause.", "unknown action")
+		}
+		writeJSON(w, http.StatusOK, h.Convert.Status())
+		return nil
+	}
+	return errf(http.StatusMethodNotAllowed, "MethodNotAllowed", "", "use GET or POST")
 }

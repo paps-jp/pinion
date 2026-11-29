@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/minioformat/minioformattest"
@@ -179,5 +180,29 @@ func TestServerMinIOTakeover(t *testing.T) {
 	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
 	if code, out, errs := run(t, env, "cat", "t/obs/small.txt"); code != 0 || out != "hello minio\n" {
 		t.Fatalf("cat: %d %q %s", code, out, errs)
+	}
+	if code, out, errs := run(t, env, "admin", "convert", "status", "t"); code != 0 || !strings.Contains(out, "Conversion of the MinIO data: stopped") {
+		t.Fatalf("convert status: %d %s %s", code, out, errs)
+	}
+	if code, out, errs := run(t, env, "admin", "convert", "start", "t", "--workers", "2"); code != 0 || !strings.Contains(out, "workers") {
+		t.Fatalf("convert start: %d %s %s", code, out, errs)
+	}
+	// The MinIO files go 30s after each key (tested to the end in
+	// internal/storage/overlay): here the keys are copied up.
+	for i := 0; i < 100; i++ {
+		_, out, _ := run(t, env, "admin", "convert", "status", "t")
+		if strings.Contains(out, "obs                  converted 26") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if code, out, _ := run(t, env, "admin", "convert", "status", "t"); code != 0 || !strings.Contains(out, "converted 26") {
+		t.Fatalf("convert made no progress: %s", out)
+	}
+	if code, out, _ := run(t, env, "admin", "convert", "pause", "t"); code != 0 || !strings.Contains(out, "stopped") {
+		t.Fatalf("convert pause: %d %s", code, out)
+	}
+	if code, out, _ := run(t, env, "cat", "t/obs/small.txt"); code != 0 || out != "hello minio\n" {
+		t.Fatalf("cat after the conversion: %d %q", code, out)
 	}
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- MinIO takeover conversion: `pinion admin convert start|pause|status ALIAS [--rate N] [--workers N]` (admin API `/convert`) copies the MinIO keys into the Pinion set one by one (all versions unchanged), deletes their MinIO files 30 seconds later, saves its progress (`.pinion.sys/convert.json`) and resumes after a restart, pauses below 5% free disk space, and ends a bucket when a full pass finds nothing left. It refuses read-only MinIO data. Usage reports subtract the converted keys from MinIO's counts.
+
 ## v1.0.0-rc.5
 
 - Single-drive servers keep the key index of every bucket on disk (format v3, `internal/storage/kindex`, `docs/disk-format.md`): sorted run files with block indexes and bloom filters, a write-ahead log of changed keys, background merges of runs of a similar size. Startup no longer reads every meta.json, and memory does not grow with the number of keys. A v2 drive is indexed once and upgraded; older builds refuse v3 drives. A damaged index is rebuilt from meta.json.

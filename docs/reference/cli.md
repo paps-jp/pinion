@@ -92,6 +92,7 @@ pinion admin info ALIAS
        pinion admin restore-config ALIAS FILE --passphrase-env VAR
        pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status
        pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS
+       pinion admin convert status|start|pause ALIAS [--rate KEYS_PER_SECOND] [--workers N]   (MinIO takeover)
 ```
 
 ## pinion minio
