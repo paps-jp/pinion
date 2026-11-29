@@ -23,7 +23,7 @@ COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/config /home/nonroot/.pinion
 ENV PINION_CONFIG_DIR=/home/nonroot/.pinion
 VOLUME ["/data"]
-EXPOSE 9000
+EXPOSE 9000 9001
 HEALTHCHECK --interval=5s --timeout=3s --start-period=2s \
   CMD ["/usr/bin/pinion", "wait", "--timeout", "2s", "http://127.0.0.1:9000"]
 # Same shape as the MinIO image: `docker run ... server /data`.

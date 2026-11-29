@@ -17,6 +17,8 @@ for f in sorted(glob.glob(os.path.join(root, 'internal/cli/*.go'))):
     f = os.path.relpath(f, root)
     for m in re.finditer(r'const (\w+) = `([^`]*)`', read(f), re.S):
         consts[m.group(1)] = m.group(2)
+    for m in re.finditer(r'const (\w+) = "((?:[^"\\]|\\.)*)"', read(f)):
+        consts.setdefault(m.group(1), m.group(2).replace('\\"', '"'))
 
 rows = []
 for m in re.finditer(r'\{"([a-z]+)", ("[^"]*"|\w+), "([^"]*)", \w+\}', read('internal/cli/cli.go')):

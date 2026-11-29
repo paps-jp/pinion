@@ -1,0 +1,171 @@
+---
+title: Pinion — S3 and MinIO compatible object storage
+description: Pinion is S3- and MinIO-compatible object storage in a single binary. It runs on one machine in a minute and grows into a distributed cluster. MIT OR Apache-2.0.
+---
+<section class="hero">
+  <div>
+    <div class="badges">
+      <span class="badge">S3 compatible</span><span class="badge">MinIO compatible</span><span class="badge ok">MIT OR Apache-2.0</span><span class="badge">{{version}}</span>
+    </div>
+    <h1>Object storage in<br><span class="grad">a single binary</span>.</h1>
+    <p class="lead">Pinion is object storage compatible with Amazon S3 and MinIO. It runs on one machine in a minute and grows into a distributed cluster as you add drives and nodes. MinIO's environment variables, command line and health checks work as they are.</p>
+    <div class="cta">
+      <a class="btn" href="/quickstart/">Get started in 5 minutes<svg class="i" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      <a class="btn ghost" href="/install/">Install</a>
+      <a class="btn ghost" href="https://github.com/paps-jp/pinion">GitHub</a>
+    </div>
+  </div>
+  <div class="term" aria-label="Example">
+    <div class="term-bar"><i></i><i></i><i></i><span>pinion</span></div>
+<pre><code><span class="p">$</span> pinion server
+<span class="o">Pinion {{version}}  (S3 compatible, MinIO compatible)
+  S3 API     : http://127.0.0.1:9000
+  Console    : http://127.0.0.1:9001
+  Next step  : pinion mb local/my-bucket</span>
+<span class="p">$</span> pinion mb --trash 7d local/photos
+<span class="g">Bucket created successfully `local/photos`. Trash enabled (7 days).</span>
+<span class="p">$</span> pinion cp ./cat.jpg local/photos/
+<span class="g">`./cat.jpg` -> `local/photos/cat.jpg` (182KiB)</span>
+<span class="p">$</span> aws --endpoint-url http://127.0.0.1:9000 s3 ls s3://photos
+<span class="o">2026-11-30 10:00:00     186412 cat.jpg</span></code></pre>
+  </div>
+</section>
+
+<section class="section" id="install">
+  <h2>Install</h2>
+  <p class="sub">Binaries for Linux, macOS and Windows (amd64 and arm64) and a Docker image. See <a href="/install/">Install</a> for details.</p>
+  <div class="tabs">
+    <div role="tablist" aria-label="Install methods">
+      <button role="tab" id="t-docker" aria-controls="p-docker" aria-selected="true">Docker</button>
+      <button role="tab" id="t-linux" aria-controls="p-linux" aria-selected="false" tabindex="-1">Linux</button>
+      <button role="tab" id="t-mac" aria-controls="p-mac" aria-selected="false" tabindex="-1">macOS</button>
+      <button role="tab" id="t-win" aria-controls="p-win" aria-selected="false" tabindex="-1">Windows</button>
+      <button role="tab" id="t-src" aria-controls="p-src" aria-selected="false" tabindex="-1">From source</button>
+    </div>
+    <div role="tabpanel" id="p-docker" aria-labelledby="t-docker">
+<pre data-lang="sh"><code>docker run -d --name pinion -p 9000:9000 -p 9001:9001 \
+  -e PINION_ROOT_USER=admin -e PINION_ROOT_PASSWORD=change-me-please \
+  -v pinion-data:/data ghcr.io/paps-jp/pinion:{{version}} server /data</code></pre>
+      <p>The same command line as the MinIO image. <code>MINIO_ROOT_USER</code> / <code>MINIO_ROOT_PASSWORD</code> work too.</p>
+    </div>
+    <div role="tabpanel" id="p-linux" aria-labelledby="t-linux" hidden>
+<pre data-lang="sh"><code>curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_linux_amd64.tar.gz
+tar -xzf pinion_{{version}}_linux_amd64.tar.gz
+sudo install pinion_{{version}}_linux_amd64/pinion /usr/local/bin/
+pinion server</code></pre>
+      <p>Pick <code>linux_arm64</code> on arm64. Check the download with <code>SHA256SUMS</code>.</p>
+    </div>
+    <div role="tabpanel" id="p-mac" aria-labelledby="t-mac" hidden>
+<pre data-lang="sh"><code>curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_darwin_arm64.tar.gz
+tar -xzf pinion_{{version}}_darwin_arm64.tar.gz
+sudo install pinion_{{version}}_darwin_arm64/pinion /usr/local/bin/
+pinion server</code></pre>
+      <p>Pick <code>darwin_amd64</code> on an Intel Mac.</p>
+    </div>
+    <div role="tabpanel" id="p-win" aria-labelledby="t-win" hidden>
+<pre data-lang="powershell"><code>Invoke-WebRequest -OutFile pinion.zip https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_windows_amd64.zip
+Expand-Archive pinion.zip -DestinationPath .
+.\pinion_{{version}}_windows_amd64\pinion.exe server</code></pre>
+      <p>Run it in PowerShell. Data goes to <code>%USERPROFILE%\.pinion\data</code>.</p>
+    </div>
+    <div role="tabpanel" id="p-src" aria-labelledby="t-src" hidden>
+<pre data-lang="sh"><code>git clone https://github.com/paps-jp/pinion
+cd pinion
+go build -o pinion ./cmd/pinion
+./pinion server</code></pre>
+      <p>Pinion uses only the Go standard library, so any Go toolchain builds it.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <h2>What it does</h2>
+  <p class="sub">Start small and keep the same server up to production scale. Everything you need is in one binary.</p>
+  <div class="cards">
+    <a class="card" href="/compat/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></div>
+      <h3>S3 and MinIO compatible</h3><p>AWS SDKs, the aws CLI, minio-go and rclone work as they are. MinIO's environment variables and command line are accepted.</p></a>
+    <a class="card" href="/console/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 9v11"/></svg></div>
+      <h3>Web Console</h3><p>Buckets, objects, users, protection levels and search in a console in English and Japanese.</p></a>
+    <a class="card" href="/data-protection/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></div>
+      <h3>Data that stays</h3><p>Trash, point-in-time restore, Object Lock and versioning protect data from ransomware and mistakes.</p></a>
+    <a class="card" href="/encryption/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+      <h3>Encryption</h3><p>SSE-S3, SSE-KMS and SSE-C with AES-256-GCM and a key per object. External KMS through a plugin.</p></a>
+    <a class="card" href="/distributed/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div>
+      <h3>Distributed</h3><p>Erasure coding across drives and nodes, with automatic healing of lost or damaged data.</p></a>
+    <a class="card" href="/replication/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M7 7h10l-3-3M17 17H7l3 3"/></svg></div>
+      <h3>Replication</h3><p>Asynchronous copies to another Pinion, MinIO, AWS S3 or R2 for disaster recovery.</p></a>
+    <a class="card" href="/iam/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 11h4M19 9v4"/></svg></div>
+      <h3>IAM and SSO</h3><p>AWS-style policies, groups, expiring keys, STS and single sign-on with OpenID Connect.</p></a>
+    <a class="card" href="/events/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M13 3 4 14h7l-1 7 9-11h-7z"/></svg></div>
+      <h3>Events and plugins</h3><p>Notifications to webhooks, Kafka and NATS, pre-write hooks, and WASM and gRPC plugins.</p></a>
+    <a class="card" href="/ai-agents/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg></div>
+      <h3>AI agents</h3><p>A built-in MCP server. Writes wait until a person approves them.</p></a>
+    <a class="card" href="/ci/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg></div>
+      <h3>CI and tests</h3><p>Dev mode, buckets at startup, a GitHub Action and Testcontainers: an S3 for your tests in one line.</p></a>
+    <a class="card" href="/migration/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h12M12 6l6 6-6 6"/></svg></div>
+      <h3>Move from MinIO</h3><p>Copy over S3, import stopped drives, or take over a MinIO deployment in place, even with hundreds of millions of objects.</p></a>
+    <a class="card" href="/operations/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
+      <h3>Easy to operate</h3><p>TLS, Prometheus, OpenTelemetry, <code>pinion doctor</code> diagnostics and declarative configuration.</p></a>
+  </div>
+</section>
+
+<section class="section">
+  <h2>Web Console</h2>
+  <p class="sub">The server opens the Web Console on <code>http://localhost:9001</code>. Every action is an S3 or admin API request signed with the signed-in user's own keys.</p>
+  <div class="compare">
+    <div class="mock" aria-hidden="true">
+      <div class="mock-bar"><svg class="logo" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="3.6" stroke-dasharray="4.6 2.9"/><circle cx="16" cy="16" r="4.8" fill="currentColor"/></svg><b>pinion</b><span class="pill">CONSOLE</span><span class="sr"></span><span class="av">A</span></div>
+      <div class="mock-body">
+        <div class="mock-side"><span class="on">Buckets</span><span>Search</span><span>Setup</span><span>Protection</span><span>Users</span><span>Approvals</span></div>
+        <div class="mock-main">
+          <div class="h">Buckets<i>+ New bucket</i></div>
+          <div class="row"><b>backups</b><em>Object Lock</em><span>1.2 TiB</span></div>
+          <div class="row"><b>photos</b><em>Trash 7d</em><span>86 GiB</span></div>
+          <div class="row"><b>artifacts</b><span>12,480</span><span>3.1 GiB</span></div>
+          <div class="row"><b>logs</b><span>24,031</span><span>540 MiB</span></div>
+          <div class="row"><b>datalake</b><em>Replicated</em><span>9.8 TiB</span></div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <ul>
+        <li><strong>Setup wizard</strong>: pick a use (CI artifacts, backups, static hosting, data lake) and get a bucket with recommended settings.</li>
+        <li><strong>Objects</strong>: browse, upload by drag and drop, download, delete, and see version history.</li>
+        <li><strong>Protection levels</strong>: a 0–4 score of how well your data is protected, and what to do next.</li>
+        <li><strong>Search everything</strong>: find objects in every bucket by tag, metadata, size and date (Ctrl+K).</li>
+        <li><strong>English and Japanese</strong>, dark mode, and phone-sized screens.</li>
+      </ul>
+      <p><a href="/console/">More about the Web Console →</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <h2>Written like MinIO</h2>
+  <p class="sub">Settings and scripts written for MinIO keep working with few or no changes.</p>
+  <div class="table"><table>
+    <thead><tr><th>MinIO</th><th>Pinion</th></tr></thead>
+    <tbody>
+      <tr><td><code>MINIO_ROOT_USER</code> / <code>MINIO_ROOT_PASSWORD</code></td><td>Accepted as they are (<code>PINION_ROOT_*</code> too)</td></tr>
+      <tr><td><code>minio server /data --console-address :9001</code></td><td><code>pinion server /data --console-address :9001</code></td></tr>
+      <tr><td><code>server http://node{1...4}/data{1...4}</code></td><td>The same form starts an erasure-coded cluster</td></tr>
+      <tr><td><code>/minio/health/live</code>, <code>/minio/health/ready</code></td><td>Answered at the same URLs</td></tr>
+      <tr><td><code>/minio/v2/metrics/cluster</code></td><td>Same path and the same metric names</td></tr>
+      <tr><td><code>MC_HOST_&lt;alias&gt;</code>, <code>MINIO_NOTIFY_*</code>, <code>MINIO_KMS_SECRET_KEY</code></td><td>Accepted as they are</td></tr>
+    </tbody>
+  </table></div>
+  <p><a href="/migration/">Moving from MinIO</a> · <a href="/compat/">Compatibility details</a></p>
+</section>
+
+<section class="section" id="paps">
+  <h2>About PAPS</h2>
+  <div class="paps">
+    <div class="mark">paps</div>
+    <div>
+      <h3>PAPS (a Japanese non-profit organization)</h3>
+      <p>Pinion is developed and run by PAPS (特定非営利活動法人ぱっぷす), a support center for victims of sexual exploitation and digital sexual violence. PAPS builds ProtectionAI, a system that finds images and videos spread against the will of the people in them and helps request their removal from sites and platforms.</p>
+      <p>Pinion was born as the storage for the large volume of images and videos that ProtectionAI collects. It is published under <code>MIT OR Apache-2.0</code> so that anyone can use it freely.</p>
+      <p><a href="https://www.paps.jp" rel="noopener">paps.jp →</a></p>
+    </div>
+  </div>
+</section>

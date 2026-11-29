@@ -170,7 +170,7 @@ pinion trash enable|disable|info ALIAS/BUCKET [--days 7d]
 Default server-side encryption of a bucket (SSE-S3 or SSE-KMS).
 
 ```
-pinion encryptUsage
+pinion encrypt info|set|clear ALIAS/BUCKET [s3|kms[:KEY]]
 ```
 
 ## pinion lock
@@ -178,7 +178,7 @@ pinion encryptUsage
 Object Lock default retention of a bucket (WORM, ransomware protection).
 
 ```
-pinion lockUsage
+pinion lock info|set|clear ALIAS/BUCKET [governance:30d|compliance:1y]
 ```
 
 ## pinion retention
@@ -186,7 +186,7 @@ pinion lockUsage
 Object Lock retention of an object version.
 
 ```
-pinion retentionUsage
+pinion retention info|set|clear ALIAS/BUCKET/KEY [governance|compliance] [--until TIME|--days N] [--version-id V] [--bypass]
 ```
 
 ## pinion legalhold
@@ -194,7 +194,7 @@ pinion retentionUsage
 Legal hold of an object version.
 
 ```
-pinion legalHoldUsage
+pinion legalhold info|on|off ALIAS/BUCKET/KEY [--version-id V]
 ```
 
 ## pinion restore
@@ -260,7 +260,7 @@ pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2 [--id NAME] [--prefix P] [
 Run a multi-node cluster in one process for learning and tests (chaos enabled).
 
 ```
-pinion devUsage
+pinion dev [--nodes 4] [--drives 4] [--address 127.0.0.1:9000] [--data DIR] [--no-alias]
 ```
 
 ## pinion cluster

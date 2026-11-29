@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="{{.Page.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Page.Home}}{{.Page.Title}}{{else}}{{.Page.Title}} · Pinion{{end}}</title>
+{{with .Page.Description}}<meta name="description" content="{{.}}">{{end}}
+<meta property="og:title" content="{{.Page.Title}}">
+{{with .Page.Description}}<meta property="og:description" content="{{.}}">{{end}}
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{.Origin}}{{.URL}}">
+<link rel="canonical" href="{{.Origin}}{{.URL}}">
+<link rel="alternate" hreflang="ja" href="{{.Origin}}{{.JaURL}}">
+<link rel="alternate" hreflang="en" href="{{.Origin}}{{.EnURL}}">
+<link rel="icon" href="{{.Base}}assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{{.Base}}assets/style.css">
+<script src="{{.Base}}assets/site.js" defer></script>
+</head>
+<body class="{{if .Page.Home}}home{{end}}" data-search="{{.SearchIndex}}" data-copy="{{.UI.copy}}" data-copied="{{.UI.copied}}" data-noresults="{{.UI.noResults}}">
+<a class="skip" href="#content">{{.UI.skip}}</a>
+<header class="appbar">
+  <button id="menu" class="icon-btn only-sm" type="button" aria-label="{{.UI.menu}}" aria-controls="side" aria-expanded="false">
+    <svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+  <a class="brand" href="{{.Home}}">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="3.6" stroke-dasharray="4.6 2.9"/><circle cx="16" cy="16" r="4.8" fill="currentColor"/></svg>
+    <span class="word">pinion</span><span class="pill">{{.UI.docs}}</span>
+  </a>
+  <form class="gsearch" role="search" id="gsearch">
+    <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="gq" type="search" autocomplete="off" placeholder="{{.UI.search}}" aria-label="{{.UI.search}}">
+    <kbd>Ctrl K</kbd>
+    <div class="results" id="results" role="listbox" hidden></div>
+  </form>
+  <nav class="actions" aria-label="Site">
+    <a class="bar-link" href="{{.OtherURL}}" hreflang="{{.OtherLang}}" lang="{{.OtherLang}}">
+      <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span>{{.UI.lang}}</span></a>
+    <a class="icon-btn" href="{{.Repo}}" aria-label="GitHub" title="GitHub">
+      <svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a>
+  </nav>
+</header>
+<div class="shell">
+  <aside class="side" id="side">
+    <nav aria-label="{{.UI.docs}}">
+      <a class="side-home{{if .Page.Home}} active{{end}}" href="{{.Home}}">
+        <svg class="i" viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v10h14V10"/></svg>{{.UI.home}}</a>
+      {{range .Nav}}
+      <div class="side-sec">{{.Title}}</div>
+      {{range .Links}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Title}}</a>
+      {{end}}{{end}}
+    </nav>
+    <div class="side-foot">
+      <a href="https://www.paps.jp" rel="noopener">{{.UI.operatedBy}}</a>
+    </div>
+  </aside>
+  <main id="content">
+    <div class="page{{if .Page.Headings}} with-toc{{end}}">
+      <article class="doc">
+        {{if not .Page.Home}}
+        <div class="crumbs">{{with .Page.Section}}<span>{{.}}</span>{{end}}</div>
+        <h1>{{.Page.Title}}</h1>
+        {{with .Page.Description}}<p class="lead">{{.}}</p>{{end}}
+        {{end}}
+        {{.Body}}
+        {{if not .Page.Home}}
+        <div class="doc-foot">
+          <a class="edit" href="{{.Edit}}"><svg class="i" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>{{.UI.edit}}</a>
+        </div>
+        <nav class="pager" aria-label="Pager">
+          {{with .Prev}}<a class="prev" href="{{.URL}}"><small>{{$.UI.prev}}</small><span>{{.Title}}</span></a>{{else}}<span></span>{{end}}
+          {{with .Next}}<a class="next" href="{{.URL}}"><small>{{$.UI.next}}</small><span>{{.Title}}</span></a>{{end}}
+        </nav>
+        {{end}}
+      </article>
+      {{if .Page.Headings}}
+      <aside class="toc" aria-label="{{.UI.onPage}}">
+        <div class="toc-title">{{.UI.onPage}}</div>
+        {{range .Page.Headings}}<a class="l{{.Level}}" href="#{{.ID}}">{{.Text}}</a>
+        {{end}}
+      </aside>
+      {{end}}
+    </div>
+    <footer class="foot">
+      <div class="foot-brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="3.6" stroke-dasharray="4.6 2.9"/><circle cx="16" cy="16" r="4.8" fill="currentColor"/></svg>
+        <strong>Pinion</strong>
+      </div>
+      <div class="foot-links">
+        <a href="{{.Repo}}">GitHub</a>
+        <a href="{{.Repo}}/releases">{{.UI.releases}}</a>
+        <a href="{{.Repo}}/blob/main/LICENSE-MIT">{{.UI.license}}</a>
+        <a href="https://www.paps.jp" rel="noopener">{{.UI.operatedBy}}</a>
+      </div>
+      <p class="tm">© {{.Year}} paps-jp. {{.UI.trademark}}</p>
+    </footer>
+  </main>
+</div>
+<div id="scrim" hidden></div>
+</body>
+</html>

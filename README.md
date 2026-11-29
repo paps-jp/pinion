@@ -1,6 +1,10 @@
 # Pinion
 
-**Pinion（ピニオン）** は、Amazon S3 互換・MinIO 互換のオブジェクトストレージです。1 台で 1 分で動き、そのまま分散構成へ育てられる設計を目指しています。開発はぱっぷすです。
+**[ドキュメント](https://paps-jp.github.io/pinion/)** ・ **[Documentation (English)](https://paps-jp.github.io/pinion/en/)** ・ [リリース](https://github.com/paps-jp/pinion/releases) ・ [Docker イメージ](https://github.com/paps-jp/pinion/pkgs/container/pinion)
+
+> Pinion is S3- and MinIO-compatible object storage in a single Go binary (MIT OR Apache-2.0). The English documentation is at https://paps-jp.github.io/pinion/en/.
+
+**Pinion（ピニオン）** は、Amazon S3 互換・MinIO 互換のオブジェクトストレージです。1 台で 1 分で動き、そのまま分散構成へ育てられる設計を目指しています。開発は[特定非営利活動法人ぱっぷす](https://www.paps.jp)です。
 
 - 単一バイナリです。サーバー（`pinion server`）とクライアント（`pinion mb/ls/cp/rm ...`）が 1 つにまとまっています。本体は Go の標準ライブラリだけで書いており、外部への依存がありません。
 - MinIO の環境変数、起動の書き方、ヘルスチェック URL をそのまま使えます。
@@ -10,6 +14,8 @@
 > 状態：**v1.0.0-rc.8（P2：1.0 の候補版。マルチドライブ・分散構成、Object Lock、暗号化、レプリケーション、OIDC/STS、プラグインと SDK）**。S3 互換性の詳細は [docs/compat.md](docs/compat.md)、設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
 
 ## クイックスタート
+
+[リリース](https://github.com/paps-jp/pinion/releases)から OS に合うバイナリ（linux・darwin・windows × amd64・arm64）を取ってくるか、ソースからビルドします。詳しい手順は[ドキュメント](https://paps-jp.github.io/pinion/quickstart/)にあります。
 
 ```sh
 go build -o pinion ./cmd/pinion     # バイナリを作る（Windows / macOS / Linux）
@@ -22,8 +28,8 @@ go build -o pinion ./cmd/pinion     # バイナリを作る（Windows / macOS / 
 Docker（MinIO のイメージと同じ書き方で起動できます）：
 
 ```sh
-docker build -t pinion .
-docker run -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please pinion server /data
+docker run -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please \
+  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.8 server /data
 ```
 
 ## Web Console
@@ -77,7 +83,7 @@ addr, _ := ctr.ConnectionString(ctx) // minio-go の minio.New(addr, ...) にそ
 | `/minio/health/live`、`/minio/health/ready` | 同じ URL | `/pinion/health/*` でも応答します |
 | `MC_HOST_<alias>` | そのまま使えます | `PINION_HOST_<alias>` も使えます |
 | `server /data{1...4}`、`server http://node{1...4}/data{1...4}` | そのまま動きます | Reed–Solomon のイレイジャーコーディングで保存します。パリティは `MINIO_STORAGE_CLASS_STANDARD=EC:N`（`PINION_` も可）で変えられます。Pinion 自身のディスク上の形式は MinIO と異なりますが、止めた MinIO のドライブは `pinion migrate import` で直接読み込めます（S3 経由なら `pinion migrate run`） |
-| ディスク上のデータ形式（`xl.meta`） | 互換なし | 移行は `mc mirror` や rclone で S3 API 経由のコピーを行います |
+| ディスク上のデータ形式（`xl.meta`） | 互換なし（読み込みは可） | Pinion 自身の形式は別です。MinIO のデータは `pinion migrate import` で取り込むか、`pinion server --minio-takeover` でその場で引き継げます（S3 経由のコピーなら `pinion migrate run`、rclone など） |
 
 ## MinIO からの移行
 
@@ -174,7 +180,7 @@ pinion status local                          # 保護レベルと、次に取る
   pinion verify --replica local/prod                                   # 複製先と突き合わせる
   ```
 
-  S3 の Put・Get・DeleteBucketReplication（prefix・タグでの絞り込み、削除マーカーの複製）と `x-amz-replication-status`（PENDING・COMPLETED・FAILED・REPLICA）に対応しています。送り先の認証情報は root の秘密で暗号化して保存します。キューはディスクに置くため、再起動しても続きから送ります。送り先が止まっている間は再送を続け、遅延と失敗件数はメトリクス（`pinion_replication_*`）でも確認できます。全バケットでゴミ箱とレプリケーションを有効にすると保護レベル 3、さらに Object Lock も使うと保護レベル 4 になります。
+  S3 の Put・Get・DeleteBucketReplication（prefix・タグでの絞り込み、削除マーカーの複製）と `x-amz-replication-status`（PENDING・COMPLETED・FAILED・REPLICA）に対応しています。送り先の認証情報は root の秘密で暗号化して保存します。キューはディスクに置くため、再起動しても続きから送ります。送り先が止まっている間は再送を続け、遅延と失敗件数はメトリクス（`pinion_replication_*`）でも確認できます。複数のドライブ（保護レベル 1 以上）で、全バケットのゴミ箱とレプリケーションを有効にすると保護レベル 3、さらに Object Lock も使うと保護レベル 4 になります。
 - **サーバー側の暗号化（SSE）**：オブジェクトごとに別の鍵を作り、AES-256-GCM で 64 KiB ずつ暗号化して保存します（範囲を指定した読み出しにも対応します）。
 
   ```sh

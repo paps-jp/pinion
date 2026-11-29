@@ -1,0 +1,265 @@
+---
+title: Web Console
+description: Use the Web Console to work with buckets and objects in the browser and to manage users, the protection level and AI agent approvals.
+---
+
+The Web Console is the management UI built into `pinion server`. In a browser you can create buckets, upload and download files, browse version history, set up the trash and add users, with nothing else to install. The UI is available in Japanese and English and follows the operating system's dark mode. Every action in the Console is processed as an S3 or admin API request signed with the signed-in user's own key, so permissions, hooks and notifications apply exactly as for the CLI and the SDKs.
+
+## Open the Console
+
+1. Start the server.
+
+   ```sh
+   pinion server
+   ```
+
+2. The `Console` line of the startup banner shows the Console URL.
+
+   ```text
+   Pinion {{version}}  (S3 compatible, MinIO compatible)
+     S3 API     : http://127.0.0.1:9000
+     Console    : http://127.0.0.1:9001
+     ...
+   ```
+
+3. Open [http://localhost:9001](http://localhost:9001) in a browser. The sign-in page appears.
+
+> [!NOTE]
+> The Console listens on a port of its own. Opening the S3 API port (`9000` by default) in a browser does not show the Console.
+
+### Change the listen address
+
+| Flag | Environment variable | Default | Meaning |
+|---|---|---|---|
+| `--console-address` | `PINION_CONSOLE_ADDRESS` (`MINIO_CONSOLE_ADDRESS`) | `:9001` | Console listen address (`host:port`); `off` disables it |
+| none | `PINION_BROWSER` (`MINIO_BROWSER`) | none | `off` disables the Console |
+
+```sh
+pinion server --console-address :9443            # use another port
+pinion server --console-address 127.0.0.1:9001   # reachable only from this machine
+```
+
+When the default `:9001` is taken by another program, the server logs a warning and starts without the Console. When you set the address explicitly (for example with `--console-address`) and that port is not available, the server refuses to start.
+
+When the server has TLS (`--certs-dir`, `PINION_TLS_CERT` and so on), the Console uses the same certificate and serves HTTPS; the `Console` line of the banner then shows `https://`.
+
+## Sign in
+
+### With access keys
+
+1. Enter an access key and a secret key. Either of these works:
+
+   - the root credentials printed at startup (`Root user` and `Password`); generated credentials are also saved in `~/.pinion/credentials.json`;
+   - the keys of an IAM user (created with `pinion admin user add` or on the Console's Users page).
+
+2. Click Sign in. The bucket list opens.
+
+Wrong keys show "the access key or secret key is wrong". After repeated failures from the same address, the Console answers more and more slowly, which makes guessing keys impractical.
+
+### With single sign-on (OpenID Connect)
+
+When the server is connected to an OpenID Connect provider (Keycloak, Entra ID, Google, Okta and others), the sign-in page shows a "Sign in with single sign-on (OpenID)" button.
+
+1. Start the server with at least these variables:
+
+   ```sh
+   PINION_IDENTITY_OPENID_CONFIG_URL=https://idp.example.com/.well-known/openid-configuration \
+   PINION_IDENTITY_OPENID_CLIENT_ID=pinion \
+   PINION_IDENTITY_OPENID_CLIENT_SECRET=... \
+   pinion server /data
+   ```
+
+2. Register `https://<console host>/api/oidc/callback` as a redirect URI at the provider.
+
+3. Click the button, sign in at the provider and you return to the Console.
+
+The Console runs the authorization code flow (with PKCE, state and nonce), verifies the ID token and exchanges it for temporary credentials (STS keys). The keys never reach the browser. The policies come from the token's `policy` claim (change the name with `PINION_IDENTITY_OPENID_CLAIM_NAME`) or from `PINION_IDENTITY_OPENID_ROLE_POLICY`. Accounts that name no policy known to the server cannot sign in. See [Users and permissions](/iam/) and the [environment variable reference](/reference/environment/) for all settings.
+
+### Sessions
+
+- The session is kept in a cookie (`HttpOnly`, `SameSite=Strict`) and lasts 12 hours. With single sign-on it ends earlier if the temporary credentials expire first.
+- Sessions live in the server's memory. Restarting the server signs everyone out.
+- To sign out, click the avatar (the circle with your initial) at the top right and choose Sign out.
+
+## Layout
+
+- **App bar**: the logo, an object search box that covers every bucket, a help icon (a link to About this server) and the avatar menu. The menu shows the user name, the role (Admin or User), the language selector and Sign out.
+- **Sidebar**: Buckets, Search, Setup, Protection, Users, Approvals and About this server. Users and Approvals are shown to administrators only; Approvals shows the number of pending requests.
+- **Language**: the first visit follows the browser language (Japanese for `ja`, English otherwise). Switch it in the avatar menu or at the top right of the sign-in page; the choice is saved in the browser.
+- **Dark mode**: follows the operating system (browser) setting automatically. There is no switch in the Console.
+- **Small screens**: on phones the sidebar folds away and opens from the menu button in the app bar.
+- **Keyboard**: Ctrl+K (Command+K on macOS) or `/` jumps to the search box; Esc closes menus.
+
+An administrator here is root or a user allowed to list IAM users (`admin:ListUsers`). Users with the built-in `consoleAdmin` policy are administrators.
+
+## Buckets
+
+The Buckets page lists every bucket with these columns:
+
+| Column | Contents |
+|---|---|
+| Name | Click to open the object list of the bucket |
+| Created | When the bucket was created |
+| Versioning | On, Suspended or Off |
+| Trash | Number of days deleted and overwritten data is kept, or Off |
+| Public | Public when a bucket policy lets anyone read it |
+
+- **Create**: in the Create bucket form at the bottom, enter a name, pick a purpose (template) and click Create. The purposes are the same as in the [setup wizard](#setup-wizard), plus Plain for a bucket without extra settings. Names are 3 to 63 characters of lowercase letters, digits, `.` and `-`, starting and ending with a letter or digit.
+- **Delete**: click Delete on the row. Only empty buckets can be deleted; to delete a bucket with its contents, use `pinion rb --force`.
+
+## Work with objects
+
+Click a bucket name to open its objects. Keys are shown as folders split at `/`, and the breadcrumbs at the top take you back up.
+
+- **Upload**: drop files on the box below the list, or click choose files. You can select several files at once. Each file is stored under the prefix you are viewing, with its file name as the key.
+- **Download**: click Download on the row.
+- **Delete**: click Delete on the row. In a bucket with versioning (the trash), this only adds a delete marker and the earlier versions remain.
+- **History**: click History to list the versions of the key (version ID, latest and delete marker badges, size, modification time). You can download an old version or delete a version permanently. Deleting a version cannot be undone.
+- **Search in the bucket**: the search box above the list searches this bucket only, with the same syntax as [Search](#search).
+- **Trash**: in the Trash panel below the list, enter a number of days (1 to 3650) and click Apply. This enables versioning and adds a rule that removes old versions after that many days. Disable removes the rule; versioning stays enabled (in S3, versioning can only be suspended once it was enabled).
+
+Restoring from the trash and rewinding to a point in time are covered in [Protect data](/data-protection/).
+
+> [!NOTE]
+> The list shows the first 5,000 entries of a prefix and History the first 2,000 versions. For larger listings, open a deeper prefix or use the CLI (`pinion ls`).
+
+## Search
+
+Search in the sidebar, or the search box in the app bar, finds objects in every bucket by key, size, modification time, content type, tags and user metadata. Terms separated by spaces must all match.
+
+| Example | Meaning |
+|---|---|
+| `size>100MB` | larger than 100 MB |
+| `modified<7d` | modified within the last 7 days |
+| `key^logs/` | key starts with `logs/` |
+| `tag.project=x` | tag `project` is `x` |
+| `type=image/png` | content type is `image/png` |
+
+Results come 200 at a time; Show more loads the next page. Each result has a Download link. The same search is available as `pinion search` in the CLI and as the MCP tool `search_objects` for AI agents (see [AI agents](/ai-agents/)).
+
+## Setup wizard
+
+On the Setup page, pick a purpose, enter a bucket name and click Create. Pinion creates the bucket with the settings for that purpose.
+
+| Purpose | Settings |
+|---|---|
+| CI artifacts | A lifecycle rule that expires objects after 30 days and cleans up stale multipart uploads after 7 days |
+| Backups | Versioning, a 30-day trash and Object Lock (GOVERNANCE mode, 30-day default retention) |
+| Static website | A bucket policy that lets anyone read objects (`s3:GetObject` for `Principal: "*"`); writing still needs a key |
+| Data lake | Versioning with a 7-day trash |
+
+> [!WARNING]
+> In a bucket created with Backups, Object Lock keeps every version from being deleted or overwritten for 30 days after it is written. Only administrators with `s3:BypassGovernanceRetention` can make an exception. See [Object Lock](/object-lock/).
+
+## Protection
+
+The Protection page shows how well this server protects its data, as a level from 0 to 4.
+
+| Level | State |
+|---|---|
+| 0 | 1 node, 1 drive. No redundancy: a disk failure loses data |
+| 1 | 1 node, erasure-coded drives. Survives disk failures |
+| 2 | Erasure coding across nodes. Survives disk and node failures |
+| 3 | Plus the trash on every bucket and offsite replication. Also protects against mistakes and site outages |
+| 4 | Plus an immutable copy with Object Lock. Also protects against ransomware |
+
+Next steps at the bottom lists what raises the level. Buckets without a trash get an Enable (7 days) button that sets a 7-day trash at once. Other steps (more drives, replication, a configuration backup) are shown as the CLI commands to run.
+
+On multi-drive servers the page also shows each drive's state and free space, and the healing counters with the time of the last full check. `pinion status` in the CLI shows the same information.
+
+## Users
+
+Administrators only. The page lists the IAM users (access key, status, policies) and lets you:
+
+- **Add**: enter an access key (user name) in Add user, pick one policy and click Create. The secret key is generated and shown on this page only once; use Copy and store it somewhere safe.
+- **Disable or enable**: a disabled user's keys stop working.
+- **Delete**: remove the user.
+
+Groups, policy creation and service accounts are not in the Console; use `pinion admin` in the CLI (see [Users and permissions](/iam/)).
+
+## Approvals
+
+Administrators only. Writes by AI agents that run `pinion mcp --allow-write` wait until a person approves them. Pending requests are listed here; Approve and run executes the request with the agent's own permissions, and Reject drops it. Show all includes requests that were already run or rejected. See [AI agents](/ai-agents/).
+
+## About this server
+
+Shows the version, uptime, number of buckets and IAM users, protection level, commit, deployment ID, region, drives and whether development mode is on. Only administrators see the server details; other users see the name they are signed in as.
+
+## How requests are signed
+
+For every action from the browser, the Console server builds an S3 or admin API request, signs it with SigV4 using the signed-in user's key, and hands it to the S3 handler in the same process. As a result:
+
+- What a user can do in the Console is decided by their IAM policies and the bucket policies. A `readonly` user who tries to create a bucket gets the same `AccessDenied` as in the CLI, with a hint naming the permission that is missing.
+- Write hooks, event notifications, metrics and the audit log work as for any other client.
+- The source IP address is the browser's address.
+
+The Console API requires the `X-Pinion-Console` header on every request other than GET, which blocks cross-site request forgery (CSRF). The Console pages cannot be embedded in other sites (`X-Frame-Options: DENY`).
+
+## Disable the Console
+
+Start the server with either of these. The S3 API is not affected.
+
+```sh
+pinion server --console-address off
+PINION_BROWSER=off pinion server
+```
+
+The `Console` line disappears from the startup banner.
+
+## Run behind a reverse proxy
+
+The Console works behind a reverse proxy such as nginx. It has no proxy-specific settings, though (no path prefix and no handling of `X-Forwarded-*` headers), so keep the following in mind:
+
+- **Serve it at the root (`/`) of its own host name**, for example `https://console.example.com/`. The return address after single sign-on assumes `/`, so a sub-path such as `https://example.com/console/` is not supported.
+- **Pin the single sign-on redirect URI.** When the proxy terminates TLS, Pinion sees plain HTTP and builds an `http://` URI. Set `PINION_IDENTITY_OPENID_REDIRECT_URI=https://console.example.com/api/oidc/callback`.
+- **The cookie's `Secure` attribute** is set only when Pinion itself receives TLS. To encrypt the hop between the proxy and Pinion as well, configure TLS on Pinion too.
+- **The source IP address** is the proxy's address. The sign-in slowdown after failures and IP conditions in bucket policies see the proxy's address.
+- **Upload size**: a Console upload sends one file in one request. Raise the proxy's body size limit to the largest file you upload (at most 5 GiB).
+- **Several nodes**: sessions live in each server's memory, so when one name balances over the Consoles of several nodes, keep each user on the same node (sticky sessions).
+
+An nginx example:
+
+```text
+server {
+    listen 443 ssl;
+    server_name console.example.com;
+    ssl_certificate     /etc/nginx/tls/console.crt;
+    ssl_certificate_key /etc/nginx/tls/console.key;
+
+    client_max_body_size 5g;
+
+    location / {
+        proxy_pass http://127.0.0.1:9001;
+        proxy_set_header Host $host;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+## Limits
+
+- Uploads from the Console go one file at a time, up to 5 GiB per file (the limit of a single PUT). For larger files or whole folders, use the CLI (`pinion cp --recursive`, which switches to multipart upload automatically) or an SDK.
+- The object list shows up to 5,000 entries per prefix, History up to 2,000 versions, and Search 200 results per page.
+- Groups, policy creation, service accounts, replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `http://localhost:9001` does not open | Check that the banner has a `Console` line. If not, port 9001 was taken and the Console was disabled (the log says `the web console is disabled: its port is in use`). Choose another port with `--console-address` |
+| Cannot sign in | Check the root credentials in the startup banner or in `~/.pinion/credentials.json`. If the server was started with `PINION_ROOT_USER` and friends, use those values |
+| Actions fail with "Access Denied." | The user's policies lack the permission. Grant the permission named in the hint, for example with `pinion admin policy attach` |
+| No single sign-on button | Check that the server was started with `PINION_IDENTITY_OPENID_CONFIG_URL` |
+| "Your account has no Pinion policy" after single sign-on | Put the name of a policy that exists on the server in the token claim (`policy` by default), or set `PINION_IDENTITY_OPENID_ROLE_POLICY` |
+| Signed out after a server restart | Sessions are kept in memory. Sign in again |
+
+## Related
+
+- [Quickstart](/quickstart/)
+- [Users and permissions](/iam/)
+- [Protect data](/data-protection/)
+- [Object Lock](/object-lock/)
+- [AI agents](/ai-agents/)
+- [Operations](/operations/)
+- [Environment variable reference](/reference/environment/)

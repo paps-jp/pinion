@@ -1,0 +1,16 @@
+{
+  "sections": [
+    {"title": {"ja": "はじめに", "en": "Get started"},
+     "pages": ["quickstart", "install", "console", "client"]},
+    {"title": {"ja": "データを守る", "en": "Protect data"},
+     "pages": ["data-protection", "object-lock", "encryption", "replication"]},
+    {"title": {"ja": "運用", "en": "Operate"},
+     "pages": ["iam", "distributed", "operations"]},
+    {"title": {"ja": "つなぐ", "en": "Integrate"},
+     "pages": ["ci", "events", "plugins", "ai-agents"]},
+    {"title": {"ja": "移行と互換性", "en": "Migrate"},
+     "pages": ["migration", "compat"]},
+    {"title": {"ja": "リファレンス", "en": "Reference"},
+     "pages": ["reference/cli", "reference/environment", "reference/errors", "faq"]}
+  ]
+}

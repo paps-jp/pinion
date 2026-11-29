@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Builds the documentation site (site/, scripts/sitegen) and publishes it to
+# GitHub Pages: https://paps-jp.github.io/pinion/
+name: pages
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - scripts/sitegen/**
+      - docs/reference/**
+      - internal/version/**
+      - .github/workflows/pages.yml
+  pull_request:
+    paths:
+      - site/**
+      - scripts/sitegen/**
+      - docs/reference/**
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go run ./scripts/sitegen -out _site
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

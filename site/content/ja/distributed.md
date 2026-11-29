@@ -1,0 +1,435 @@
+---
+title: 分散構成
+description: 複数のドライブとノードにイレイジャーコーディングでデータを分けて保存し、ディスクやノードが壊れても読み書きを続けます。
+---
+
+1 台のドライブだけで動かすと、そのディスクが壊れたときにデータを失います。Pinion に 2 台以上のドライブを渡すと、データをイレイジャーコーディング（データを断片に分け、復元用のパリティを足して別々のドライブに置く方式）で保存し、決めた台数までドライブが壊れても読み書きを続けます。ドライブは 1 台のサーバーにまとめても、複数のノードに分けてもかまいません。このページでは、構成の決め方、起動の手順、容量の目安、自動修復、ドライブの交換、障害の練習を説明します。
+
+## 仕組み
+
+- **Erasure Set**：ドライブは 2〜16 台ずつの組（Erasure Set、以下 set）に分けます。set の大きさは、ドライブの台数を割り切れる 2〜16 のうち一番大きい数です。たとえば 8 台なら 8 台の set が 1 つ、32 台なら 16 台の set が 2 つです。
+- **配置**：オブジェクトはキーから決まる 1 つの set に入り、その set のすべてのドライブに断片を書きます。
+- **符号化**：データを 1 MiB ごとに Reed–Solomon で符号化します。set の大きさが N、パリティが P なら、N − P 個のデータ断片と P 個のパリティ断片になります。
+- **破損の検出**：断片のブロックごとに SHA-256 を付けます。読み出しで壊れたブロック（ビットロット）を見つけると、残りの断片から正しいデータを作って返し、修復の待ち行列に入れます。
+- **読み出しに必要な台数**：set のうち N − P 台が読めれば読み出せます。
+- **書き込みに必要な台数**：N − P 台です。ただしデータとパリティが同じ数（N = 2P）のときは、N − P + 1 台が必要です。
+
+足りないときは `ServiceUnavailable`（「Not enough drives are online to serve the request (quorum lost)」）を返します。
+
+## 1 台のサーバーで複数のドライブを使う
+
+1. ドライブを用意します。1 つのディスクに 1 つのディレクトリを割り当て、同じ容量のディスクをそろえます。オブジェクトは set の全ドライブに同じ大きさの断片を書くため、一番小さいドライブが先にいっぱいになります。
+2. ドライブを `{1...N}` の形でまとめて渡して起動します。
+
+   ```sh
+   pinion server /mnt/disk{1...4}
+   ```
+
+   ```text
+   Pinion {{version}}  (S3 compatible, MinIO compatible)
+     S3 API     : http://127.0.0.1:9000
+     Console    : http://127.0.0.1:9001
+     Data       : 4 drives, 1 set(s) of 4, EC:2 (/mnt/disk1 ...)
+     Root user  : admin
+     Credentials: /home/you/.pinion/credentials.json
+     Health     : http://127.0.0.1:9000/minio/health/ready
+     Protection : level 1 - erasure coded (EC:2): each set of 4 drives survives 2 drive failures
+   ```
+
+3. 状態を確かめます。
+
+   ```sh
+   pinion admin info local
+   ```
+
+   `erasure` に set の数・大きさ・パリティ、`driveStatus` にドライブごとのオンライン状態と空き容量が出ます。
+
+### ドライブの書き方
+
+| 書き方 | 展開されたもの |
+|---|---|
+| `/mnt/disk{1...4}` | `/mnt/disk1`、`/mnt/disk2`、`/mnt/disk3`、`/mnt/disk4` |
+| `/mnt/disk{01...16}` | `/mnt/disk01` 〜 `/mnt/disk16`（先頭の 0 の桁数を保ちます） |
+| `http://node{1...4}:9000/data{1...2}` | `node1` の `data1`、`data2`、`node2` の `data1`… の順の 8 個 |
+| `PINION_VOLUMES="/mnt/a /mnt/b"` | 引数の代わりに環境変数で渡せます（空白かカンマで区切ります。`MINIO_VOLUMES` も可） |
+
+> [!WARNING]
+> 一度フォーマットしたあとは、ドライブの一覧（台数と順番）を変えないでください。台数を変えると「only N of M drives agree on the pool layout」で起動を止めます。今のところ、あとからドライブを足して容量を増やすことはできません。大きくするときは新しい構成を作り、`pinion migrate run` でデータを移します。
+
+## パリティを決める
+
+パリティ（壊れてもよいドライブの台数）は、環境変数 `PINION_STORAGE_CLASS_STANDARD=EC:N`（`MINIO_STORAGE_CLASS_STANDARD` も可）で決めます。設定しないときは、set の大きさから次のように決まります。
+
+| set の大きさ | 既定のパリティ |
+|---|---|
+| 2〜3 台 | EC:1 |
+| 4〜5 台 | EC:2 |
+| 6〜7 台 | EC:3 |
+| 8 台以上 | EC:4 |
+
+- 指定できるのは 1 から set の大きさの半分までです（16 台の set なら EC:1〜EC:8）。範囲外だと「parity EC:N is invalid for sets of M drives」で起動を止めます。
+- 新しく書くオブジェクトに効きます。すでにあるオブジェクトは、書いたときのパリティのままです。
+- 複数ノードでは、全ノードで同じ値にします。
+
+```sh
+PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
+```
+
+## 容量の目安
+
+使える容量は、生の容量 ×（N − P）÷ N です。メタデータの分だけ、実際はこれより少し小さくなります。
+
+既定のパリティでの目安です（壊れてもよい台数は set ごと）。
+
+| ドライブ | set | パリティ | 使える割合 | 読み出しを続けられる故障 | 書き込みを続けられる故障 |
+|---|---|---|---:|---:|---:|
+| 2 | 2 台 × 1 | EC:1 | 50% | 1 台 | 0 台 |
+| 3 | 3 台 × 1 | EC:1 | 67% | 1 台 | 1 台 |
+| 4 | 4 台 × 1 | EC:2 | 50% | 2 台 | 1 台 |
+| 6 | 6 台 × 1 | EC:3 | 50% | 3 台 | 2 台 |
+| 8 | 8 台 × 1 | EC:4 | 50% | 4 台 | 3 台 |
+| 12 | 12 台 × 1 | EC:4 | 67% | 4 台 | 4 台 |
+| 16 | 16 台 × 1 | EC:4 | 75% | 4 台 | 4 台 |
+| 32 | 16 台 × 2 | EC:4 | 75% | 各 set 4 台 | 各 set 4 台 |
+
+16 台の set でパリティを変えたときの目安です。10 TB のドライブ 16 台（生の容量 160 TB）の場合を例にしています。
+
+| パリティ | データ断片 | 使える割合 | 使える容量 | 読み出しを続けられる故障 | 書き込みを続けられる故障 |
+|---|---:|---:|---:|---:|---:|
+| EC:2 | 14 | 87.5% | 140 TB | 2 台 | 2 台 |
+| EC:4 | 12 | 75% | 120 TB | 4 台 | 4 台 |
+| EC:6 | 10 | 62.5% | 100 TB | 6 台 | 6 台 |
+| EC:8 | 8 | 50% | 80 TB | 8 台 | 7 台 |
+
+> [!TIP]
+> 複数ノードでは、1 台のノードが止まると、そのノードのドライブがまとめて使えなくなります。1 つの set の中で 1 ノードが持つドライブの数が、パリティ以下になるようにしてください。たとえば 4 ノード × 4 ドライブ（16 台の set が 1 つ、EC:4）なら、1 ノードが止まっても読み書きを続けられます。
+
+## 複数のノードで動かす
+
+全ノードで同じコマンドを実行します。MinIO と同じ書き方です。
+
+1. 全ノードで、次の条件をそろえます。
+   - 同じエンドポイントの一覧を、同じ順番で渡します。
+   - 同じ `PINION_ROOT_USER` と `PINION_ROOT_PASSWORD` を設定します。ノード間のリクエストは、root の認証情報から作った鍵で署名します。
+   - SSE を使うなら、同じ `PINION_KMS_SECRET_KEY` を設定します。
+   - 時刻を NTP で合わせます。
+   - 一覧のポート番号と、`--address` で待ち受けるポートを同じにします（既定は 9000）。ノード同士がこのポートでつながるようにファイアウォールを開けます。
+2. 各ノードで起動します。
+
+   ```sh
+   export PINION_ROOT_USER=admin
+   export PINION_ROOT_PASSWORD='the-same-password-on-every-node'
+   pinion server http://node{1...4}:9000/data{1...4}
+   ```
+
+   ```text
+   Pinion {{version}}  (S3 compatible, MinIO compatible)
+     S3 API     : http://127.0.0.1:9000
+     Console    : http://127.0.0.1:9001
+     Data       : 16 drives, 1 set(s) of 16, EC:4 (/data1 ...)
+     Nodes      : 4 (this is node1, http://node1:9000)
+     Root user  : admin
+     Credentials: environment
+     Health     : http://127.0.0.1:9000/minio/health/ready
+     Protection : level 2 - erasure coded across 4 nodes (EC:4): each set of 16 drives survives 4 drive or node failures
+   ```
+
+3. 全ノードがそろうまで、各ノードは待ちます。その間、S3 のリクエストには `503` を返し、`/minio/health/ready` も `503` です。最初のノードが空のドライブをまとめてフォーマットし、ほかのノードはそれを待ちます。
+4. クライアントは、どのノードにつないでもかまいません。ロードバランサーで全ノードに振り分けるのが一般的です。
+
+- Pinion は、一覧のうちどれが自分かを、ホスト名（またはその IP アドレス）と待ち受けポートで判断します。見つからないと「none of the endpoints is this node」で止まります。
+- ノード間の通信は、S3 と同じポートの HTTP/2 です。TLS がなければ平文の HTTP/2（h2c）を使います。
+- ノードが止まっても、残りのドライブで読み書きを続けます。戻ってきたノードは、留守の間に書かれたデータを自動修復で取り込みます。
+
+### ノード間を TLS で守る
+
+1. 各ノードに、そのノードのホスト名を含む証明書を置きます（`public.crt` と `private.key`）。
+2. ほかのノードの証明書を発行した CA を `CAs/` に置きます。同じ証明書を全ノードで共有するなら不要です。
+
+   ```text
+   /etc/pinion/certs/
+     public.crt
+     private.key
+     CAs/
+       internal-ca.crt
+   ```
+
+3. エンドポイントを `https://` にして起動します。
+
+   ```sh
+   pinion server --certs-dir /etc/pinion/certs https://node{1...4}:9000/data{1...4}
+   ```
+
+ノードがほかのノードを呼ぶときは、OS の信頼する CA、自分自身の証明書、`CAs/` の CA で相手を検証します。証明書の置き方は [本番での運用](/operations/) の TLS の節を見てください。
+
+## pinion cluster で証明書を自動で配る
+
+証明書を手作業で用意しなくても、`pinion cluster` でクラスタ専用の CA を作り、ノードの証明書を自動で発行できます。ノード間の通信は相互 TLS（mTLS。両方が証明書を見せ合う方式）になり、クラスタの証明書を持たない相手からの内部 RPC は拒否します。
+
+1. 最初のノード（node1）でクラスタを作ります。
+
+   ```sh
+   pinion cluster init --advertise https://node1:9000 https://node{1...4}:9000/data{1...4}
+   ```
+
+   ```text
+   Cluster 9fd034fa63b2fcee131e52051f79c9d8 created in /home/you/.pinion/cluster (4 nodes, 16 drives).
+
+   1. Start this node:            pinion server
+   2. On every other node, run:   pinion cluster join pinion-join-eyJ1Ijoi... --advertise https://THAT-NODE:PORT
+      then:                       pinion server
+
+   The pool is formatted once all 4 nodes are up. The token is secret; `pinion cluster token` issues a new one.
+   ```
+
+2. node1 でサーバーを起動します。引数は要りません。ドライブの一覧、待ち受けポート、証明書はクラスタのディレクトリから読みます。
+
+   ```sh
+   pinion server
+   ```
+
+3. ほかの各ノードで、表示された参加トークンを使って参加し、起動します。参加には node1 のサーバーが動いている必要があります。
+
+   ```sh
+   pinion cluster join pinion-join-eyJ1Ijoi... --advertise https://node2:9000
+   pinion server
+   ```
+
+   ```text
+   Joined cluster 9fd034fa63b2fcee131e52051f79c9d8 as https://node2:9000. Start the node with: pinion server
+   ```
+
+4. 状態を確かめます。
+
+   ```sh
+   pinion cluster status local
+   ```
+
+   ```text
+   NODE                               ONLINE   METADATA
+   https://node1:9000                 true     voter      (answering)
+   https://node2:9000                 true     leader
+   https://node3:9000                 true     voter
+   https://node4:9000                 true     voter
+
+   metadata log: leader https://node2:9000, term 1, commit 1
+   ```
+
+| コマンド | 内容 |
+|---|---|
+| `pinion cluster init --advertise https://HOST:PORT ENDPOINT...` | CA とこのノードの証明書を作り、参加トークンを表示します。`--advertise` は `https://` が必須で、一覧の中のノードでなければなりません |
+| `pinion cluster join TOKEN --advertise https://HOST:PORT` | トークンの CA を確かめてから参加し、ノードの証明書を受け取ります |
+| `pinion cluster token` | 新しい参加トークンを発行します（CA のあるノードだけ）。前のトークンは使えなくなります |
+| `pinion cluster status ALIAS` | ノードの状態と、メタデータ（Raft）での役割を表示します |
+| `pinion cluster remove ALIAS NODE_URL` | ノードをメタデータの構成から外します |
+
+- どのサブコマンドも `--cluster-dir DIR`（`PINION_CLUSTER_DIR`、既定は `~/.pinion/cluster`）でディレクトリを変えられます。`pinion server --cluster-dir DIR` も同じです。
+- ディレクトリには `cluster.json`、`ca.crt`、`node.crt`、`node.key` が入ります。`ca.key`（CA の秘密鍵）は `init` したノードにだけあります。
+- 参加トークンには、CA の指紋と参加用の秘密が入っています。参加するノードは指紋で相手が本物のクラスタかを確かめ、クラスタは秘密で参加するノードを確かめます。参加できるのは、`init` で渡した一覧にあるノードだけです。
+
+> [!WARNING]
+> 参加トークンは、`pinion cluster token` で作り直すまで何度でも使えます。全ノードが参加したら、`pinion cluster token` を実行して前のトークンを無効にしてください。`ca.key` は、ノードの証明書を発行できる鍵です。バックアップを取り、ほかの人が読めないようにします。
+
+## クラスタのメタデータ（Raft）
+
+クラスタ全体で 1 つにそろえる必要がある小さな設定は、自前で実装した Raft（多数決で同じ記録を全ノードに残す仕組み）で複製します。
+
+- Raft に入るもの：IAM のデータ、クラスタのメンバー、KMS の鍵の名前、レプリケーションの送り先、AI エージェントの承認の依頼。
+- Raft に入らないもの：オブジェクトのデータとバケットの設定。これらはイレイジャーコーディングしたドライブに保存します。
+- 投票するノード（voter）は最大 5 台です。それより多いノードは learner（記録を受け取るだけ）になります。`pinion cluster join` で参加したノードは learner として入り、追いついたら voter が 5 台になるまで自動で昇格します。
+- IAM などを変えるには、voter の過半数が動いている必要があります。
+
+## ロック
+
+複数のノードが同じキーに同時に書くと、結果が食い違うおそれがあります。Pinion は、書き込みの前に過半数のノードからロック（期限付きの貸し出し）を取り、同じキーへの書き込みを 1 つずつ順に処理します。ロックは 30 秒の期限付きで、持っている間は自動で延長します。ロックを持ったノードが落ちても、期限が切れればほかのノードが取れます。
+
+## 自動修復（Heal）
+
+次の場合に、残りのドライブからデータを作り直します。
+
+- 書き込みの途中でドライブが落ちたとき、読み出しで壊れたブロックを見つけたとき：そのキーを修復の待ち行列に入れ、すぐに直します。直せなかったものは 30 秒ごとにやり直します。
+- 定期的な全体の確認：`PINION_HEAL_INTERVAL`（Go の期間の書き方、既定は `24h`）ごとに、全オブジェクトを確認します。`0` で止められます（待ち行列での修復は続きます）。複数ノードでは最初のノードが行います。
+- 空のドライブに交換して起動したとき：その set の全体の修復をすぐに始めます。
+
+手で修復するときは `pinion admin heal` を使います。
+
+```sh
+pinion admin heal local --dry-run          # 直さずに、何が壊れているかだけを見る
+pinion admin heal local --deep             # 全ブロックを読んで検査し、直す
+pinion admin heal local/photos/2026/       # バケットや prefix に絞る
+pinion admin heal local --status           # 実行中、または最後のジョブの状態
+```
+
+```text
+heal finished: 7 objects checked (healed=7)
+  healed   ci-artifacts/builds/b1.bin
+  healed   www/index.html
+```
+
+| フラグ | 意味 |
+|---|---|
+| `--dry-run` | 直さずに報告だけします |
+| `--deep` | すべてのブロックを読んで SHA-256 を確かめます。付けないときは、ファイルの有無と大きさだけを確かめます |
+| `--no-wait` | ジョブを始めたらすぐに戻ります。`--status` で進み具合を見ます |
+| `--status` | 実行中、または最後のジョブの結果を表示します |
+
+結果の状態は `ok`（問題なし）、`healed`（直した）、`damaged`（壊れているが直していない）、`failed`（健全なドライブが足りず直せない）、`removed`（途中で止まった書き込みの残りを消した）です。`failed` があると終了コードは 1 になります。同時に動かせるジョブは 1 つだけです。
+
+### 読むだけの検査（pinion verify）
+
+`pinion verify` は全ブロックを読んで、ビットロットや欠けがないかを調べます。何も書き換えません。
+
+```sh
+pinion verify local
+```
+
+```text
+verify finished: 7 objects checked (ok=7)
+All checked data is intact.
+```
+
+- 壊れたものがあると一覧を表示し、終了コード 1 で終わります。直すには `pinion admin heal` を実行します。
+- `--no-deep` を付けると、ブロックを読まずにファイルの有無と大きさだけを確かめます。
+- 1 ドライブの構成でも、MD5 で破損を調べられます。ただし直すことはできません。
+
+## ドライブを交換する
+
+1. `pinion admin info local` の `driveStatus` か、メトリクスの `pinion_drive_online` で、止まったドライブを確かめます。
+2. そのドライブがあるノードの `pinion server` を止めます。
+3. ディスクを交換し、前と同じパスにマウントします。中身は空にします。
+4. `pinion server` を前と同じ引数で起動します。空のドライブは交換用としてフォーマットされ、起動時の表示に出ます。
+
+   ```text
+     New drive  : /mnt/disk3 (empty; formatted as a replacement, needs healing)
+   ```
+
+5. その set の全体の修復が自動で始まります。終わったら `pinion verify local` で確かめます。急ぐときは `pinion admin heal local` を手で実行してもかまいません。
+
+## 状態を確かめる
+
+| 方法 | わかること |
+|---|---|
+| `pinion admin info ALIAS` | set の構成、ドライブごとのオンライン状態と空き、修復の件数、ノードの一覧 |
+| `pinion cluster status ALIAS` | ノードのオンライン状態と Raft での役割（leader・voter・learner） |
+| `pinion status ALIAS` | 保護レベル（0〜4）と、次にやること |
+| Console の「保護レベル」 | 保護レベルとドライブの状態 |
+| メトリクス | `pinion_drive_online`、`pinion_drive_free_bytes`、`pinion_drive_total_bytes`（[本番での運用](/operations/)） |
+
+保護レベルは、1 ドライブなら 0、1 台のサーバーでのイレイジャーコーディングなら 1、複数ノードなら 2 です。全バケットでゴミ箱とレプリケーションを有効にすると 3、さらに Object Lock を使うと 4 になります。詳しくは [データを守る](/data-protection/) を見てください。
+
+## 障害の練習（chaos）
+
+本番の前に、ドライブが壊れたときの動きを手元で確かめられます。`pinion dev` は、1 つのプロセスの中で複数ノードのクラスタを起動します。ノードごとに別のポートを使い、本物と同じ内部 RPC で通信します。
+
+1. 4 ノード × 4 ドライブのクラスタを起動します。
+
+   ```sh
+   pinion dev --nodes 4 --drives 4
+   ```
+
+   ```text
+   Pinion {{version}} dev cluster: 4 node(s) x 4 drive(s), 1 set(s) of 16, EC:4
+     node1      : http://127.0.0.1:9000
+     node2      : http://127.0.0.1:52754
+     node3      : http://127.0.0.1:52755
+     node4      : http://127.0.0.1:52756
+     Console    : http://127.0.0.1:9001
+     Data       : /tmp/pinion-dev-cluster-1227983062 (deleted on exit)
+     Root user  : pinionadmin / pinionadmin
+     Try        : pinion mb local/demo && pinion cp FILE local/demo/
+                  pinion chaos kill-drive local node2/d1   # then read the file again
+                  pinion verify local && pinion admin heal local
+   ```
+
+2. データを書き、ドライブを止めても読めることを確かめます。
+
+   ```sh
+   pinion mb local/demo
+   pinion cp ./photo.jpg local/demo/
+   pinion chaos kill-drive local node2/d1
+   pinion cat local/demo/photo.jpg > /dev/null && echo "still readable"
+   ```
+
+3. ドライブのデータを壊し、検査と修復を試します。
+
+   ```sh
+   pinion chaos revive local node2/d1
+   pinion chaos corrupt local node3/d2
+   pinion verify local          # damaged が見つかり、終了コード 1
+   pinion admin heal local --deep
+   pinion verify local          # All checked data is intact.
+   ```
+
+| `pinion dev` のフラグ | 既定 | 意味 |
+|---|---|---|
+| `--nodes N` | 4 | ノードの数（1〜32） |
+| `--drives N` | 4 | 1 ノードあたりのドライブ数（1〜16）。全体で 2 台以上が必要です |
+| `--address ADDR` | `127.0.0.1:9000` | node1 の待ち受け先。ほかのノードは空いているポートを使います |
+| `--console-address ADDR` | `127.0.0.1:9001` | Console の待ち受け先。`off` で無効 |
+| `--data DIR` | 一時ディレクトリ | データの置き場所。指定すると終了しても残します |
+| `--no-alias` | なし | alias `local` を登録しません |
+
+| `pinion chaos` のサブコマンド | 内容 |
+|---|---|
+| `kill-drive ALIAS DRIVE` | ドライブを止めます（読み書きでエラーを返します） |
+| `slow-drive ALIAS DRIVE [--delay 500ms]` | ドライブの操作を遅くします（既定 500ms） |
+| `corrupt ALIAS DRIVE [--count 10]` | ドライブの断片ファイルを壊します（既定 10 個） |
+| `revive ALIAS DRIVE` | 元に戻します |
+| `status ALIAS` | 全ドライブの状態を表示します |
+
+`DRIVE` は `d3`（1 ノードの 3 台目）、`node2/d1`（node2 の 1 台目）、またはエンドポイントそのものです。
+
+障害の注入は、`--dev` で起動したサーバーか、`PINION_CHAOS=1` を設定したサーバーでだけ使えます。`pinion server --dev /tmp/d{1...4}` でも 1 ノードで練習できます。
+
+> [!CAUTION]
+> `PINION_CHAOS=1` を本番で設定しないでください。`admin:Chaos` を持つ人が、ドライブを止めたりデータを壊したりできるようになります。
+
+## 1 ドライブ構成のディスク形式と制限
+
+1 台のドライブで動かすサーバー（`pinion server /data`）は、イレイジャーコーディングとは別の形式（形式 v3）で保存します。
+
+```text
+<data>/
+  .pinion.sys/format.json      形式と版
+  .pinion.sys/tmp/             書き込み途中の一時ファイル（起動時に消す）
+  .pinion.sys/multipart/       マルチパートのアップロード中のパート
+  .pinion.sys/config/          IAM、KMS、レプリケーション、承認などの設定
+  buckets/bkt-<name>/bucket.json                          バケットの設定
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json  キーの全バージョン
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>     データ
+  buckets/bkt-<name>/index/                               キーの索引
+```
+
+- オブジェクトの正本は `meta.json` です。`index/` の索引（並べたキーの一覧）は `meta.json` から作り直せる写しで、これがあるため起動時に全部の `meta.json` を読み直さずに済み、メモリもキーの数に比例して増えません。
+- 形式 v2 のドライブは、開いたときに一度だけ v3 に上げます。元には戻りません。v3 を知らない古い Pinion は、v3 のドライブを開くのを拒みます。
+
+制限は次のとおりです。
+
+- 冗長性がありません。ディスクが壊れるとデータを失います（保護レベル 0）。
+- `pinion verify` で破損を見つけられますが、直せません。別の場所のコピーから戻します。
+- あとからドライブを足して、イレイジャーコーディングの構成に変えることはできません。1 ドライブのデータディレクトリを複数ドライブの一覧に入れると、「the drive belongs to a single-drive deployment」で起動を止めます。新しい構成を作り、`pinion migrate run` で S3 API 経由でコピーします。
+
+詳しい形式は [docs/disk-format.md](https://github.com/paps-jp/pinion/blob/main/docs/disk-format.md) にあります。
+
+## トラブルシューティング
+
+| メッセージ | 原因と対処 |
+|---|---|
+| `N drives cannot be divided into erasure sets of 2 to 16 drives` | 台数が 2〜16 のどれでも割り切れません（17 台など）。4、6、8、12、16 台のように割り切れる台数にします |
+| `parity EC:N is invalid for sets of M drives (1 to K)` | `PINION_STORAGE_CLASS_STANDARD` が範囲外です |
+| `none of the endpoints is this node` | このノードのホスト名とポートが一覧にありません。`--address` のポートと、ホスト名の名前解決を確かめます |
+| `endpoints A and B both resolve to this node` | 一覧の 2 つのホストが、どちらもこのノードを指しています |
+| `only N of M drives agree on the pool layout` | ドライブの一覧や順番が、フォーマットしたときと違います |
+| `the drive belongs to a single-drive deployment` | 1 ドライブ構成のディレクトリを複数ドライブで使おうとしています。`pinion migrate run` で移します |
+| 起動時に `waiting for the other nodes` が続く | ほかのノードがまだ起動していないか、つながりません。ポート、ファイアウォール、root の認証情報が全ノードで同じかを確かめます |
+| S3 が `ServiceUnavailable`（quorum lost） | 読み書きに必要な台数のドライブが動いていません。`pinion admin info` で止まったドライブを確かめて戻します |
+| `join refused ... invalid join secret` | トークンが古くなっています。CA のあるノードで `pinion cluster token` を実行して新しいトークンを使います |
+
+## 関連
+
+- [データを守る](/data-protection/)：ゴミ箱、時刻を指定した復元、保護レベル
+- [レプリケーション](/replication/)：別の拠点へのコピー
+- [本番での運用](/operations/)：TLS、メトリクス、ヘルスチェック
+- [ユーザーと権限](/iam/)
+- [MinIO からの移行](/migration/)
+- [CLI リファレンス](/reference/cli/)、[環境変数](/reference/environment/)

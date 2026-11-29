@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Documentation site in Japanese and English (https://paps-jp.github.io/pinion/), built from `site/` by `scripts/sitegen` (standard library only) and published by the `pages` workflow; the README links to it and to the released binaries and image.
+- MinIO takeover conversion: the parts of converted multipart objects now record their MD5 (part ETag). A deep `pinion verify` checks the parts converted by earlier versions against the multipart ETag instead of reporting them as bitrot.
+- MinIO takeover conversion: pausing or restarting while a bucket's last keys waited for their delayed removal no longer ends the bucket with MinIO files left behind; an interrupted pass is always followed by a full pass (`recheck` in `convert.json`).
+- Console: the setup wizard's "Backups" card mentions the Object Lock it enables. Docker image: `EXPOSE 9000 9001`. CLI reference: the usage of `encrypt`, `lock`, `retention`, `legalhold` and `dev` (it showed constant names).
+
 ## v1.0.0-rc.8
 
 - Single-drive sets: the key index WAL no longer holds its lock during the fsync of every record; concurrent writers of a bucket share one fsync (group commit). Writes and the MinIO takeover conversion no longer queue behind one fsync at a time (about 2.4 times the logging throughput with 8 writers on an SSD).
