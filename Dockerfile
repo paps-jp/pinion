@@ -8,7 +8,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=v1.0.0-rc.2
+ARG VERSION=v1.0.0-rc.3
 ARG COMMIT=unknown
 ARG TARGETOS
 ARG TARGETARCH

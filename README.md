@@ -7,7 +7,7 @@
 - CI 向けの機能を最初から入れています（dev モード、起動時のバケット作成、`pinion wait`、GitHub Action、JSON 出力）。
 - ライセンスは `MIT OR Apache-2.0` です。誰でも自由に使えて、フォークしてかまいません。
 
-> 状態：**v1.0.0-rc.2（P2：1.0 の候補版。マルチドライブ・分散構成、Object Lock、暗号化、レプリケーション、OIDC/STS、プラグインと SDK）**。S3 互換性の詳細は [docs/compat.md](docs/compat.md)、設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
+> 状態：**v1.0.0-rc.3（P2：1.0 の候補版。マルチドライブ・分散構成、Object Lock、暗号化、レプリケーション、OIDC/STS、プラグインと SDK）**。S3 互換性の詳細は [docs/compat.md](docs/compat.md)、設計と今後の計画は [docs/design-study.md](docs/design-study.md) にあります。
 
 ## クイックスタート
 

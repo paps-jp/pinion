@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.3
 
 - MinIO takeover: `pinion server DIR --minio-takeover MINIO_DRIVES` serves a stopped MinIO deployment in place (`internal/storage/overlay`). Its objects are read where they are, in MinIO's format, and every change goes to the Pinion data directory. Before a MinIO key is first changed, its versions are copied unchanged (IDs, dates, ETags, metadata, Object Lock); unversioned overwrites and deletes of plain objects only record a whiteout. Listings merge both sides in key order. Buckets are imported with their settings on the first start. The MinIO files are never written, so MinIO can be started again on them.
 - `pinion minio check DRIVE...` reads a sample (or all) of a MinIO deployment and reports the formats, encrypted or compressed objects, keys below another key, ETag mismatches and the IAM entries to recreate. Read-only; MinIO may keep running.
