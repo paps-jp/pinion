@@ -10,4 +10,5 @@ sdk/go/examples/kms-file/kms-file
 Cargo.lock
 /minio-observe/
 /s3-tests-results/
+/bench-results/
 /_site/

@@ -35,6 +35,9 @@ jobs:
       - name: S3 suite on a MinIO takeover
         if: runner.os == 'Linux'
         run: PINION_TEST_TAKEOVER=1 go test -race -count=1 ./internal/s3/
+      - name: benchmarks run (one iteration each, no timing)
+        if: runner.os == 'Linux'
+        run: go test -run '^$' -bench . -benchtime 1x -short ./...
 
   sdk-go:
     runs-on: ubuntu-latest

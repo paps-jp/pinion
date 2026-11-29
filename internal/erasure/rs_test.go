@@ -185,26 +185,3 @@ func TestStreamWriterFailures(t *testing.T) {
 		t.Fatalf("want ErrTooFewShards, got %v", err)
 	}
 }
-
-func BenchmarkEncode8x4(b *testing.B) {
-	c, _ := New(8, 4)
-	data := make([]byte, BlockSize)
-	shards := c.Split(data)
-	b.SetBytes(BlockSize)
-	for i := 0; i < b.N; i++ {
-		c.Encode(shards)
-	}
-}
-
-func BenchmarkReconstruct8x4(b *testing.B) {
-	c, _ := New(8, 4)
-	data := make([]byte, BlockSize)
-	shards := c.Split(data)
-	c.Encode(shards)
-	b.SetBytes(BlockSize)
-	for i := 0; i < b.N; i++ {
-		cp := append([][]byte(nil), shards...)
-		cp[0], cp[3], cp[5], cp[7] = nil, nil, nil, nil
-		c.ReconstructData(cp)
-	}
-}

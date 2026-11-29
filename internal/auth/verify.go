@@ -216,7 +216,7 @@ func (v *Verifier) verifyHeader(r *http.Request, authz string) (*Result, error) 
 	canon := CanonicalRequest(r.Method, CanonicalURI(r.URL.Path), CanonicalQuery(r.URL.Query(), ""),
 		CanonicalHeaders(r, pa.signedHeaders), pa.signedHeaders, payload)
 	scope := pa.date + "/" + pa.region + "/" + pa.service + "/" + scopeTerminator
-	key := SigningKey(creds.SecretKey, pa.date, pa.region, pa.service)
+	key := cachedSigningKey(creds.SecretKey, pa.date, pa.region, pa.service)
 	want := Sign(key, StringToSign(t, scope, canon))
 	if !hmac.Equal([]byte(want), []byte(pa.signature)) {
 		return nil, s3err.SignatureDoesNotMatch
@@ -304,7 +304,7 @@ func (v *Verifier) verifyPresigned(r *http.Request) (*Result, error) {
 	canon := CanonicalRequest(r.Method, CanonicalURI(r.URL.Path), CanonicalQuery(q, "X-Amz-Signature"),
 		CanonicalHeaders(r, signed), signed, payload)
 	scope := pa.date + "/" + pa.region + "/" + pa.service + "/" + scopeTerminator
-	key := SigningKey(creds.SecretKey, pa.date, pa.region, pa.service)
+	key := cachedSigningKey(creds.SecretKey, pa.date, pa.region, pa.service)
 	want := Sign(key, StringToSign(t, scope, canon))
 	if !hmac.Equal([]byte(want), []byte(q.Get("X-Amz-Signature"))) {
 		return nil, s3err.SignatureDoesNotMatch

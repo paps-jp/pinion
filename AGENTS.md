@@ -43,6 +43,7 @@ Design rationale and roadmap: `docs/design-study.md` (Japanese).
 | `internal/storage/disk` | single-drive set backend (format v2) |
 | `internal/storage/erasure` | erasure-coded set backend on N drives (format v3): quorum metadata, shard files, multipart |
 | `internal/storage/objmeta` | meta.json model, versioning rules and the listing index shared by the backends |
+| `internal/storage/storagebench` | benchmark suite shared by the backends (imported from `_test.go` only) |
 | `internal/storage/drive` | `Drive` interface (file operations) and the local implementation |
 | `internal/storage/drive` (remote.go) | drives of other nodes over the internal RPC; `Service` exposes local drives |
 | `internal/rpc` | internal RPC: gRPC-compatible framing over HTTP/2 (TLS or h2c), HMAC-signed requests |
@@ -90,7 +91,14 @@ gofmt -l .                 # must print nothing
 docker build -t pinion:dev .
 (cd sdk/go && go test ./...)   # Go SDK (separate module); sdk/ts: npm test; sdk/rust: cargo test
 scripts/s3-tests.sh        # ceph/s3-tests in Docker; update docs/compat.md with the result
+go test -run '^$' -bench . -benchmem -count 6 ./internal/erasure/ ./internal/auth/ ./internal/storage/disk/ ./internal/storage/erasure/ ./internal/s3/
+scripts/bench.sh           # warp load test in Docker (DRIVES=4 for an erasure set); see docs/performance.md
 ```
+
+Performance changes: run the Go benchmarks before and after with `-count 6`
+and compare them with `benchstat`; put the numbers in the commit message or
+CHANGELOG entry. The backend workloads live in `internal/storage/storagebench`
+so both backends are measured the same way.
 
 ## How to add an S3 operation
 

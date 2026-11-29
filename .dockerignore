@@ -2,3 +2,4 @@ bin/
 .git/
 docs/
 *.exe
+bench-results/

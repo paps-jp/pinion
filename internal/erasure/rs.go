@@ -15,6 +15,7 @@
 package erasure
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync"
@@ -77,33 +78,6 @@ func pow(a byte, n int) byte {
 		return 0
 	}
 	return gfExp[(int(gfLog[a])*n)%255]
-}
-
-// mulAdd computes out ^= c*in.
-func mulAdd(out, in []byte, c byte) {
-	if c == 0 {
-		return
-	}
-	if c == 1 {
-		for i, v := range in {
-			out[i] ^= v
-		}
-		return
-	}
-	t := &gfMul[c]
-	out = out[:len(in)]
-	for i, v := range in {
-		out[i] ^= t[v]
-	}
-}
-
-// mulSet computes out = c*in.
-func mulSet(out, in []byte, c byte) {
-	t := &gfMul[c]
-	out = out[:len(in)]
-	for i, v := range in {
-		out[i] = t[v]
-	}
 }
 
 // ---------------------------------------------------------------- matrices
@@ -238,14 +212,7 @@ func (c *Coder) Encode(shards [][]byte) error {
 			return ErrShardSize
 		}
 	}
-	for p := 0; p < c.m; p++ {
-		row := c.enc[c.k+p]
-		out := shards[c.k+p]
-		mulSet(out, shards[0], row[0])
-		for j := 1; j < c.k; j++ {
-			mulAdd(out, shards[j], row[j])
-		}
-	}
+	codeRows(c.enc[c.k:], shards[:c.k], shards[c.k:])
 	return nil
 }
 
@@ -253,15 +220,17 @@ func (c *Coder) Encode(shards [][]byte) error {
 // is false when present is given) in place. At least k shards must be
 // available. Missing shards are allocated.
 func (c *Coder) Reconstruct(shards [][]byte) error {
-	return c.reconstruct(shards, true)
+	return c.reconstruct(shards, true, nil)
 }
 
 // ReconstructData rebuilds only missing data shards (indexes < k).
 func (c *Coder) ReconstructData(shards [][]byte) error {
-	return c.reconstruct(shards, false)
+	return c.reconstruct(shards, false, nil)
 }
 
-func (c *Coder) reconstruct(shards [][]byte, parity bool) error {
+// reconstruct rebuilds the missing shards. spare (k+m entries, or nil)
+// provides reusable buffers for them; entries are grown as needed.
+func (c *Coder) reconstruct(shards [][]byte, parity bool, spare [][]byte) error {
 	n := c.k + c.m
 	if len(shards) != n {
 		return fmt.Errorf("erasure: got %d shards, want %d", len(shards), n)
@@ -295,32 +264,45 @@ func (c *Coder) reconstruct(shards [][]byte, parity bool) error {
 		if err != nil {
 			return err
 		}
-		for i := 0; i < c.k; i++ {
-			if shards[i] != nil {
-				continue
-			}
-			out := make([]byte, size)
-			for j, r := range rows {
-				mulAdd(out, shards[r], dm[i][j])
-			}
-			shards[i] = out
+		ins := make([][]byte, len(rows))
+		for j, r := range rows {
+			ins[j] = shards[r]
 		}
+		var coef, outs [][]byte
+		for i := 0; i < c.k; i++ {
+			if shards[i] == nil {
+				coef = append(coef, dm[i])
+				shards[i] = spareBuf(spare, i, size)
+				outs = append(outs, shards[i])
+			}
+		}
+		codeRows(coef, ins, outs)
 	}
 	if !parity {
 		return nil
 	}
+	var coef, outs [][]byte
 	for p := c.k; p < n; p++ {
-		if shards[p] != nil {
-			continue
+		if shards[p] == nil {
+			coef = append(coef, c.enc[p])
+			shards[p] = spareBuf(spare, p, size)
+			outs = append(outs, shards[p])
 		}
-		out := make([]byte, size)
-		row := c.enc[p]
-		for j := 0; j < c.k; j++ {
-			mulAdd(out, shards[j], row[j])
-		}
-		shards[p] = out
 	}
+	codeRows(coef, shards[:c.k], outs)
 	return nil
+}
+
+// spareBuf returns spare[i] resized to size bytes (allocating it when it is
+// too small), or a new buffer when spare is nil.
+func spareBuf(spare [][]byte, i, size int) []byte {
+	if spare == nil {
+		return make([]byte, size)
+	}
+	if cap(spare[i]) < size {
+		spare[i] = make([]byte, size)
+	}
+	return spare[i][:size]
 }
 
 // decodeMatrix returns the inverse of the encoding rows that are present.
@@ -361,20 +343,17 @@ func (c *Coder) Verify(shards [][]byte) (bool, error) {
 		return false, fmt.Errorf("erasure: got %d shards, want %d", len(shards), c.k+c.m)
 	}
 	size := len(shards[0])
-	tmp := make([]byte, size)
-	for p := 0; p < c.m; p++ {
+	tmp := make([][]byte, c.m)
+	for p := range tmp {
 		if len(shards[c.k+p]) != size {
 			return false, ErrShardSize
 		}
-		row := c.enc[c.k+p]
-		mulSet(tmp, shards[0], row[0])
-		for j := 1; j < c.k; j++ {
-			mulAdd(tmp, shards[j], row[j])
-		}
-		for i := range tmp {
-			if tmp[i] != shards[c.k+p][i] {
-				return false, nil
-			}
+		tmp[p] = make([]byte, size)
+	}
+	codeRows(c.enc[c.k:], shards[:c.k], tmp)
+	for p := range tmp {
+		if !bytes.Equal(tmp[p], shards[c.k+p]) {
+			return false, nil
 		}
 	}
 	return true, nil
