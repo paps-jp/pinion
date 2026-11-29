@@ -327,7 +327,7 @@ docs                         Enabled      7d         off                    fals
 scratch                      off          off        off                    false
 
 Next steps:
-  - pinion lock set local/docs governance:30d   (versions cannot be deleted for 30 days: ransomware protection)   (keeps deleted/overwritten data recoverable)
+  - pinion lock set local/docs governance:30d   (versions cannot be deleted for 30 days: ransomware protection)
   - pinion trash enable local/scratch --days 7d   (keeps deleted/overwritten data recoverable)
   - run the server on 4 or more drives for erasure coding (pinion server /data{1...4}), or keep an offsite copy: pinion migrate run local OTHER --versions all
   - back up IAM and bucket settings: pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS

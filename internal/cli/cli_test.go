@@ -334,6 +334,12 @@ func TestCLITrashRestoreStatus(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"trashDays":7`) || !strings.Contains(out, "pinion trash enable t/plain") {
 		t.Fatalf("status: %s", out)
 	}
+	code, out, _ = run(t, env, "status", "t")
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "(keeps deleted/overwritten data recoverable)") != strings.Contains(line, "pinion trash enable") {
+			t.Fatalf("status next steps: %s", out)
+		}
+	}
 	if code, _, errs := run(t, env, "lifecycle", "run", "t"); code != 0 {
 		t.Fatalf("lifecycle run: %s", errs)
 	}

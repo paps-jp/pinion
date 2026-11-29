@@ -349,7 +349,7 @@ func runStatus(a *App, args []string) error {
 			row.Public = strings.Contains(string(body), "<IsPublic>true</IsPublic>")
 		}
 		if days == 0 {
-			row.Next = append(row.Next, fmt.Sprintf("pinion trash enable %s/%s --days 7d", t.Alias, b.Name))
+			row.Next = append(row.Next, fmt.Sprintf("pinion trash enable %s/%s --days 7d   (keeps deleted/overwritten data recoverable)", t.Alias, b.Name))
 		}
 		if row.Lock == "off" && v == "Enabled" {
 			row.Next = append(row.Next, fmt.Sprintf("pinion lock set %s/%s governance:30d   (versions cannot be deleted for 30 days: ransomware protection)", t.Alias, b.Name))
@@ -382,7 +382,7 @@ func runStatus(a *App, args []string) error {
 	fmt.Fprintln(a.Stdout, "\nNext steps:")
 	for _, r := range rows {
 		for _, n := range r.Next {
-			fmt.Fprintf(a.Stdout, "  - %s   (keeps deleted/overwritten data recoverable)\n", n)
+			fmt.Fprintf(a.Stdout, "  - %s\n", n)
 		}
 	}
 	for _, n := range next {
