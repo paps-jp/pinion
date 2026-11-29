@@ -50,7 +50,7 @@
           "name": {"type": "string"},
           "versioning": {"enum": ["enabled", "suspended"]},
           "trash": {"type": "string", "description": "Keep deleted and overwritten data for this long, e.g. 7d (enables versioning)."},
-          "lock": {"type": "string", "pattern": "^(?i)(governance|compliance):[0-9]+[dy]?$", "description": "Object Lock with a default retention (WORM), e.g. governance:30d or compliance:1y. Enables versioning; cannot be turned off."},
+          "lock": {"type": "string", "pattern": "^([Gg][Oo][Vv][Ee][Rr][Nn][Aa][Nn][Cc][Ee]|[Cc][Oo][Mm][Pp][Ll][Ii][Aa][Nn][Cc][Ee]):[0-9]+[dy]?$", "description": "Object Lock with a default retention (WORM), e.g. governance:30d or compliance:1y. Enables versioning; cannot be turned off."},
           "lifecycle": {
             "type": "array",
             "items": {
@@ -83,7 +83,21 @@
           "policy": {
             "oneOf": [{"enum": ["private", "public-read"]}, {"type": "object", "description": "Bucket policy document"}]
           },
-          "publicRead": {"type": "array", "items": {"type": "string"}, "description": "Prefixes anyone may read."}
+          "publicRead": {"type": "array", "items": {"type": "string"}, "description": "Prefixes anyone may read."},
+          "notifications": {
+            "type": "array",
+            "description": "Bucket event notifications to targets configured on the server (replaces all rules of the bucket; an empty list removes them).",
+            "items": {
+              "type": "object", "required": ["target", "events"], "additionalProperties": false,
+              "properties": {
+                "id": {"type": "string"},
+                "target": {"type": "string", "description": "Target ID (e.g. ci) or ARN (e.g. arn:pinion:sqs::ci:webhook)."},
+                "events": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "put, delete, tag, lifecycle, or full event names such as s3:ObjectCreated:*."},
+                "prefix": {"type": "string"},
+                "suffix": {"type": "string"}
+              }
+            }
+          }
         }
       }
     }
