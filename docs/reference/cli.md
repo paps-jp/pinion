@@ -71,7 +71,7 @@ pinion stat ALIAS/BUCKET/KEY...
 Manage server aliases.
 
 ```
-pinion alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] | alias ls | alias rm NAME
+pinion alias set NAME URL ACCESS_KEY SECRET_KEY [--ca FILE] [--region REGION] | alias ls | alias rm NAME
 ```
 
 ## pinion admin

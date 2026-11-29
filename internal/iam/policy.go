@@ -188,7 +188,7 @@ func (st *Statement) matches(req Request) bool {
 		return false
 	}
 	for op, body := range st.Condition {
-		if !evalCondition(op, body, req.Conditions) {
+		if !evalCondition(op, body, req.Conditions, req.Vars) {
 			return false
 		}
 	}
@@ -237,6 +237,23 @@ func expandVars(p string, vars map[string]string) string {
 		p = strings.ReplaceAll(p, "${"+k+"}", v)
 	}
 	return p
+}
+
+// expandAll substitutes policy variables in values (a copy when any has one).
+func expandAll(values []string, vars map[string]string) []string {
+	var out []string
+	for i, v := range values {
+		if e := expandVars(v, vars); e != v {
+			if out == nil {
+				out = append([]string{}, values...)
+			}
+			out[i] = e
+		}
+	}
+	if out == nil {
+		return values
+	}
+	return out
 }
 
 // Wildcard matches s against pattern with '*' (any run) and '?' (one byte).
@@ -297,7 +314,10 @@ func parseOperator(op string) (name string, ifExists bool, ok bool) {
 	return "", false, false
 }
 
-func evalCondition(op string, body CondBody, ctx map[string][]string) bool {
+// evalCondition evaluates one condition operator. Policy variables
+// (${aws:username}) are substituted in the values of string operators, as
+// in AWS.
+func evalCondition(op string, body CondBody, ctx map[string][]string, vars map[string]string) bool {
 	name, ifExists, _ := parseOperator(op)
 	for key, want := range body {
 		got, present := lookupFold(ctx, key)
@@ -317,6 +337,9 @@ func evalCondition(op string, body CondBody, ctx map[string][]string) bool {
 				continue
 			}
 			return false
+		}
+		if strings.HasPrefix(name, "String") {
+			want = expandAll(want, vars)
 		}
 		if !condValues(name, want, got) {
 			return false

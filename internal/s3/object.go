@@ -492,13 +492,19 @@ func (q *request) deleteObject() error {
 	q.setVersionHeader(h, "X-Amz-Version-Id", res.VersionID)
 	q.w.WriteHeader(http.StatusNoContent)
 	if err == nil {
-		name := "s3:ObjectRemoved:Delete"
-		if res.DeleteMarker && q.versionID() == "" {
-			name = "s3:ObjectRemoved:DeleteMarkerCreated"
-		}
-		q.emit(name, storage.ObjectInfo{Key: q.key, VersionID: res.VersionID})
+		q.emit(deleteEventName(res, q.versionID()), storage.ObjectInfo{Key: q.key, VersionID: res.VersionID})
 	}
 	return nil
+}
+
+// deleteEventName is the event of a delete: a delete without a version ID
+// that adds a delete marker is s3:ObjectRemoved:DeleteMarkerCreated, every
+// other delete s3:ObjectRemoved:Delete.
+func deleteEventName(res storage.DeleteResult, versionID string) string {
+	if res.DeleteMarker && versionID == "" {
+		return "s3:ObjectRemoved:DeleteMarkerCreated"
+	}
+	return "s3:ObjectRemoved:Delete"
 }
 
 // parseCopySource parses x-amz-copy-source ("/bucket/key" or "bucket/key",

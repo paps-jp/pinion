@@ -304,6 +304,8 @@ Describe buckets, policies, users and groups in `pinion.yaml` and keep it in Git
            maxAge: 3600
    ```
 
+   A bucket can also list `notifications`: rules that send its events to targets configured on the server (`target`, `events` such as `put` or `delete`, and optionally `id`, `prefix`, `suffix`; see [Event notifications and hooks](/events/)). The list replaces every rule of the bucket.
+
 2. Look at the differences (nothing is changed).
 
    ```sh

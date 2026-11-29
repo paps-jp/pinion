@@ -101,7 +101,8 @@ type Config struct {
 	HealInterval time.Duration
 	RootUser     string
 	RootPassword string
-	// RootPasswordOld re-encrypts IAM data after a root password change.
+	// RootPasswordOld re-encrypts the IAM data, the replication targets and
+	// the approval requests after a root password change.
 	RootPasswordOld string
 	Region          string
 	Domains         []string
@@ -353,15 +354,19 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		MetricsAuth:      cfg.MetricsAuth,
 		MetricsToken:     cfg.MetricsToken,
 	}
+	rootKey := rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}
 	var tstore replication.TargetStore
 	if cl != nil {
-		tstore = raftTargetStore{c: cl, secret: cfg.RootPassword}
+		tstore = raftTargetStore{c: cl, key: rootKey, reseal: &resealer{log: cfg.Log}}
 	} else {
 		var paths []string
 		for _, r := range lay.roots {
 			paths = append(paths, filepath.Join(r, ".pinion.sys", "config", "replication.json"))
 		}
-		tstore = &fileTargetStore{paths: paths, secret: cfg.RootPassword}
+		tstore = &fileTargetStore{paths: paths, key: rootKey, log: cfg.Log}
+	}
+	if cfg.RootPasswordOld != "" {
+		_, _ = tstore.Targets() // re-encrypts targets sealed with the old root password
 	}
 	repl := replication.New(replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
 		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff})
@@ -409,7 +414,10 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	} else if cfg.KMSPlugin != "" {
 		return nil, errors.New("PINION_KMS_PLUGIN needs PINION_PLUGINS_DIR")
 	}
-	if len(notifyTargets) > 0 {
+	// With a plugins directory, the notifier exists even without targets:
+	// event-target/v1 plugins loaded later (pinion plugin reload, plugin
+	// dev) are added to it.
+	if len(notifyTargets) > 0 || in.Plugins != nil {
 		n, err := notify.New(notify.Options{Dir: filepath.Join(root, ".pinion.sys", "events"), Targets: notifyTargets,
 			Layer: layer, Region: cfg.Region, Log: cfg.Log, BackoffBase: cfg.NotifyBackoff, MaxAttempts: cfg.NotifyMaxAttempts})
 		if err != nil {
@@ -418,6 +426,16 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		in.Notifier = n
 		h.Events = ext.MultiSink{h.Events, n}
 		h.NotifyTargets = n.Known
+		if pm := in.Plugins; pm != nil {
+			pm.Loaded = func(man *plugin.Manifest) {
+				if man.API != "event-target/v1" {
+					return
+				}
+				if err := n.AddTarget(pm.EventTarget(man.Name)); err != nil {
+					cfg.Log.Warn("plugin not registered as a notification target", "plugin", man.Name, "err", err)
+				}
+			}
+		}
 	}
 	scanner.Events = h.Events
 	adm := &admin.Handler{Layer: layer, IAM: store, Log: cfg.Log, Lifecycle: scanner, Info: func(ctx context.Context) map[string]any {
@@ -446,6 +464,14 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 			dirs = append(dirs, filepath.Join(r, ".pinion.sys", "config", "approvals"))
 		}
 		apb = fileApprovals{dirs: dirs}
+	}
+	if cfg.RootPasswordOld != "" {
+		rb := &resealingApprovals{Backend: apb, key: rootKey, log: cfg.Log}
+		if cl != nil {
+			rb.reseal = &resealer{log: cfg.Log}
+		}
+		_, _ = rb.Load() // re-encrypts requests sealed with the old root password
+		apb = rb
 	}
 	in.Approvals = in.newApprovals(cfg, apb)
 	adm.Approvals = in.Approvals

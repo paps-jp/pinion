@@ -37,6 +37,10 @@ const ManifestFile = "pinion-plugin.yaml"
 type Manager struct {
 	Dir string
 	Log *slog.Logger
+	// Loaded, when set, is called after each plugin is loaded or reloaded
+	// (the server registers event-target/v1 plugins loaded after the start).
+	// Set it before the manager is used concurrently.
+	Loaded func(man *Manifest)
 
 	mu      sync.RWMutex
 	plugins map[string]Plugin
@@ -118,6 +122,9 @@ func (m *Manager) loadPlugin(dir string) error {
 		_ = old.Close()
 	}
 	m.Log.Info("plugin loaded", "name", man.Name, "version", man.Version, "api", man.API, "runtime", man.Runtime)
+	if m.Loaded != nil {
+		m.Loaded(man)
+	}
 	return nil
 }
 
@@ -302,12 +309,17 @@ func (m *Manager) Transform(ctx context.Context, name string, req TransformReque
 func (m *Manager) EventTargets() []notify.Target {
 	var out []notify.Target
 	for _, p := range m.byAPI("event-target/v1") {
-		name := p.Manifest().Name
-		out = append(out, notify.Target{ID: name, Type: notify.TypePlugin, Deliver: func(ctx context.Context, payload []byte) error {
-			return m.deliver(ctx, name, payload)
-		}})
+		out = append(out, m.EventTarget(p.Manifest().Name))
 	}
 	return out
+}
+
+// EventTarget returns the notification target of the event-target/v1
+// plugin name.
+func (m *Manager) EventTarget(name string) notify.Target {
+	return notify.Target{ID: name, Type: notify.TypePlugin, Deliver: func(ctx context.Context, payload []byte) error {
+		return m.deliver(ctx, name, payload)
+	}}
 }
 
 type s3Record struct {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -110,6 +111,48 @@ func (b raftApprovals) Delete(id string) error {
 	return b.c.deleteMeta(ctx, approvalPrefix+id)
 }
 
+// resealingApprovals re-seals, with the current root password, the requests
+// it loads that were sealed with the previous one (PINION_ROOT_PASSWORD_OLD).
+type resealingApprovals struct {
+	approval.Backend
+	key    rootSealer
+	log    *slog.Logger
+	reseal *resealer // in the background (cluster metadata); nil: at once
+}
+
+func (b *resealingApprovals) Load() (map[string][]byte, error) {
+	all, err := b.Backend.Load()
+	if err != nil {
+		return all, err
+	}
+	stale := map[string][]byte{}
+	for id, raw := range all {
+		if pt, old, err := b.key.open(raw); err == nil && old {
+			stale[id] = pt
+		}
+	}
+	if len(stale) == 0 {
+		return all, nil
+	}
+	work := func(context.Context) error {
+		var errs error
+		for id, pt := range stale {
+			ct, err := b.key.seal(pt)
+			if err == nil {
+				err = b.Backend.Put(id, ct)
+			}
+			errs = errors.Join(errs, err)
+		}
+		return errs
+	}
+	if b.reseal != nil {
+		b.reseal.start("approval requests", work)
+	} else {
+		logReseal(b.log, "approval requests", work(context.Background()))
+	}
+	return all, nil
+}
+
 // inProcessTransport sends client requests straight into a handler.
 type inProcessTransport struct {
 	h      http.Handler
@@ -148,7 +191,10 @@ func (in *Instance) newApprovals(cfg Config, backend approval.Backend) *approval
 	return &approval.Manager{
 		Backend: backend,
 		Seal:    func(p []byte) ([]byte, error) { return iam.Seal(p, cfg.RootPassword) },
-		Open:    func(c []byte) ([]byte, error) { return iam.OpenSealed(c, cfg.RootPassword) },
+		Open: func(c []byte) ([]byte, error) {
+			pt, _, err := rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}.open(c)
+			return pt, err
+		},
 		Exec: func(ctx context.Context, r approval.Request) (string, error) {
 			op, ok := mcp.FindWriteOp(r.Tool)
 			if !ok {

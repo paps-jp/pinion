@@ -173,12 +173,9 @@ pinion replicate ls local/prod
 
 ## How deletes are handled
 
-With `--delete-markers`, the delete marker created by a delete without a version on the source is sent to the destination as a delete. Without it, objects deleted on the source stay on the destination.
+With `--delete-markers`, the delete marker created by a delete without a version on the source is sent to the destination as a delete. Without it, objects deleted on the source stay on the destination. This applies both to single DeleteObject requests (such as `aws s3api delete-object`) and to DeleteObjects, which deletes many keys in one request (used by `pinion rm` and `aws s3 rm --recursive`).
 
 Deletes with a `versionId` (permanent deletes of a version) and deletes made by lifecycle rules or the trash are not replicated. The destination keeps a record of data removed on the source. To clean up old data on the destination too, set up the trash or lifecycle rules on the destination bucket.
-
-> [!WARNING]
-> In this release, delete markers created by DeleteObjects, which deletes many keys in one request (used by `pinion rm` and `aws s3 rm --recursive`), are not replicated, even with `--delete-markers`. Delete markers created by single DeleteObject requests (such as `aws s3api delete-object`) are.
 
 ## Destination credentials
 
@@ -186,10 +183,9 @@ Deletes with a `versionId` (permanent deletes of a version) and deletes made by 
 
 When the destination key changes, update the alias with `pinion alias set`, then run `pinion replicate add` again with the same `--id`. A target with the same ID is replaced.
 
-> [!CAUTION]
-> In this release, changing the root password (even when starting with `PINION_ROOT_PASSWORD_OLD`) makes the stored destination credentials unreadable. The targets disappear and replication stops, and neither `replicate add` nor `replicate target rm` can repair it. Check the impact before changing the root password on a server that replicates.
+When the root password is changed, start the server once with the old one in `PINION_ROOT_PASSWORD_OLD` (see [IAM](/iam/)); the stored destination credentials are encrypted again with the new password, like the IAM data.
 
-To replicate to an AWS S3 bucket outside `us-east-1`, add the region to the alias in the CLI configuration file (`~/.pinion/config.json`), such as `"region": "ap-northeast-1"`, before running `replicate add`. Without it, requests are signed for `us-east-1`.
+To replicate to an AWS S3 bucket outside `us-east-1`, register the destination alias with its region, such as `pinion alias set aws https://s3.ap-northeast-1.amazonaws.com AK SK --region ap-northeast-1`, before running `replicate add`. Without it, requests are signed for `us-east-1`.
 
 ## Queue and retries
 
@@ -238,8 +234,8 @@ Removed replication target dr-prod-copy.
 | `cannot reach ... with these credentials` | The source server cannot reach the destination, or the key lacks permissions. Check that the destination bucket exists and that the URL is reachable from the source server |
 | `QUEUED` and `LAG` keep growing | The destination is down or the key does not work. Look at the `last error:` line of `pinion replicate status` |
 | `pinion verify --replica` reports `missing` | Not sent yet, or the object predates the rule. Run `pinion replicate resync` and check `pinion replicate status` |
-| Deletes do not reach the destination | Check that `--delete-markers` was given. Deletes made with DeleteObjects are not replicated in this release |
-| `No replication targets.` is shown and replication stopped | The root password may have been changed (see the caution above) |
+| Deletes do not reach the destination | Check that `--delete-markers` was given. Deletes with a `versionId` are never replicated |
+| `No replication targets.` is shown and replication stopped | The root password may have been changed without `PINION_ROOT_PASSWORD_OLD`. Start once with the old password in it |
 
 ## Related
 

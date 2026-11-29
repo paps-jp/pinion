@@ -69,7 +69,7 @@ pinion: Error: load IAM data: IAM data cannot be decrypted with the current root
 ```
 
 > [!CAUTION]
-> パスワードを変えると、発行済みの一時的な鍵（STS と Console のサインイン）はすべて使えなくなります。また `PINION_ROOT_PASSWORD_OLD` で暗号化し直すのは IAM のデータだけです。レプリケーションの送り先の認証情報など、ほかにも root のパスワードで暗号化して保存しているものがあります。変えたあとは `pinion replicate status` で送り先を確認し、読めなくなっていれば登録し直してください。
+> パスワードを変えると、発行済みの一時的な鍵（STS と Console のサインイン）はすべて使えなくなります。`PINION_ROOT_PASSWORD_OLD` を付けて起動すると、root のパスワードで暗号化して保存しているもの（IAM のデータ、レプリケーションの送り先の認証情報、AI エージェントの承認リクエスト）をすべて暗号化し直します。
 
 ## ユーザーを作る
 
@@ -237,10 +237,18 @@ enabled   devs                 members: alice,bob,carol  policies: readwrite,dia
 
 ### ポリシー変数
 
-`Resource` と `NotResource` の中では、`${aws:username}` と `${aws:userid}` がリクエストしたユーザーの名前に置き換わります。サービスアカウントでは親のユーザー名、OpenID Connect の一時的な鍵ではセッション名（[OpenID Connect](#openid-connect-でシングルサインオンする)）になります。
+`Resource` と `NotResource`、文字列の条件（`StringEquals`、`StringLike` など `String...` の演算子）の値の中では、`${aws:username}` と `${aws:userid}` がリクエストしたユーザーの名前に置き換わります。サービスアカウントでは親のユーザー名、OpenID Connect の一時的な鍵ではセッション名（[OpenID Connect](#openid-connect-でシングルサインオンする)）になります。
 
-> [!WARNING]
-> 変数は `Condition` の値の中では置き換わりません。`"s3:prefix": ["${aws:username}/*"]` と書いても、文字どおりの `${aws:username}/*` と比べます。フォルダーごとに一覧を絞りたいときは、条件の値にユーザー名を直接書いたポリシーを人ごとに作ってください。
+たとえば次の文で、どのユーザーも `home` バケットの自分のフォルダーだけを一覧できるようにできます。
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:ListBucket"],
+  "Resource": ["arn:aws:s3:::home"],
+  "Condition": {"StringLike": {"s3:prefix": ["${aws:username}/*"]}}
+}
+```
 
 ### 管理操作の権限
 
@@ -552,7 +560,6 @@ curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "admin:$ROOT_PASSWORD" \
 | `AccessDenied` で hint が「is not allowed to ...」 | どのポリシーも許可していません。hint の操作名とリソースを許すポリシーを付けます |
 | `AccessDenied` で hint が「is explicitly denied ...」 | どこかの `Deny` に当てはまっています。ユーザーのポリシー、グループのポリシー、バケットポリシーを確かめます |
 | 匿名のリクエストが `AccessDenied` | バケットポリシーで `Principal: "*"` に許可していません。一覧（`s3:ListBucket`）は `public-read` でも許可しません |
-| `${aws:username}` を使った条件が効かない | 変数は `Condition` の値では置き換わりません（[ポリシー変数](#ポリシー変数)） |
 | `PolicyInUse` | ポリシーがユーザーかグループに付いています。`pinion admin policy detach` で外してから削除します |
 | `BuiltinPolicy` | 組み込みポリシーは変えられません。別の名前で作ります |
 | 起動時に `IAM data cannot be decrypted` | root のパスワードを変えました。`PINION_ROOT_PASSWORD_OLD` を付けて一度起動します |

@@ -148,6 +148,31 @@ func TestPluginsThroughS3(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPost, "/plugins/reload?name=guard", nil, nil, &st); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
+	// An event-target/v1 plugin added after the start is a notification
+	// target once the plugins are reloaded, without a restart.
+	late := filepath.Join(plugins, "late")
+	os.MkdirAll(late, 0o755)
+	os.WriteFile(filepath.Join(late, "guest.wasm"), bin, 0o644)
+	os.WriteFile(filepath.Join(late, "pinion-plugin.yaml"), []byte("name: late\nversion: 1.0.0\nruntime: wasm\nentry: guest.wasm\napi: event-target/v1\n"), 0o644)
+	lateXML := `<NotificationConfiguration><QueueConfiguration><Queue>arn:pinion:sqs::late:plugin</Queue><Event>s3:ObjectCreated:*</Event></QueueConfiguration></NotificationConfiguration>`
+	if err := adm.PutNotification(ctx, "other", []byte(lateXML)); err == nil {
+		t.Fatal("notification to a plugin not loaded yet was accepted")
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/plugins/reload", nil, nil, &st); err != nil {
+		t.Fatalf("reload all: %v", err)
+	}
+	if err := adm.PutNotification(ctx, "other", []byte(lateXML)); err != nil {
+		t.Fatalf("notification to a reloaded plugin: %v", err)
+	}
+	if _, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("other"), Key: aws.String("late.jpg"), Body: strings.NewReader("jpg")}); err != nil {
+		t.Fatal(err)
+	}
+	for !strings.Contains(logs.String(), "event late.jpg") {
+		if time.Now().After(deadline.Add(10 * time.Second)) {
+			t.Fatalf("the plugin added later was not called:\n%s", logs.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func TestKMSPlugin(t *testing.T) {

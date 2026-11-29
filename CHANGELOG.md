@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- DeleteObjects (used by `pinion rm` and `aws s3 rm --recursive`) emits `s3:ObjectRemoved:DeleteMarkerCreated` when it creates a delete marker, as DeleteObject does, instead of `s3:ObjectRemoved:Delete`. Notifications carry the right event name, and replication with `--delete-markers` now sends these delete markers.
+- Root password change: starting with `PINION_ROOT_PASSWORD_OLD` re-encrypts the credentials of replication targets and the approval requests of AI agents too, not only the IAM data. Before, the targets became unreadable and replication stopped.
+- IAM policies: `${aws:username}` and `${aws:userid}` are substituted in the values of string conditions (`StringEquals`, `StringLike`, ...) as in AWS, not only in `Resource` and `NotResource`, so `"s3:prefix": ["${aws:username}/*"]` matches.
+- `pinion status`: the note "(keeps deleted/overwritten data recoverable)" is shown on the `pinion trash enable` suggestion (and in its `--output json` text) instead of on every bucket suggestion, including the Object Lock one.
+- Plugins: an `event-target/v1` plugin becomes a notification target when it is loaded, including by `pinion plugin reload` and `pinion plugin dev`, without a restart. Before, only the plugins loaded at the start were targets, and the ARN suggested by `pinion plugin dev` did not exist.
+- `docs/schema/pinion.schema.json`: buckets accept `notifications`, which `pinion apply` reads but the schema rejected, and the `lock` pattern no longer uses `(?i)`, which is not valid in JSON Schema (ECMA-262) regular expressions. A test keeps the schema in step with the fields `pinion apply` reads.
+- README: the `pinion cluster init` join token is not one-time; it can be used for any number of joins until `pinion cluster token` replaces it (as the documentation site says). Run `pinion cluster token` once every node has joined.
+- `pinion alias set --region REGION` sets the region requests are signed for (before, only by editing `config.json`); `pinion alias ls` shows it.
 - Documentation site in Japanese and English (https://paps-jp.github.io/pinion/), built from `site/` by `scripts/sitegen` (standard library only) and published by the `pages` workflow; the README links to it and to the released binaries and image.
 - MinIO takeover conversion: the parts of converted multipart objects now record their MD5 (part ETag). A deep `pinion verify` checks the parts converted by earlier versions against the multipart ETag instead of reporting them as bitrot.
 - MinIO takeover conversion: pausing or restarting while a bucket's last keys waited for their delayed removal no longer ends the bucket with MinIO files left behind; an interrupted pass is always followed by a full pass (`recheck` in `convert.json`).
