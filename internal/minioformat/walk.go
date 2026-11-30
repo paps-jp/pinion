@@ -79,7 +79,9 @@ func (d *Deployment) walkDir(bucket, dir, prefix, after string, fn func(string) 
 	start := sort.Search(len(items), func(i int) bool {
 		it := items[i]
 		if it.subtree { // the subtree holds keys > after unless it sorts before after entirely
-			return it.sortKey > after || strings.HasPrefix(after, it.sortKey)
+			// after = sortKey+"\xff..." (a seek past the subtree) is past
+			// every key in it: 0xFF never appears in UTF-8.
+			return it.sortKey > after || strings.HasPrefix(after, it.sortKey) && !strings.HasPrefix(after[len(it.sortKey):], "\xff")
 		}
 		return it.sortKey > after
 	})

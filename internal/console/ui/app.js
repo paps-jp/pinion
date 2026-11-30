@@ -27,6 +27,9 @@ const I18N = {
     "objects.empty": "オブジェクトはありません。", "objects.drop": "ここにファイルをドロップするか、",
     "objects.choose": "ファイルを選ぶ", "objects.uploading": "{n} 件をアップロード中…", "objects.uploaded": "{n} 件をアップロードしました",
     "objects.truncated": "件数が多いため、一部だけを表示しています。prefix で絞り込んでください。",
+    "objects.more": "さらに表示", "objects.loading": "読み込み中…", preview: "プレビュー", close: "閉じる",
+    "preview.prev": "前のファイル", "preview.next": "次のファイル", "preview.cut": "先頭の {n} だけを表示しています。",
+    "preview.failed": "プレビューできませんでした。",
     "objects.deleted": "削除しました", "objects.marker": "削除マーカー", "objects.latest": "最新",
     "trash.title": "ゴミ箱", "trash.desc": "削除・上書きしたデータを指定した日数だけ残します（バージョニングを有効にします）。",
     "trash.apply": "設定", "trash.disable": "無効にする", "trash.saved": "ゴミ箱の設定を保存しました",
@@ -86,6 +89,9 @@ const I18N = {
     "objects.empty": "No objects.", "objects.drop": "Drop files here, or ",
     "objects.choose": "choose files", "objects.uploading": "Uploading {n} file(s)…", "objects.uploaded": "Uploaded {n} file(s)",
     "objects.truncated": "Too many entries; showing the first ones. Narrow down with a prefix.",
+    "objects.more": "Show more", "objects.loading": "Loading…", preview: "Preview", close: "Close",
+    "preview.prev": "Previous file", "preview.next": "Next file", "preview.cut": "Showing the first {n} only.",
+    "preview.failed": "The file could not be previewed.",
     "objects.deleted": "Deleted", "objects.marker": "delete marker", "objects.latest": "latest",
     "trash.title": "Trash", "trash.desc": "Keep deleted and overwritten data for the given number of days (enables versioning).",
     "trash.apply": "Apply", "trash.disable": "Disable", "trash.saved": "Trash settings saved",
@@ -224,6 +230,12 @@ const ICONS = {
   history: ["M3 12a9 9 0 1 0 3-6.7L3 8", "M3 3v5h5M12 7v5l3 3"],
   upload: ["M12 21V9M7 14l5-5 5 5M5 3h14"],
   logout: ["M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"],
+  image: ["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z", "M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z", "m21 15-5-5L5 21"],
+  film: ["M4 4h16v16H4z", "M8 4v16M16 4v16M4 8h4M4 16h4M16 8h4M16 16h4"],
+  music: ["M9 18V5l12-2v13", "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"],
+  close: ["M18 6 6 18M6 6l12 12"],
+  left: ["m15 18-6-6 6-6"],
+  right: ["m9 18 6-6-6-6"],
 };
 
 function icon(name) {
@@ -416,32 +428,53 @@ async function viewBucket(main, bucket, prefix) {
     h("button", { type: "submit" }, t("search.button")),
     h("button", { type: "button", class: "ghost", onclick: () => { sq.value = ""; results.replaceChildren(); } }, t("search.clear"))), results);
 
-  const data = await api("GET", "/buckets/" + enc(bucket) + "/objects?prefix=" + enc(prefix));
   const tbody = h("tbody");
-  for (const p of data.prefixes) {
-    const rest = p.slice(prefix.length);
-    tbody.append(h("tr", {}, h("td", {}, h("a", { class: "name", href: "#/b/" + enc(bucket) + "/" + p.split("/").map(enc).join("/") }, icon("folder"), rest)),
-      h("td", { class: "num" }), h("td", { class: "hide-sm" }), h("td", {})));
-  }
-  for (const o of data.objects) {
-    const dl = "api/buckets/" + enc(bucket) + "/download?key=" + enc(o.key);
-    const histRow = h("tr", { hidden: true });
-    tbody.append(h("tr", {},
-      h("td", {}, h("span", { class: "name mono" }, icon("file"), o.key.slice(prefix.length))),
-      h("td", { class: "num" }, fmtSize(o.size)),
-      h("td", { class: "hide-sm" }, fmtDate(o.lastModified)),
-      h("td", { class: "num" }, h("div", { class: "row" },
-        h("a", { href: dl, download: "" }, t("download")),
-        h("button", { class: "ghost", onclick: () => toggleVersions(histRow, o.key) }, t("versions")),
-        h("button", { class: "danger", onclick: async () => {
-          if (!confirm(t("confirm.object", { key: o.key }))) return;
-          try { await api("DELETE", "/buckets/" + enc(bucket) + "/objects?key=" + enc(o.key)); toast(t("objects.deleted")); render(); } catch (e) { showErr(e); }
-        } }, t("delete"))))), histRow);
-  }
+  const files = []; // the previewable files listed so far, for previous/next
+  const listBase = "/buckets/" + enc(bucket) + "/objects?prefix=" + enc(prefix);
+  const more = h("button", { class: "ghost", hidden: true }, t("objects.more"));
+  const addRows = (data) => {
+    for (const p of data.prefixes) {
+      const rest = p.slice(prefix.length);
+      tbody.append(h("tr", {}, h("td", {}, h("a", { class: "name", href: "#/b/" + enc(bucket) + "/" + p.split("/").map(enc).join("/") }, icon("folder"), rest)),
+        h("td", { class: "num" }), h("td", { class: "hide-sm" }), h("td", {})));
+    }
+    for (const o of data.objects) {
+      const dl = "api/buckets/" + enc(bucket) + "/download?key=" + enc(o.key);
+      const kind = previewKind(o.key);
+      const item = { bucket, key: o.key, size: o.size };
+      if (kind) files.push(item);
+      const histRow = h("tr", { hidden: true });
+      const label = [icon(kindIcon(kind)), o.key.slice(prefix.length)];
+      tbody.append(h("tr", {},
+        h("td", {}, kind
+          ? h("a", { class: "name mono", href: "#", title: t("preview"), onclick: (ev) => { ev.preventDefault(); openPreview(item, files); } }, label)
+          : h("span", { class: "name mono" }, label)),
+        h("td", { class: "num" }, fmtSize(o.size)),
+        h("td", { class: "hide-sm" }, fmtDate(o.lastModified)),
+        h("td", { class: "num" }, h("div", { class: "row" },
+          kind ? h("button", { class: "ghost", onclick: () => openPreview(item, files) }, t("preview")) : "",
+          h("a", { href: dl, download: "" }, t("download")),
+          h("button", { class: "ghost", onclick: () => toggleVersions(histRow, o.key) }, t("versions")),
+          h("button", { class: "danger", onclick: async () => {
+            if (!confirm(t("confirm.object", { key: o.key }))) return;
+            try { await api("DELETE", "/buckets/" + enc(bucket) + "/objects?key=" + enc(o.key)); toast(t("objects.deleted")); render(); } catch (e) { showErr(e); }
+          } }, t("delete"))))), histRow);
+    }
+    more.hidden = !data.truncated || !data.next;
+    more.onclick = async () => {
+      more.disabled = true; more.textContent = t("objects.loading");
+      try { addRows(await api("GET", listBase + "&after=" + enc(data.next))); } catch (e) { showErr(e); }
+      more.disabled = false; more.textContent = t("objects.more");
+    };
+  };
+  const loading = h("p", { class: "muted" }, t("objects.loading"));
+  panel.append(loading);
+  const data = await api("GET", listBase);
+  loading.remove();
   if (!data.prefixes.length && !data.objects.length) panel.append(h("p", { class: "muted" }, t("objects.empty")));
   else panel.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", { class: "num" }, t("col.size")),
-    h("th", { class: "hide-sm" }, t("col.modified")), h("th", {}))), tbody));
-  if (data.truncated) panel.append(h("p", { class: "hint" }, t("objects.truncated")));
+    h("th", { class: "hide-sm" }, t("col.modified")), h("th", {}))), tbody), h("div", { class: "more" }, more));
+  addRows(data);
   panel.append(drop);
 
   async function toggleVersions(row, key) {
@@ -591,6 +624,77 @@ async function viewUsers(main) {
   } }, h("h2", {}, t("users.add")), h("div", { class: "row" }, ak, pol, h("button", { type: "submit" }, t("create.submit"))), result));
 }
 
+// ---------------------------------------------------------------- preview
+
+// The extensions previewed (the server serves them with a fixed type; keep
+// in step with previewTypes and textExts in console.go).
+const PREVIEW = {
+  image: "jpg jpeg png gif webp avif bmp ico svg",
+  video: "mp4 m4v webm ogv mov",
+  audio: "mp3 m4a aac wav ogg oga opus flac",
+  pdf: "pdf",
+  text: "txt text log md markdown csv tsv json jsonl ndjson xml yaml yml toml ini conf cfg env html htm css js mjs ts tsx jsx go py rb rs java kt c h cc cpp hpp cs php sh bash zsh ps1 bat sql graphql proto tf hcl dockerfile makefile gitignore properties srt vtt",
+};
+const previewExt = {};
+for (const [kind, exts] of Object.entries(PREVIEW)) for (const e of exts.split(" ")) previewExt[e] = kind;
+const TEXT_MAX = 256 * 1024;
+
+function previewKind(key) {
+  const name = key.slice(key.lastIndexOf("/") + 1).toLowerCase();
+  return previewExt[name.slice(name.lastIndexOf(".") + 1)] || "";
+}
+function kindIcon(kind) { return { image: "image", video: "film", audio: "music" }[kind] || "file"; }
+
+// openPreview shows a file in a dialog; list holds the files of the page
+// for the previous/next buttons and the arrow keys.
+function openPreview(item, list) {
+  let dlg = $("#preview");
+  if (!dlg) {
+    dlg = h("dialog", { id: "preview", class: "preview", tabindex: "-1" });
+    dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });
+    dlg.addEventListener("close", () => dlg.replaceChildren());
+    document.body.append(dlg);
+  }
+  let i = list.indexOf(item);
+  const show = (it) => {
+    const url = "api/buckets/" + enc(it.bucket) + "/download?key=" + enc(it.key);
+    const kind = previewKind(it.key);
+    const body = h("div", { class: "pv-body" });
+    const step = (d) => { if (i >= 0 && list[i + d]) { i += d; show(list[i]); } };
+    const nav = (d, ic, label) => h("button", { class: "ghost icon", title: label, "aria-label": label, disabled: !(i >= 0 && list[i + d]), onclick: () => step(d) }, icon(ic));
+    dlg.onkeydown = (ev) => {
+      if (ev.key === "ArrowLeft") { ev.preventDefault(); step(-1); }
+      if (ev.key === "ArrowRight") { ev.preventDefault(); step(1); }
+    };
+    dlg.replaceChildren(
+      h("header", { class: "pv-head" },
+        h("span", { class: "pv-name mono", title: it.key }, it.key),
+        h("span", { class: "muted pv-size" }, fmtSize(it.size)),
+        list.length > 1 ? [nav(-1, "left", t("preview.prev")), nav(1, "right", t("preview.next"))] : "",
+        h("a", { class: "btn ghost", href: url, download: "" }, icon("download"), t("download")),
+        h("button", { class: "ghost icon", title: t("close"), "aria-label": t("close"), onclick: () => dlg.close() }, icon("close"))),
+      body);
+    if (dlg.open) dlg.focus(); // the arrow keys keep working after the buttons are replaced
+    const src = url + "&inline=1";
+    const failed = () => body.replaceChildren(h("p", { class: "error" }, t("preview.failed")));
+    if (kind === "image") body.append(h("img", { src, alt: it.key, onerror: failed }));
+    else if (kind === "video") body.append(h("video", { src, controls: true, autoplay: true, onerror: failed }));
+    else if (kind === "audio") body.append(h("audio", { src, controls: true, autoplay: true, onerror: failed }));
+    else if (kind === "pdf") body.append(h("iframe", { src, title: it.key }));
+    else {
+      const pre = h("pre", { class: "pv-text" }, t("objects.loading"));
+      body.append(pre);
+      fetch(src, { headers: { Range: "bytes=0-" + (TEXT_MAX - 1) }, credentials: "same-origin" }).then(async (r) => {
+        if (!r.ok) throw new Error();
+        pre.textContent = new TextDecoder().decode(await r.arrayBuffer());
+        if (it.size > TEXT_MAX) body.append(h("p", { class: "hint" }, t("preview.cut", { n: fmtSize(TEXT_MAX) })));
+      }).catch(failed);
+    }
+  };
+  show(item);
+  if (!dlg.open) dlg.showModal();
+}
+
 // searchTable renders search hits (with a bucket column when searching
 // every bucket).
 function searchTable(objects, withBucket) {
@@ -598,7 +702,9 @@ function searchTable(objects, withBucket) {
   for (const o of objects) {
     tb.append(h("tr", {},
       withBucket ? h("td", {}, h("a", { class: "name", href: "#/b/" + enc(o.bucket) + "/" }, icon("bucket"), o.bucket)) : "",
-      h("td", {}, h("span", { class: "name mono" }, icon("file"), o.key)), h("td", { class: "num" }, fmtSize(o.size)),
+      h("td", {}, previewKind(o.key)
+        ? h("a", { class: "name mono", href: "#", title: t("preview"), onclick: (ev) => { ev.preventDefault(); openPreview({ bucket: o.bucket, key: o.key, size: o.size }, []); } }, icon(kindIcon(previewKind(o.key))), o.key)
+        : h("span", { class: "name mono" }, icon("file"), o.key)), h("td", { class: "num" }, fmtSize(o.size)),
       h("td", { class: "hide-sm" }, fmtDate(o.modified)),
       h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
       h("td", { class: "num" }, h("a", { href: "api/buckets/" + enc(o.bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));

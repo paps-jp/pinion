@@ -485,12 +485,20 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 	q := r.URL.Query()
 	switch {
 	case op == "objects" && r.Method == http.MethodGet:
+		// One page at a time: the UI asks for the next one with after=next.
 		var objs []client.Object
 		var prefixes []string
-		err := c.List(ctx, bucket, q.Get("prefix"), "/", func(p client.ListPage) error {
+		next := ""
+		err := c.ListFrom(ctx, bucket, q.Get("prefix"), "/", q.Get("after"), func(p client.ListPage) error {
 			objs = append(objs, p.Objects...)
 			prefixes = append(prefixes, p.Prefixes...)
-			if len(objs)+len(prefixes) > 5000 {
+			for _, o := range p.Objects {
+				next = max(next, o.Key)
+			}
+			for _, cp := range p.Prefixes {
+				next = max(next, cp)
+			}
+			if len(objs)+len(prefixes) >= listPage {
 				return io.EOF
 			}
 			return nil
@@ -498,7 +506,10 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 		if err != nil && err != io.EOF {
 			return err
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"objects": nonNil(objs), "prefixes": nonNil(prefixes), "truncated": err == io.EOF})
+		if err != io.EOF {
+			next = ""
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"objects": nonNil(objs), "prefixes": nonNil(prefixes), "truncated": err == io.EOF, "next": next})
 	case op == "versions" && r.Method == http.MethodGet:
 		var vs []client.Version
 		err := c.ListVersions(ctx, bucket, q.Get("prefix"), func(v client.Version) error {
@@ -548,8 +559,28 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 		if i := strings.LastIndex(name, "/"); i >= 0 {
 			name = name[i+1:]
 		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(name)))
-		h.proxy(w, r, s, http.MethodGet, bucket, key, qq, nil, 0, nil)
+		if q.Get("inline") != "1" {
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(name)))
+			h.proxy(w, r, s, http.MethodGet, bucket, key, qq, nil, 0, nil)
+			return nil
+		}
+		// Preview: shown in the console, so the type comes from a fixed
+		// list by extension (never the stored type, which could be HTML),
+		// and the response is sandboxed in case it is opened on its own.
+		ct := PreviewType(key)
+		if ct == "" {
+			return &apiErr{Status: http.StatusBadRequest, Code: "NotPreviewable", Message: "this file type cannot be previewed"}
+		}
+		qq.Set("response-content-type", ct)
+		qq.Set("response-content-disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.PathEscape(name)))
+		if ct != "application/pdf" { // the PDF viewer does not run in a sandbox
+			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
+		}
+		hdr := http.Header{}
+		if rg := r.Header.Get("Range"); rg != "" {
+			hdr.Set("Range", rg)
+		}
+		h.proxy(w, r, s, http.MethodGet, bucket, key, qq, nil, 0, hdr)
 	case op == "trash" && r.Method == http.MethodPost:
 		var in struct {
 			Days int `json:"days"`
@@ -585,6 +616,44 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 		return &apiErr{Status: http.StatusNotFound, Code: "NotFound", Message: "no such bucket operation"}
 	}
 	return nil
+}
+
+// listPage is the number of entries the console lists per page.
+const listPage = 1000
+
+// previewTypes maps the extensions the console previews to the type they
+// are served with.
+var previewTypes = map[string]string{
+	"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp",
+	"avif": "image/avif", "bmp": "image/bmp", "ico": "image/x-icon", "svg": "image/svg+xml",
+	"mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm", "ogv": "video/ogg", "mov": "video/mp4",
+	"mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "wav": "audio/wav", "ogg": "audio/ogg",
+	"oga": "audio/ogg", "opus": "audio/ogg", "flac": "audio/flac",
+	"pdf": "application/pdf",
+}
+
+// textExts are previewed as plain text.
+var textExts = strings.Fields(`txt text log md markdown csv tsv json jsonl ndjson xml yaml yml toml ini conf cfg env
+	html htm css js mjs ts tsx jsx go py rb rs java kt c h cc cpp hpp cs php sh bash zsh ps1 bat sql graphql proto
+	tf hcl dockerfile makefile gitignore properties srt vtt`)
+
+// PreviewType returns the type the console serves a key with for preview,
+// or "" when its extension is not previewed.
+func PreviewType(key string) string {
+	name := strings.ToLower(key[strings.LastIndex(key, "/")+1:])
+	ext := name
+	if i := strings.LastIndex(name, "."); i >= 0 {
+		ext = name[i+1:]
+	}
+	if ct, ok := previewTypes[ext]; ok {
+		return ct
+	}
+	for _, e := range textExts {
+		if e == ext {
+			return "text/plain; charset=utf-8"
+		}
+	}
+	return ""
 }
 
 func nonNil[T any](s []T) []T {

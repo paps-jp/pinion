@@ -217,7 +217,7 @@ func (c *ClusterLayer) ListObjects(ctx context.Context, bucket, prefix, delimite
 	}
 	iters := make([]*setIter, len(c.sets))
 	for i, s := range c.sets {
-		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after}
+		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, grow: delimiter != ""}
 	}
 	seek := func(k string) {
 		for _, it := range iters {
@@ -286,6 +286,23 @@ type setIter struct {
 	buf            []ObjectInfo
 	pos            int
 	done           bool
+	// grow starts the batches at one key and doubles them up to listBatch,
+	// starting again at one after each seek. Delimiter listings use it: a
+	// seek past a common prefix throws away the rest of the batch, and the
+	// keys of a batch may each cost a read (MinIO's xl.meta below a
+	// takeover), so a full batch per common prefix made listing a folder
+	// of large folders read every key under them.
+	grow bool
+	n    int
+}
+
+func (it *setIter) batchSize() int {
+	if !it.grow {
+		return listBatch
+	}
+	n := max(it.n, 1)
+	it.n = min(2*n, listBatch)
+	return n
 }
 
 func (it *setIter) peek(ctx context.Context) (*ObjectInfo, error) {
@@ -293,12 +310,13 @@ func (it *setIter) peek(ctx context.Context) (*ObjectInfo, error) {
 		if it.done {
 			return nil, nil
 		}
-		batch, err := it.b.ListKeys(ctx, it.bucket, it.prefix, it.after, listBatch, it.includeDeleted)
+		size := it.batchSize()
+		batch, err := it.b.ListKeys(ctx, it.bucket, it.prefix, it.after, size, it.includeDeleted)
 		if err != nil {
 			return nil, err
 		}
 		it.buf, it.pos = batch, 0
-		if len(batch) < listBatch {
+		if len(batch) < size {
 			it.done = true
 		}
 		if len(batch) > 0 {
@@ -315,6 +333,7 @@ func (it *setIter) seek(k string) {
 	}
 	if it.pos >= len(it.buf) && !it.done && k > it.after {
 		it.after = k
+		it.n = 1
 	}
 }
 
@@ -367,7 +386,7 @@ func (c *ClusterLayer) ListObjectVersions(ctx context.Context, bucket, prefix, d
 	after := keyMarker
 	iters := make([]*setIter, len(c.sets))
 	for i, s := range c.sets {
-		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true}
+		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true, grow: delimiter != ""}
 	}
 	seek := func(k string) {
 		for _, it := range iters {

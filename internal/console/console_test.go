@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -203,6 +205,59 @@ func TestBucketsObjectsAndTrash(t *testing.T) {
 	}
 	if _, body, _ := get("key=db/dump.sql&versionId=" + oldest); body != "version one" {
 		t.Fatalf("download old version: %q", body)
+	}
+
+	// Preview: served inline with a type from the extension (not the
+	// stored one), sandboxed, and with ranges for the text preview.
+	b.ok("PUT", "/buckets/artifacts/upload?key=page.html", []byte("<script>alert(1)</script>"))
+	b.ok("PUT", "/buckets/artifacts/upload?key=pic.png", []byte("\x89PNG..."))
+	preview := func(path, rng string) *http.Response {
+		req, _ := http.NewRequest("GET", b.base+"/api/buckets/"+path, nil)
+		if rng != "" {
+			req.Header.Set("Range", rng)
+		}
+		resp, err := b.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	resp := preview("artifacts/download?inline=1&key=page.html", "")
+	if body, _ := io.ReadAll(resp.Body); resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" ||
+		!strings.HasPrefix(resp.Header.Get("Content-Disposition"), "inline") || !strings.HasPrefix(resp.Header.Get("Content-Security-Policy"), "sandbox") ||
+		string(body) != "<script>alert(1)</script>" {
+		t.Fatalf("html preview: %d %v %q", resp.StatusCode, resp.Header, body)
+	}
+	if resp := preview("artifacts/download?inline=1&key=pic.png", ""); resp.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("png preview: %v", resp.Header)
+	}
+	if resp := preview("backups/download?inline=1&key=db/dump.sql", "bytes=0-6"); resp.StatusCode != 206 {
+		t.Fatalf("range preview: %d", resp.StatusCode)
+	} else if body, _ := io.ReadAll(resp.Body); string(body) != "version" {
+		t.Fatalf("range preview: %q", body)
+	}
+	if resp := preview("artifacts/download?inline=1&key=data.bin", ""); resp.StatusCode != 400 {
+		t.Fatalf("unpreviewable: %d", resp.StatusCode)
+	}
+	for k, want := range map[string]string{"a/B.JPG": "image/jpeg", "x.pdf": "application/pdf", "notes.md": "text/plain; charset=utf-8", "x.exe": "", "Makefile": "text/plain; charset=utf-8"} {
+		if got := console.PreviewType(k); got != want {
+			t.Errorf("PreviewType(%q) = %q, want %q", k, got, want)
+		}
+	}
+
+	// Listing pages: after= continues where the previous page stopped.
+	for i := 0; i < 1005; i++ {
+		b.ok("PUT", fmt.Sprintf("/buckets/artifacts/upload?key=k%05d", i), []byte("x"))
+	}
+	page := b.ok("GET", "/buckets/artifacts/objects?prefix=", nil)
+	n := len(page["objects"].([]any))
+	if page["truncated"] != true || n < 1000 || page["next"] == "" {
+		t.Fatalf("first page: %d %v %v", n, page["truncated"], page["next"])
+	}
+	page = b.ok("GET", "/buckets/artifacts/objects?prefix=&after="+url.QueryEscape(page["next"].(string)), nil)
+	if n2 := len(page["objects"].([]any)); n+n2 != 1007 || page["truncated"] != false {
+		t.Fatalf("second page: %d + %d, truncated %v", n, n2, page["truncated"])
 	}
 
 	// Deleting with versioning on leaves a delete marker; the data stays.

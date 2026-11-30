@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Listings with a delimiter (folder views: the Console, `pinion ls`, `aws s3 ls`) fetch about one key per common prefix instead of a batch of 1000 that a seek then skipped. Below a MinIO takeover every fetched key costs a read of its xl.meta, so listing the top of a bucket with large folders read every key under them and never finished; it now takes one read per folder. The MinIO walk also skips a whole folder when the listing seeks past it.
+- Console: images, video, audio, PDF and text files open in a preview (the name or Preview; the arrow keys move to the previous and next file). Previews are served with a type chosen from the extension, never the stored one, and sandboxed, so HTML and SVG cannot run scripts; text shows the first 256 KiB. The object list loads 1,000 entries at a time with Show more, instead of stopping at 5,000.
 - DeleteObjects (used by `pinion rm` and `aws s3 rm --recursive`) emits `s3:ObjectRemoved:DeleteMarkerCreated` when it creates a delete marker, as DeleteObject does, instead of `s3:ObjectRemoved:Delete`. Notifications carry the right event name, and replication with `--delete-markers` now sends these delete markers.
 - Root password change: starting with `PINION_ROOT_PASSWORD_OLD` re-encrypts the credentials of replication targets and the approval requests of AI agents too, not only the IAM data. Before, the targets became unreadable and replication stopped.
 - IAM policies: `${aws:username}` and `${aws:userid}` are substituted in the values of string conditions (`StringEquals`, `StringLike`, ...) as in AWS, not only in `Resource` and `NotResource`, so `"s3:prefix": ["${aws:username}/*"]` matches.

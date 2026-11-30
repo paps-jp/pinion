@@ -112,6 +112,7 @@ The Buckets page lists every bucket with these columns:
 Click a bucket name to open its objects. Keys are shown as folders split at `/`, and the breadcrumbs at the top take you back up.
 
 - **Upload**: drop files on the box below the list, or click choose files. You can select several files at once. Each file is stored under the prefix you are viewing, with its file name as the key.
+- **Preview**: images, video, audio, PDF and text (`.txt`, `.md`, `.json`, `.csv`, `.log`, source code and more) open in place when you click the name or Preview. The left and right arrow keys (or ‹ › at the top) move to the previous and next file of the list. Text shows the first 256 KiB. HTML and SVG are shown without running scripts (as text, or as an image).
 - **Download**: click Download on the row.
 - **Delete**: click Delete on the row. In a bucket with versioning (the trash), this only adds a delete marker and the earlier versions remain.
 - **History**: click History to list the versions of the key (version ID, latest and delete marker badges, size, modification time). You can download an old version or delete a version permanently. Deleting a version cannot be undone.
@@ -121,7 +122,7 @@ Click a bucket name to open its objects. Keys are shown as folders split at `/`,
 Restoring from the trash and rewinding to a point in time are covered in [Protect data](/data-protection/).
 
 > [!NOTE]
-> The list shows the first 5,000 entries of a prefix and History the first 2,000 versions. For larger listings, open a deeper prefix or use the CLI (`pinion ls`).
+> The list shows 1,000 entries at a time; Show more below the list loads the next ones. History shows the first 2,000 versions.
 
 ## Search
 
@@ -240,7 +241,7 @@ server {
 ## Limits
 
 - Uploads from the Console go one file at a time, up to 5 GiB per file (the limit of a single PUT). For larger files or whole folders, use the CLI (`pinion cp --recursive`, which switches to multipart upload automatically) or an SDK.
-- The object list shows up to 5,000 entries per prefix, History up to 2,000 versions, and Search 200 results per page.
+- The object list shows 1,000 entries per page (Show more loads the next), History up to 2,000 versions, and Search 200 results per page.
 - Groups, policy creation, service accounts, replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
 
 ## Troubleshooting
