@@ -66,6 +66,7 @@ func ReadFormat(dir string) (*Format, error) {
 type Deployment struct {
 	ID   string
 	Sets []*Set
+	dirs *dirCache // see CacheDirs
 }
 
 // Set is one erasure set: its drives in set order ("" for a missing drive).

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- MinIO takeover: walking a MinIO directory with millions of entries no longer reads and sorts the whole directory again for every listing page and every conversion batch. The walk sorts the names once (about 6 times faster: 20 s to 3 s for 2.4 million entries) and, below a takeover, keeps the sorted listings of large directories (up to 8 million names), so later walks through them take milliseconds. Console and `ls` folder views of such a bucket stayed loading, and the conversion crawled at a fraction of its rate while the server used every core.
 - MinIO takeover imports the MinIO service accounts at start too, with the same access key, secret key, parent (root or an imported user), name, embedded policy, expiry and status, so backups and applications that use them keep working. The embedded policy is read from the account's session token, which MinIO updates when the policy is edited (the separate `claims` copy can be stale). An account whose policy or parent cannot be determined is skipped and logged instead of being given broader rights; accounts that already exist on Pinion are left alone. Format notes: `docs/minio-format.md`.
 
 ## v1.0.0-rc.9

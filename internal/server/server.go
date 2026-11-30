@@ -592,6 +592,10 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 				if err != nil {
 					return nil, fmt.Errorf("open the MinIO drives: %w", err)
 				}
+				// MinIO is stopped and Pinion only removes from its drives,
+				// so the sorted listings of large directories can be kept
+				// (8M names, a few hundred MB at most).
+				dep.CacheDirs(8 << 20)
 				ov, err := overlay.New(ctx, ds, dep)
 				if err != nil {
 					return nil, fmt.Errorf("MinIO takeover: %w", err)

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // errStopWalk ends WalkKeys early.
@@ -31,14 +33,6 @@ func (d *Deployment) WalkKeys(bucket, prefix, after string, fn func(key string) 
 	return err
 }
 
-// walkItem is an entry of a directory: an object key or a subtree (sort
-// key ending with "/").
-type walkItem struct {
-	sortKey string
-	key     string // the object key, or the subtree's directory key
-	subtree bool
-}
-
 func (d *Deployment) drives() []string {
 	var out []string
 	for _, s := range d.Sets {
@@ -51,43 +45,165 @@ func (d *Deployment) drives() []string {
 	return out
 }
 
-// walkDir walks the keys under the directory dir ("" is the bucket; else a
-// key path without a trailing slash).
-func (d *Deployment) walkDir(bucket, dir, prefix, after string, fn func(string) bool) error {
-	names := map[string]bool{}
-	for _, drive := range d.drives() {
-		ents, err := os.ReadDir(filepath.Join(drive, bucket, filepath.FromSlash(dir)))
+// dirList is the sorted listing of one directory of a bucket: the names of
+// its subdirectories (the candidate keys) in byte order, and the same names
+// in the order of name+"/" (the subtrees). Names never contain "/".
+type dirList struct {
+	names []string
+	subs  []int32 // indexes into names
+}
+
+// cmpSfx compares a+sa with b+sb, where sa and sb are "/" when set and ""
+// otherwise, without building the strings. a and b contain no "/".
+func cmpSfx(a string, as bool, b string, bs bool) int {
+	n := min(len(a), len(b))
+	if c := strings.Compare(a[:n], b[:n]); c != 0 {
+		return c
+	}
+	switch {
+	case len(a) > n: // b is a proper prefix of a
+		if !bs || a[n] > '/' {
+			return 1
+		}
+		return -1
+	case len(b) > n:
+		if !as || b[n] > '/' {
+			return -1
+		}
+		return 1
+	case as == bs:
+		return 0
+	case as:
+		return 1
+	}
+	return -1
+}
+
+// readDirHook, when set (tests), is called for every directory read.
+var readDirHook func(bucket, dir string)
+
+// readDirList reads the subdirectories of dir on every drive.
+func (d *Deployment) readDirList(bucket, dir string) *dirList {
+	if readDirHook != nil {
+		readDirHook(bucket, dir)
+	}
+	var names []string
+	drives := d.drives()
+	for _, drive := range drives {
+		f, err := os.Open(filepath.Join(drive, bucket, filepath.FromSlash(dir)))
 		if err != nil {
 			continue
 		}
+		ents, _ := f.ReadDir(-1) // unsorted: sorted below once
+		f.Close()
 		for _, e := range ents {
 			if e.IsDir() {
-				names[e.Name()] = true
+				names = append(names, e.Name())
 			}
 		}
 	}
-	items := make([]walkItem, 0, 2*len(names))
-	for n := range names {
-		k := n
-		if dir != "" {
-			k = dir + "/" + n
-		}
-		items = append(items, walkItem{sortKey: k, key: k}, walkItem{sortKey: k + "/", key: k, subtree: true})
+	sort.Strings(names)
+	if len(drives) > 1 {
+		names = slices.Compact(names)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].sortKey < items[j].sortKey })
-	// Skip what sorts before after: binary search on the sort keys.
-	start := sort.Search(len(items), func(i int) bool {
-		it := items[i]
-		if it.subtree { // the subtree holds keys > after unless it sorts before after entirely
-			// after = sortKey+"\xff..." (a seek past the subtree) is past
-			// every key in it: 0xFF never appears in UTF-8.
-			return it.sortKey > after || strings.HasPrefix(after, it.sortKey) && !strings.HasPrefix(after[len(it.sortKey):], "\xff")
-		}
-		return it.sortKey > after
+	l := &dirList{names: names, subs: make([]int32, len(names))}
+	for i := range l.subs {
+		l.subs[i] = int32(i)
+	}
+	// name+"/" orders like name except where one name is a prefix of the
+	// next ("a" < "a-b" but "a-b/" < "a/"), so the subtrees are sorted on
+	// their own.
+	sort.Slice(l.subs, func(i, j int) bool {
+		return cmpSfx(names[l.subs[i]], true, names[l.subs[j]], true) < 0
 	})
-	for _, it := range items[start:] {
-		if it.subtree {
-			s := it.sortKey
+	return l
+}
+
+// dirCacheMin is the size from which a directory listing is kept when
+// CacheDirs is on; smaller ones are cheap to read again.
+var dirCacheMin = 4096
+
+type dirCache struct {
+	mu      sync.Mutex
+	max     int // names kept at most (all lists together)
+	n       int
+	entries map[string]*dirCacheEntry
+}
+
+type dirCacheEntry struct {
+	once sync.Once
+	l    *dirList
+}
+
+// CacheDirs keeps the sorted listings of large directories (up to maxNames
+// names in all) instead of reading and sorting them again at every walk.
+// It is only for drives that receive no new keys, such as those of a
+// MinIO deployment taken over by Pinion (Pinion only removes from them):
+// a key added after its directory was cached is not seen. Names removed
+// since are skipped by the walk.
+func (d *Deployment) CacheDirs(maxNames int) {
+	d.dirs = &dirCache{max: maxNames, entries: map[string]*dirCacheEntry{}}
+}
+
+func (d *Deployment) dirList(bucket, dir string) *dirList {
+	c := d.dirs
+	if c == nil {
+		return d.readDirList(bucket, dir)
+	}
+	id := bucket + "/" + dir
+	c.mu.Lock()
+	e, ok := c.entries[id]
+	if !ok {
+		e = &dirCacheEntry{}
+		c.entries[id] = e
+	}
+	c.mu.Unlock()
+	e.once.Do(func() { e.l = d.readDirList(bucket, dir) })
+	if ok {
+		return e.l
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(e.l.names) < dirCacheMin {
+		delete(c.entries, id)
+		return e.l
+	}
+	if c.n+len(e.l.names) > c.max {
+		// Full: start over (large directories are few; the next walks
+		// cache what they use).
+		c.entries, c.n = map[string]*dirCacheEntry{}, 0
+		if len(e.l.names) > c.max {
+			return e.l
+		}
+		c.entries[id] = e
+	}
+	c.n += len(e.l.names)
+	return e.l
+}
+
+// walkDir walks the keys under the directory dir ("" is the bucket; else a
+// key path without a trailing slash). A directory's entries are visited as
+// two sorted sequences merged: the keys (name) and the subtrees (name+"/").
+func (d *Deployment) walkDir(bucket, dir, prefix, after string, fn func(string) bool) error {
+	l := d.dirList(bucket, dir)
+	base := ""
+	if dir != "" {
+		base = dir + "/"
+	}
+	// Skip what sorts before after: binary search on each sequence.
+	oi := sort.Search(len(l.names), func(i int) bool { return base+l.names[i] > after })
+	si := sort.Search(len(l.subs), func(i int) bool {
+		sk := base + l.names[l.subs[i]] + "/"
+		// The subtree holds keys > after unless it sorts before after
+		// entirely. after = sortKey+"\xff..." (a seek past the subtree) is
+		// past every key in it: 0xFF never appears in UTF-8.
+		return sk > after || strings.HasPrefix(after, sk) && !strings.HasPrefix(after[len(sk):], "\xff")
+	})
+	for oi < len(l.names) || si < len(l.subs) {
+		if si < len(l.subs) && (oi == len(l.names) || cmpSfx(l.names[l.subs[si]], true, l.names[oi], false) < 0) {
+			k := base + l.names[l.subs[si]]
+			si++
+			s := k + "/"
 			switch {
 			case strings.HasPrefix(s, prefix) || strings.HasPrefix(prefix, s):
 			case s > prefix:
@@ -95,12 +211,13 @@ func (d *Deployment) walkDir(bucket, dir, prefix, after string, fn func(string) 
 			default:
 				continue
 			}
-			if err := d.walkDir(bucket, it.key, prefix, after, fn); err != nil {
+			if err := d.walkDir(bucket, k, prefix, after, fn); err != nil {
 				return err
 			}
 			continue
 		}
-		k := it.key
+		k := base + l.names[oi]
+		oi++
 		if k <= after {
 			continue
 		}
