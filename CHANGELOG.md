@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.9
 
 - Listings with a delimiter (folder views: the Console, `pinion ls`, `aws s3 ls`) fetch about one key per common prefix instead of a batch of 1000 that a seek then skipped. Below a MinIO takeover every fetched key costs a read of its xl.meta, so listing the top of a bucket with large folders read every key under them and never finished; it now takes one read per folder. The MinIO walk also skips a whole folder when the listing seeks past it.
 - Console: images, video, audio, PDF and text files open in a preview (the name or Preview; the arrow keys move to the previous and next file). Previews are served with a type chosen from the extension, never the stored one, and sandboxed, so HTML and SVG cannot run scripts; text shows the first 256 KiB. The object list loads 1,000 entries at a time with Show more, instead of stopping at 5,000.
