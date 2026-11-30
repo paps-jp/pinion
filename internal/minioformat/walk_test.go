@@ -152,3 +152,53 @@ func TestWalkCacheDirs(t *testing.T) {
 		t.Errorf("cache holds %d names, max 3", small.dirs.n)
 	}
 }
+
+// Subtrees without keys (MinIO leaves the directories of deleted objects)
+// are walked once; a subtree only partly walked is never taken as empty.
+func TestWalkRemembersEmptySubtrees(t *testing.T) {
+	capture := filepath.Join(minioformattest.Dir(t), "obs1")
+	var drives []string
+	for _, dr := range minioformattest.Drives(t, capture) {
+		drives = append(drives, copyTree(t, dr))
+	}
+	for _, dr := range drives {
+		for _, dir := range []string{"aaa-empty/x/y", "aaa-empty/z", "dir/zz-empty/q"} {
+			if err := os.MkdirAll(filepath.Join(dr, "obs", filepath.FromSlash(dir)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	plain, _ := Open(drives)
+	d, _ := Open(drives)
+	d.CacheDirs(1 << 20)
+	walk := func(d *Deployment, prefix, after string) []string {
+		var out []string
+		d.WalkKeys("obs", prefix, after, func(k string) bool { out = append(out, k); return true })
+		return out
+	}
+	all := walk(plain, "", "")
+
+	// Partial walks first: after inside a subtree, and a prefix inside one.
+	for _, after := range all {
+		walk(d, "", after)
+	}
+	walk(d, "dir/nested/", "")
+	if got := walk(d, "", ""); !reflect.DeepEqual(got, all) {
+		t.Fatalf("after partial walks\n got %q\nwant %q", got, all)
+	}
+	for _, prefix := range []string{"", "dir/", "sort/p/"} {
+		if got, want := walk(d, prefix, ""), walk(plain, prefix, ""); !reflect.DeepEqual(got, want) {
+			t.Fatalf("prefix %q\n got %q\nwant %q", prefix, got, want)
+		}
+	}
+
+	var reads []string
+	readDirHook = func(_, dir string) { reads = append(reads, dir) }
+	defer func() { readDirHook = nil }()
+	walk(d, "", "")
+	for _, dir := range reads {
+		if strings.Contains(dir, "empty") {
+			t.Errorf("walked the empty subtree %q again", dir)
+		}
+	}
+}

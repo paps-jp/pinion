@@ -121,13 +121,38 @@ func (d *Deployment) readDirList(bucket, dir string) *dirList {
 
 // dirCacheMin is the size from which a directory listing is kept when
 // CacheDirs is on; smaller ones are cheap to read again.
-var dirCacheMin = 4096
+var dirCacheMin = 1024
 
 type dirCache struct {
 	mu      sync.Mutex
 	max     int // names kept at most (all lists together)
 	n       int
 	entries map[string]*dirCacheEntry
+	// empty holds the subtrees (bucket/dir) walked completely without a
+	// key: with no new keys on the drives, they stay empty. MinIO leaves
+	// the directories of deleted objects behind, and a listing that seeks
+	// from folder to folder (the Pinion side holding the keys) would walk
+	// them all again for every folder.
+	empty map[string]struct{}
+}
+
+// emptyMax bounds the remembered empty subtrees (cleared when full).
+const emptyMax = 1 << 20
+
+func (c *dirCache) isEmpty(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.empty[id]
+	return ok
+}
+
+func (c *dirCache) markEmpty(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.empty) >= emptyMax {
+		c.empty = map[string]struct{}{}
+	}
+	c.empty[id] = struct{}{}
 }
 
 type dirCacheEntry struct {
@@ -140,9 +165,10 @@ type dirCacheEntry struct {
 // It is only for drives that receive no new keys, such as those of a
 // MinIO deployment taken over by Pinion (Pinion only removes from them):
 // a key added after its directory was cached is not seen. Names removed
-// since are skipped by the walk.
+// since are skipped by the walk. Subtrees found empty are remembered and
+// not walked again.
 func (d *Deployment) CacheDirs(maxNames int) {
-	d.dirs = &dirCache{max: maxNames, entries: map[string]*dirCacheEntry{}}
+	d.dirs = &dirCache{max: maxNames, entries: map[string]*dirCacheEntry{}, empty: map[string]struct{}{}}
 }
 
 func (d *Deployment) dirList(bucket, dir string) *dirList {
@@ -211,8 +237,24 @@ func (d *Deployment) walkDir(bucket, dir, prefix, after string, fn func(string) 
 			default:
 				continue
 			}
-			if err := d.walkDir(bucket, k, prefix, after, fn); err != nil {
+			if d.dirs == nil {
+				if err := d.walkDir(bucket, k, prefix, after, fn); err != nil {
+					return err
+				}
+				continue
+			}
+			id := bucket + "/" + k
+			if d.dirs.isEmpty(id) {
+				continue
+			}
+			// Whole subtree: after sorts before it and prefix covers it.
+			whole := after < s && strings.HasPrefix(s, prefix)
+			found := false
+			if err := d.walkDir(bucket, k, prefix, after, func(key string) bool { found = true; return fn(key) }); err != nil {
 				return err
+			}
+			if whole && !found {
+				d.dirs.markEmpty(id)
 			}
 			continue
 		}
