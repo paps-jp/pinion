@@ -45,7 +45,7 @@ If you are unsure, decide in this order:
 | Lifecycle ages | Restart from the copy time | Counted from the original dates |
 | Event notifications | Not carried over; recreate them with `pinion events add` | The configuration is taken over; configure the targets on Pinion |
 | Bucket replication | Not carried over; recreate it with `pinion replicate add` | The configuration is taken over; set up the targets again with `pinion replicate add` |
-| IAM (users, groups, policies, service accounts) | Not carried over; recreate them | Users only (see the note below) |
+| IAM (users, groups, policies, service accounts) | Not carried over; recreate them | Users and service accounts (see the note below) |
 | Root credentials | Start Pinion with the same `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Same |
 | MinIO-only settings (bucket quotas, ILM tiers, site replication, KMS keys) | Not carried over | Not carried over |
 
@@ -55,7 +55,7 @@ Encryption and compression depend on the method:
 - **Import from drives and in-place takeover**: objects that MinIO encrypted or compressed cannot be read. `pinion minio check` counts them. Copy them over the S3 API with MinIO running.
 
 > [!NOTE]
-> With the in-place takeover, Pinion tries to import MinIO's IAM users at every start: access key, secret key, enabled or disabled, and the names of the attached policies. A policy name Pinion does not have is dropped and logged as a warning. Groups, the documents of custom policies and service accounts are not imported. When MinIO keeps its IAM data encrypted with a KMS, those users cannot be read; they are skipped and their names are logged. Check the result with `pinion admin user ls local` and recreate what is missing.
+> With the in-place takeover, Pinion tries to import MinIO's IAM users at every start: access key, secret key, enabled or disabled, and the names of the attached policies. A policy name Pinion does not have is dropped and logged as a warning. Service accounts are imported too, with their access key, secret key, parent user, name, embedded policy, expiry and status; one whose embedded policy cannot be read or whose parent is not on Pinion is skipped and logged rather than given broader rights. Groups and the documents of custom policies are not imported. When MinIO keeps its IAM data encrypted with a KMS, those users cannot be read; they are skipped and their names are logged. Check the result with `pinion admin user ls local` and `pinion admin svcacct ls local` and recreate what is missing.
 
 When you recreate IAM entries, you can use the same access keys and secret keys as on MinIO, so applications keep their configuration. The built-in policies `readwrite`, `readonly`, `writeonly`, `consoleAdmin` and `diagnostics` have the same names as on MinIO.
 

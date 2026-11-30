@@ -31,7 +31,7 @@
   .minio.sys/format.json                      デプロイメントとセットの構成（JSON）
   .minio.sys/buckets/<bucket>/.metadata.bin/  バケットの設定（それ自体が 1 つのオブジェクト）
   .minio.sys/config/config.json/              サーバーの設定（KMS なしでは平文の JSON）
-  .minio.sys/config/iam/                      IAM（未調査）
+  .minio.sys/config/iam/                      IAM（下の「IAM」。KMS なしでは平文の JSON）
   .minio.sys/{tmp,multipart}/                 作業用（取り込みでは読まない）
   <bucket>/<key...>/xl.meta                   オブジェクトのメタデータ（全バージョン）
   <bucket>/<key...>/<data-dir UUID>/part.N    データ（埋め込みでない場合）
@@ -145,6 +145,20 @@ uint32  チェックサム = XXH64(メタデータのブロック, seed 0) の�
 S3 の XML のままなので、Pinion の S3 API にそのまま渡して設定し直せます。
 - Object Lock を有効にして作ったバケットは `LockEnabled` が true で、`ObjectLockConfigXML` に `<ObjectLockEnabled>Enabled</ObjectLockEnabled>` が入ります。バージョニングの XML は空のままでした（Object Lock があればバージョニングは有効、と読みます）。
 
+## IAM（.minio.sys/config/iam）
+
+KMS なしの MinIO（RELEASE.2025-09-07 と、それより前の版）で観察しました。どれも `.minio.sys` の中の 1 つのオブジェクトで、中身は平文の JSON です。
+
+- **ユーザー**：`config/iam/users/<名前>/identity.json` が `{"version":1,"credentials":{"accessKey":…,"secretKey":…,"status":"on"},"updatedAt":…}`、`config/iam/policydb/users/<名前>.json` が `{"version":1,"policy":"readwrite,diagnostics",…}`（ポリシー名をカンマで区切る）。
+- **サービスアカウント**：`config/iam/service-accounts/<アクセスキー>/identity.json`。`credentials` に `accessKey`、`secretKey`、`sessionToken`、`expiration`（期限なしは `1970-01-01T00:00:00Z`）、`status`（`on`/`off`）、`parentUser`、`name` があり、古いものには `claims` もあります。
+  - `sessionToken` は JWT（HS512）で、本体（2 つ目の部分）に `accessKey`、`parent`、`sa-policy` が入ります。`sa-policy` が `embedded-policy` のときは `sessionPolicy` にポリシーの文書が base64 で入り、親の権限をさらに絞ります。`inherited-policy` のときは親の権限そのままです。
+  - サービスアカウントのポリシーを変えたあと、JWT の本体は新しいポリシーになり、`credentials.claims` の `sessionPolicy` は古いまま残っていました。Pinion は JWT の本体を先に読み、読めないときだけ `claims` を使います。署名は確かめません（ファイルそのものを信頼する）。
+  - 親が root のサービスアカウントは、`parentUser` が MinIO の root のアクセスキーです。
+  - root のサービスアカウントには `policydb` の項目はありませんでした。
+- **その他**：`config/iam/format.json`。
+
+`--minio-takeover` は起動のたびに、ユーザーとサービスアカウントを Pinion の IAM に取り込みます（`internal/minioformat/iam.go`、`internal/server/server.go`）。Pinion に同じアクセスキーがあれば、そのままにします。`sa-policy` が分からないもの、埋め込みのポリシーが読めないもの、親が Pinion にないものは、元より広い権限にならないよう取り込みません。
+
 ## 取り込み
 
 `pinion migrate import DRIVE... TARGET` が、この形式を読んで Pinion に取り込みます（[migration-from-minio.md](migration-from-minio.md) の 7.）。`internal/minioformat.Backend` が読み取り専用の `storage.SetBackend` として振る舞い、Pinion の S3 API を通して `migrate run` がそれを読みます。
@@ -155,7 +169,7 @@ S3 の XML のままなので、Pinion の S3 API にそのまま渡して設定
 |---|---|
 | ブロックのハッシュの鍵 | 不明。パリティと ETag で代わりに確かめる |
 | バージョンのヘッダーの署名 | 不明（読むのには不要） |
-| IAM（`.minio.sys/config/iam`） | 未調査。MinIO の管理 API でユーザーを作って観察する必要がある |
+| IAM のグループ、独自ポリシー、KMS で暗号化した IAM | 未観察 |
 | SSE で暗号化したオブジェクト、圧縮したオブジェクト | 未観察。読み取りでは `ErrUnsupported` を返し、S3 経由の `migrate` で移す |
 | マルチパートのアップロードの途中のもの（`.minio.sys/multipart`） | 取り込まない |
 | 古い形式（`xl.json`、xl.meta 1.3 より前）と、ほかの版 | 未観察。読み取りでは `ErrUnsupported` を返す |

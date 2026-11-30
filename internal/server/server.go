@@ -320,6 +320,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	if lay.takeover != nil {
 		importMinIOUsers(store, lay.takeover.Lower(), cfg.Log)
+		importMinIOServiceAccounts(store, lay.takeover.Lower(), cfg.Log)
 	}
 	var keys *kms.KMS
 	if cfg.KMSSecretKey != "" {
@@ -896,6 +897,57 @@ func importMinIOUsers(store *iam.Store, dep *minioformat.Deployment, log *slog.L
 			off := iam.StatusDisabled
 			store.UpdateUser(u.AccessKey, iam.UserUpdate{Status: &off})
 		}
+	}
+}
+
+// importMinIOServiceAccounts creates the service accounts of a MinIO
+// deployment taken over in place, with the same keys, parent, embedded
+// policy, expiry and status, so applications using them keep working. It
+// runs after importMinIOUsers (a parent may be an imported user) and leaves
+// accounts that already exist on Pinion alone. An account whose policy
+// cannot be read or whose parent is missing is not imported (it would
+// otherwise get broader rights than on MinIO).
+func importMinIOServiceAccounts(store *iam.Store, dep *minioformat.Deployment, log *slog.Logger) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	accounts, skipped, err := dep.IAMServiceAccounts()
+	if err != nil {
+		log.Warn("MinIO takeover: could not read the MinIO service accounts", "err", err)
+		return
+	}
+	importServiceAccounts(store, accounts, skipped, log)
+}
+
+func importServiceAccounts(store *iam.Store, accounts []minioformat.IAMServiceAccount, skipped []string, log *slog.Logger) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	for _, name := range skipped {
+		log.Warn("MinIO takeover: MinIO service account not imported (its identity or policy cannot be read; recreate it)", "account", name)
+	}
+	for _, a := range accounts {
+		if _, err := store.GetServiceAccount(a.AccessKey); err == nil {
+			continue
+		}
+		if a.Expiration != nil && !a.Expiration.After(time.Now()) {
+			log.Info("MinIO takeover: expired MinIO service account not imported", "account", a.AccessKey)
+			continue
+		}
+		if _, err := store.AddServiceAccount(iam.ServiceAccount{AccessKey: a.AccessKey, SecretKey: a.SecretKey,
+			Parent: a.Parent, Name: a.Name, Policy: a.Policy, Expiration: a.Expiration}); err != nil {
+			log.Warn("MinIO takeover: MinIO service account not imported", "account", a.AccessKey, "parent", a.Parent, "err", err)
+			continue
+		}
+		if !a.Enabled {
+			if _, err := store.SetServiceAccountStatus(a.AccessKey, iam.StatusDisabled); err != nil {
+				store.RemoveServiceAccount(a.AccessKey) // never leave it usable
+				log.Warn("MinIO takeover: disabled MinIO service account not imported", "account", a.AccessKey, "err", err)
+				continue
+			}
+		}
+		log.Info("MinIO takeover: imported MinIO service account", "account", a.AccessKey, "parent", a.Parent,
+			"embeddedPolicy", len(a.Policy) > 0, "enabled", a.Enabled)
 	}
 }
 
