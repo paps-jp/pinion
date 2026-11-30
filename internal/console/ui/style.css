@@ -214,8 +214,13 @@ body.signed-out main { padding-top: 0; }
 }
 
 /* ---------------------------------------------------------------- preview */
-.more { display: flex; justify-content: center; padding-top: 12px; }
-.more:has(> [hidden]) { display: none; }
+.listbar { justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.listbar label { display: inline-flex; align-items: center; gap: 6px; }
+.listbar select { width: auto; height: 32px; padding: 2px 6px; }
+.pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pager[hidden] { display: none; }
+.pager .muted { min-width: 8em; text-align: center; font-variant-numeric: tabular-nums; }
+table + .pager { justify-content: center; padding-top: 12px; }
 a.btn { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; border: 1px solid var(--line);
   border-radius: 6px; background: var(--panel); color: var(--text); font-weight: 500; text-decoration: none !important; }
 a.btn:hover { background: var(--row-hover); }

@@ -122,7 +122,7 @@ Click a bucket name to open its objects. Keys are shown as folders split at `/`,
 Restoring from the trash and rewinding to a point in time are covered in [Protect data](/data-protection/).
 
 > [!NOTE]
-> The list shows 1,000 entries at a time; Show more below the list loads the next ones. History shows the first 2,000 versions.
+> The list is shown in pages. Per page sets 50, 100, 200, 500 or 1,000 entries (100 by default, remembered by the browser); Next, Previous and First move between pages. A folder with millions of entries only reads the page shown. History shows the first 2,000 versions.
 
 ## Search
 
@@ -241,7 +241,7 @@ server {
 ## Limits
 
 - Uploads from the Console go one file at a time, up to 5 GiB per file (the limit of a single PUT). For larger files or whole folders, use the CLI (`pinion cp --recursive`, which switches to multipart upload automatically) or an SDK.
-- The object list shows 1,000 entries per page (Show more loads the next), History up to 2,000 versions, and Search 200 results per page.
+- The object list shows 50 to 1,000 entries per page (100 by default; Next moves on), History up to 2,000 versions, and Search 200 results per page.
 - Groups, policy creation, service accounts, replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
 
 ## Troubleshooting

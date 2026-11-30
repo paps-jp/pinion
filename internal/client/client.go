@@ -199,6 +199,8 @@ type Object struct {
 type ListPage struct {
 	Objects  []Object
 	Prefixes []string
+	// Truncated is set when more pages follow.
+	Truncated bool
 }
 
 // List lists objects, calling fn for every page.
@@ -208,9 +210,18 @@ func (c *Client) List(ctx context.Context, bucket, prefix, delimiter string, fn 
 
 // ListFrom is List starting after the key startAfter ("" = from the start).
 func (c *Client) ListFrom(ctx context.Context, bucket, prefix, delimiter, startAfter string, fn func(ListPage) error) error {
+	return c.ListFromN(ctx, bucket, prefix, delimiter, startAfter, 0, fn)
+}
+
+// ListFromN is ListFrom with pages of at most maxKeys entries (objects and
+// common prefixes together; 0 = the server's default, 1000).
+func (c *Client) ListFromN(ctx context.Context, bucket, prefix, delimiter, startAfter string, maxKeys int, fn func(ListPage) error) error {
 	token := ""
 	for {
 		q := url.Values{"list-type": {"2"}, "prefix": {prefix}}
+		if maxKeys > 0 {
+			q.Set("max-keys", strconv.Itoa(maxKeys))
+		}
 		if startAfter != "" && token == "" {
 			q.Set("start-after", startAfter)
 		}
@@ -231,7 +242,7 @@ func (c *Client) ListFrom(ctx context.Context, bucket, prefix, delimiter, startA
 		if err := c.doXML(ctx, http.MethodGet, bucket, "", q, nil, nil, &out); err != nil {
 			return err
 		}
-		page := ListPage{Objects: out.Contents}
+		page := ListPage{Objects: out.Contents, Truncated: out.IsTruncated && out.NextContinuationToken != ""}
 		for _, p := range out.CommonPrefixes {
 			page.Prefixes = append(page.Prefixes, p.Prefix)
 		}

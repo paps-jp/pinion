@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -486,10 +487,21 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 	switch {
 	case op == "objects" && r.Method == http.MethodGet:
 		// One page at a time: the UI asks for the next one with after=next.
+		// limit is the page size (default and maximum listPage): a large
+		// folder below a MinIO takeover costs a read per entry, so the UI
+		// asks for small pages.
+		limit := listPage
+		if v := q.Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return &apiErr{Status: http.StatusBadRequest, Code: "InvalidArgument", Message: "limit must be a positive number"}
+			}
+			limit = min(n, listPage)
+		}
 		var objs []client.Object
 		var prefixes []string
-		next := ""
-		err := c.ListFrom(ctx, bucket, q.Get("prefix"), "/", q.Get("after"), func(p client.ListPage) error {
+		next, more := "", false
+		err := c.ListFromN(ctx, bucket, q.Get("prefix"), "/", q.Get("after"), limit, func(p client.ListPage) error {
 			objs = append(objs, p.Objects...)
 			prefixes = append(prefixes, p.Prefixes...)
 			for _, o := range p.Objects {
@@ -498,7 +510,8 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 			for _, cp := range p.Prefixes {
 				next = max(next, cp)
 			}
-			if len(objs)+len(prefixes) >= listPage {
+			more = p.Truncated
+			if len(objs)+len(prefixes) >= limit {
 				return io.EOF
 			}
 			return nil
@@ -506,10 +519,10 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 		if err != nil && err != io.EOF {
 			return err
 		}
-		if err != io.EOF {
+		if !more {
 			next = ""
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"objects": nonNil(objs), "prefixes": nonNil(prefixes), "truncated": err == io.EOF, "next": next})
+		writeJSON(w, http.StatusOK, map[string]any{"objects": nonNil(objs), "prefixes": nonNil(prefixes), "truncated": more, "next": next})
 	case op == "versions" && r.Method == http.MethodGet:
 		var vs []client.Version
 		err := c.ListVersions(ctx, bucket, q.Get("prefix"), func(v client.Version) error {

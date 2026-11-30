@@ -13,6 +13,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 
@@ -258,6 +259,46 @@ func TestBucketsObjectsAndTrash(t *testing.T) {
 	page = b.ok("GET", "/buckets/artifacts/objects?prefix=&after="+url.QueryEscape(page["next"].(string)), nil)
 	if n2 := len(page["objects"].([]any)); n+n2 != 1007 || page["truncated"] != false {
 		t.Fatalf("second page: %d + %d, truncated %v", n, n2, page["truncated"])
+	}
+
+	// limit= sets the page size; walking all pages sees every key once.
+	var seen []string
+	after := ""
+	for pages := 0; ; pages++ {
+		q := "/buckets/artifacts/objects?prefix=&limit=100"
+		if after != "" {
+			q += "&after=" + url.QueryEscape(after)
+		}
+		page := b.ok("GET", q, nil)
+		objs := page["objects"].([]any)
+		if len(objs) > 100 {
+			t.Fatalf("page of %d", len(objs))
+		}
+		for _, o := range objs {
+			seen = append(seen, o.(map[string]any)["key"].(string))
+		}
+		if page["truncated"] != true {
+			if len(objs) == 0 || pages != 10 {
+				t.Fatalf("last page %d with %d keys", pages, len(objs))
+			}
+			break
+		}
+		after = page["next"].(string)
+	}
+	if len(seen) != 1007 || !sort.StringsAreSorted(seen) {
+		t.Fatalf("limit pages saw %d keys", len(seen))
+	}
+	// A page that ends exactly at the last key is not truncated.
+	if page := b.ok("GET", "/buckets/artifacts/objects?prefix=&limit=7&after="+url.QueryEscape(seen[999]), nil); page["truncated"] != false || len(page["objects"].([]any)) != 7 {
+		t.Fatalf("exact last page: %v", page)
+	}
+	if n := len(b.ok("GET", "/buckets/artifacts/objects?prefix=&limit=5000", nil)["objects"].([]any)); n != 1000 {
+		t.Fatalf("limit not capped: %d", n)
+	}
+	for _, bad := range []string{"0", "-1", "x"} {
+		if code, _ := b.call("GET", "/buckets/artifacts/objects?prefix=&limit="+bad, nil, false); code != 400 {
+			t.Errorf("limit=%s: %d", bad, code)
+		}
 	}
 
 	// Deleting with versioning on leaves a delete marker; the data stays.

@@ -27,7 +27,8 @@ const I18N = {
     "objects.empty": "オブジェクトはありません。", "objects.drop": "ここにファイルをドロップするか、",
     "objects.choose": "ファイルを選ぶ", "objects.uploading": "{n} 件をアップロード中…", "objects.uploaded": "{n} 件をアップロードしました",
     "objects.truncated": "件数が多いため、一部だけを表示しています。prefix で絞り込んでください。",
-    "objects.more": "さらに表示", "objects.loading": "読み込み中…", preview: "プレビュー", close: "閉じる",
+    "objects.loading": "読み込み中…", "objects.perPage": "表示件数", "objects.first": "最初へ",
+    "objects.prev": "前へ", "objects.next": "次へ", "objects.range": "{from}–{to} 件目", preview: "プレビュー", close: "閉じる",
     "preview.prev": "前のファイル", "preview.next": "次のファイル", "preview.cut": "先頭の {n} だけを表示しています。",
     "preview.failed": "プレビューできませんでした。",
     "objects.deleted": "削除しました", "objects.marker": "削除マーカー", "objects.latest": "最新",
@@ -89,7 +90,8 @@ const I18N = {
     "objects.empty": "No objects.", "objects.drop": "Drop files here, or ",
     "objects.choose": "choose files", "objects.uploading": "Uploading {n} file(s)…", "objects.uploaded": "Uploaded {n} file(s)",
     "objects.truncated": "Too many entries; showing the first ones. Narrow down with a prefix.",
-    "objects.more": "Show more", "objects.loading": "Loading…", preview: "Preview", close: "Close",
+    "objects.loading": "Loading…", "objects.perPage": "Per page", "objects.first": "First",
+    "objects.prev": "Previous", "objects.next": "Next", "objects.range": "{from}–{to}", preview: "Preview", close: "Close",
     "preview.prev": "Previous file", "preview.next": "Next file", "preview.cut": "Showing the first {n} only.",
     "preview.failed": "The file could not be previewed.",
     "objects.deleted": "Deleted", "objects.marker": "delete marker", "objects.latest": "latest",
@@ -428,10 +430,37 @@ async function viewBucket(main, bucket, prefix) {
     h("button", { type: "submit" }, t("search.button")),
     h("button", { type: "button", class: "ghost", onclick: () => { sq.value = ""; results.replaceChildren(); } }, t("search.clear"))), results);
 
+  // One page at a time with a pager: a folder can hold millions of entries
+  // (and below a MinIO takeover every entry costs a read).
   const tbody = h("tbody");
-  const files = []; // the previewable files listed so far, for previous/next
+  let files = []; // the previewable files of this page, for previous/next
   const listBase = "/buckets/" + enc(bucket) + "/objects?prefix=" + enc(prefix);
-  const more = h("button", { class: "ghost", hidden: true }, t("objects.more"));
+  const sizes = [50, 100, 200, 500, 1000];
+  let perPage = 100;
+  try { const v = Number(localStorage.getItem("pinion.perPage")); if (sizes.includes(v)) perPage = v; } catch (e) { /* storage blocked */ }
+  const pages = [""]; // the after= of every page reached so far
+  let page = 0;
+  const sizeSel = h("select", { "aria-label": t("objects.perPage"), onchange: () => {
+    perPage = Number(sizeSel.value);
+    try { localStorage.setItem("pinion.perPage", String(perPage)); } catch (e) { /* ignore */ }
+    pages.length = 1; load(0);
+  } }, ...sizes.map((n) => h("option", { value: String(n), selected: n === perPage }, String(n))));
+  const makePager = () => {
+    const p = {
+      first: h("button", { class: "ghost", onclick: () => load(0) }, "« " + t("objects.first")),
+      prev: h("button", { class: "ghost", onclick: () => load(page - 1) }, "‹ " + t("objects.prev")),
+      range: h("span", { class: "muted" }),
+      next: h("button", { class: "ghost", onclick: () => load(page + 1) }, t("objects.next") + " ›"),
+    };
+    p.el = h("div", { class: "pager", hidden: true }, p.first, p.prev, p.range, p.next);
+    return p;
+  };
+  const pagers = [makePager(), makePager()]; // above and below the table
+  const setBusy = (busy) => {
+    sizeSel.disabled = busy;
+    for (const p of pagers) p.first.disabled = p.prev.disabled = p.next.disabled = busy;
+  };
+
   const addRows = (data) => {
     for (const p of data.prefixes) {
       const rest = p.slice(prefix.length);
@@ -460,21 +489,50 @@ async function viewBucket(main, bucket, prefix) {
             try { await api("DELETE", "/buckets/" + enc(bucket) + "/objects?key=" + enc(o.key)); toast(t("objects.deleted")); render(); } catch (e) { showErr(e); }
           } }, t("delete"))))), histRow);
     }
-    more.hidden = !data.truncated || !data.next;
-    more.onclick = async () => {
-      more.disabled = true; more.textContent = t("objects.loading");
-      try { addRows(await api("GET", listBase + "&after=" + enc(data.next))); } catch (e) { showErr(e); }
-      more.disabled = false; more.textContent = t("objects.more");
-    };
   };
+
   const loading = h("p", { class: "muted" }, t("objects.loading"));
-  panel.append(loading);
-  const data = await api("GET", listBase);
-  loading.remove();
-  if (!data.prefixes.length && !data.objects.length) panel.append(h("p", { class: "muted" }, t("objects.empty")));
-  else panel.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", { class: "num" }, t("col.size")),
-    h("th", { class: "hide-sm" }, t("col.modified")), h("th", {}))), tbody), h("div", { class: "more" }, more));
-  addRows(data);
+  const empty = h("p", { class: "muted", hidden: true }, t("objects.empty"));
+  const table = h("table", { hidden: true }, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", { class: "num" }, t("col.size")),
+    h("th", { class: "hide-sm" }, t("col.modified")), h("th", {}))), tbody);
+  panel.append(h("div", { class: "row listbar" }, h("label", { class: "muted" }, t("objects.perPage"), " ", sizeSel), pagers[0].el),
+    loading, empty, table, pagers[1].el);
+
+  async function load(n) {
+    if (n < 0 || n >= pages.length) return;
+    setBusy(true);
+    loading.hidden = false;
+    let data;
+    try {
+      data = await api("GET", listBase + "&limit=" + perPage + (pages[n] ? "&after=" + enc(pages[n]) : ""));
+    } catch (e) {
+      loading.hidden = true; setBusy(false);
+      if (n === 0) throw e;
+      showErr(e); return;
+    }
+    page = n;
+    pages.length = n + 1;
+    if (data.truncated && data.next) pages.push(data.next);
+    tbody.replaceChildren();
+    files = [];
+    addRows(data);
+    const count = data.prefixes.length + data.objects.length;
+    loading.hidden = true;
+    empty.hidden = !(n === 0 && count === 0);
+    table.hidden = count === 0;
+    const from = n * perPage + 1;
+    const text = count ? t("objects.range", { from: from.toLocaleString(), to: (from + count - 1).toLocaleString() }) : "";
+    setBusy(false);
+    const hasNext = !!(data.truncated && data.next);
+    pagers.forEach((p, i) => {
+      p.range.textContent = text;
+      p.first.disabled = p.prev.disabled = n === 0;
+      p.next.disabled = !hasNext;
+      // No pager for a single page; the lower one only for long pages.
+      p.el.hidden = (n === 0 && !hasNext) || (i === 1 && count < 20);
+    });
+  }
+  await load(0);
   panel.append(drop);
 
   async function toggleVersions(row, key) {
