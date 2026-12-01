@@ -72,36 +72,69 @@ type fakeText struct {
 	enabled  map[string]bool
 	contents map[string]string // bucket/key -> text
 	etags    map[string]string
+	mod      map[string]int64
 	calls    int
 }
 
 func (f *fakeText) Enabled(b string) bool { return f.enabled[b] }
+
+// fakeRank is the fake relevance of a content: how often the term
+// appears (up to 4), and a boundary when it starts the content.
+func fakeRank(content, term string) (int, bool) {
+	return min(4, strings.Count(content, term)), strings.HasPrefix(content, term)
+}
 
 func (f *fakeText) all(bucket, term string) []TextMatch {
 	var out []TextMatch
 	for bk, c := range f.contents {
 		b, k, _ := strings.Cut(bk, "/")
 		if b == bucket && strings.Contains(c, term) {
-			out = append(out, TextMatch{Key: k, ETag: f.etags[bk], Fields: []string{"body"}})
+			rank, boundary := fakeRank(c, term)
+			out = append(out, TextMatch{Key: k, ETag: f.etags[bk], Fields: []string{"body"}, Rank: rank, Boundary: boundary, Modified: f.mod[bk]})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
 }
 
-func (f *fakeText) Candidates(_ context.Context, bucket, term, after string, limit int) ([]TextMatch, bool, error) {
+func relLess(x, y TextMatch, xb, yb string) bool {
+	if x.Rank != y.Rank {
+		return x.Rank > y.Rank
+	}
+	if x.Boundary != y.Boundary {
+		return x.Boundary
+	}
+	if x.Modified != y.Modified {
+		return x.Modified > y.Modified
+	}
+	if xb != yb {
+		return xb < yb
+	}
+	return x.Key < y.Key
+}
+
+func (f *fakeText) Candidates(_ context.Context, q TextQuery) ([]TextMatch, bool, error) {
 	f.calls++
-	all := f.all(bucket, term)
-	i := sort.Search(len(all), func(i int) bool { return all[i].Key > after })
-	end := min(len(all), i+limit)
+	all := f.all(q.Bucket, q.Term)
+	i := 0
+	if q.Relevance {
+		sort.Slice(all, func(i, j int) bool { return relLess(all[i], all[j], q.Bucket, q.Bucket) })
+		i = min(q.Offset, len(all))
+	} else {
+		i = sort.Search(len(all), func(i int) bool { return all[i].Key > q.After })
+	}
+	end := min(len(all), i+q.Limit)
 	return all[i:end], end < len(all), nil
 }
 
-func (f *fakeText) Contains(_ context.Context, bucket, term string, keys []string) (map[string]TextMatch, error) {
+func (f *fakeText) Contains(_ context.Context, q TextQuery) (map[string]TextMatch, error) {
 	f.calls++
 	out := map[string]TextMatch{}
-	for _, m := range f.all(bucket, term) {
-		if slices.Contains(keys, m.Key) {
+	for _, m := range f.all(q.Bucket, q.Term) {
+		if slices.Contains(q.Keys, m.Key) {
+			if q.Snippets {
+				m.Snippets = []Snippet{{Field: "body", Parts: []SnippetPart{{Text: q.Term, Hit: true}}}}
+			}
 			out[m.Key] = m
 		}
 	}
@@ -114,7 +147,7 @@ func TestRunTextMatchesNaive(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
 	words := []string{"invoice", "請求書", "見積", "total", "red"}
 	l := statLister{fakeLister{}}
-	ft := &fakeText{enabled: map[string]bool{"a": true, "b": true}, contents: map[string]string{}, etags: map[string]string{}}
+	ft := &fakeText{enabled: map[string]bool{"a": true, "b": true}, contents: map[string]string{}, etags: map[string]string{}, mod: map[string]int64{}}
 	for _, b := range []string{"a", "b", "c"} {
 		for i := 0; i < 1500; i++ {
 			o := storage.ObjectInfo{Bucket: b, Key: fmt.Sprintf("%s/%04d", []string{"x", "y"}[i%2], i), Size: int64(i), ETag: fmt.Sprint(i)}
@@ -124,6 +157,7 @@ func TestRunTextMatchesNaive(t *testing.T) {
 				c.WriteString(words[r.IntN(len(words))] + " ")
 			}
 			ft.contents[b+"/"+o.Key] = c.String()
+			ft.mod[b+"/"+o.Key] = int64(r.IntN(50))
 			ft.etags[b+"/"+o.Key] = o.ETag
 			if i%97 == 0 {
 				ft.etags[b+"/"+o.Key] = "stale"
@@ -147,7 +181,11 @@ func TestRunTextMatchesNaive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var want []string
+		type hit struct {
+			b string
+			m TextMatch
+		}
+		var want []hit
 		for _, b := range []string{"a", "b"} {
 			for _, o := range l.fakeLister[b] {
 				if !readable(b, o.Key) {
@@ -158,14 +196,35 @@ func TestRunTextMatchesNaive(t *testing.T) {
 					return strings.Contains(ft.contents[bk], c.val) && ft.etags[bk] == o.ETag
 				}}
 				if q.root.match(o, e) {
-					want = append(want, b+"/"+o.Key)
+					m := TextMatch{Key: o.Key, Modified: ft.mod[b+"/"+o.Key]}
+					if d := q.driver(); d != nil {
+						m.Rank, m.Boundary = fakeRank(ft.contents[b+"/"+o.Key], d.val)
+					}
+					want = append(want, hit{b, m})
 				}
 			}
 		}
+		for _, sortBy := range []string{"key", ""} {
+			ws := append([]hit(nil), want...)
+			if sortBy == "" && q.driver() != nil {
+				sort.SliceStable(ws, func(i, j int) bool { return relLess(ws[i].m, ws[j].m, ws[i].b, ws[j].b) })
+			}
+			var wantKeys []string
+			for _, w := range ws {
+				wantKeys = append(wantKeys, w.b+"/"+w.m.Key)
+			}
+			runPaged(t, src, l, q, ft, readable, sortBy, wantKeys)
+		}
+	}
+}
+
+func runPaged(t *testing.T, src string, l Lister, q *Query, ft *fakeText, readable func(b, k string) bool, sortBy string, want []string) {
+	t.Helper()
+	{
 		var got []string
 		after := ""
 		for pages := 0; ; pages++ {
-			res, err := Run(context.Background(), l, q, Options{Buckets: []string{"a", "b", "c"}, Limit: 137, After: after, Now: now, Text: ft, Readable: readable})
+			res, err := Run(context.Background(), l, q, Options{Buckets: []string{"a", "b", "c"}, Limit: 137, After: after, Now: now, Text: ft, Readable: readable, Sort: sortBy, Snippets: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,6 +233,12 @@ func TestRunTextMatchesNaive(t *testing.T) {
 				if q.driver() != nil && len(res.TextFields[o.Bucket+"/"+o.Key]) == 0 {
 					t.Fatalf("%s: %s has no text fields", src, o.Key)
 				}
+				if q.driver() != nil && len(res.Snippets[o.Bucket+"/"+o.Key]) != 1 {
+					t.Fatalf("%s: %s has no snippet", src, o.Key)
+				}
+			}
+			if res.Relevance != (sortBy == "" && q.driver() != nil) {
+				t.Fatalf("%s sort %q: relevance %v", src, sortBy, res.Relevance)
 			}
 			if !res.Truncated {
 				break
@@ -184,7 +249,7 @@ func TestRunTextMatchesNaive(t *testing.T) {
 			}
 		}
 		if !slices.Equal(got, want) {
-			t.Fatalf("%s: got %d matches, want %d", src, len(got), len(want))
+			t.Fatalf("%s sort %q: got %d matches, want %d\n got %v\nwant %v", src, sortBy, len(got), len(want), got[:min(8, len(got))], want[:min(8, len(want))])
 		}
 	}
 }

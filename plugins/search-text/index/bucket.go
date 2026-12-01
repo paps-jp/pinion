@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paps-jp/pinion/plugins/search-text/extract"
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
@@ -54,7 +55,30 @@ type Backfill struct {
 // Match is an object whose indexed contents hold a term.
 type Match struct {
 	Key, VersionID, ETag string
-	Field                extract.Field
+	// Field is the heaviest field the term appears in (checked against the
+	// stored text when there is one, else where all its N-grams appear).
+	Field    extract.Field
+	Modified int64
+	// Verified: the term was found in the stored text. Boundary: one of
+	// its occurrences does not cut a word.
+	Verified, Boundary bool
+}
+
+// SearchOptions controls a search.
+type SearchOptions struct {
+	// Verify drops candidates whose stored text does not hold the term
+	// (documents without a stored text, or whose text was cut, are kept).
+	Verify bool
+	// Relevance orders by field, then boundary, then newest, then key
+	// (default: key order).
+	Relevance bool
+}
+
+// ApplyOptions controls indexing.
+type ApplyOptions struct {
+	// NoText does not keep the extracted text: no checks against the text
+	// and no snippets for these documents, a smaller index.
+	NoText bool
 }
 
 // ErrNoTerm reports a term without searchable tokens.
@@ -245,19 +269,19 @@ type tf struct {
 
 // tokenize extracts an object's text and returns its tokens, or the reason
 // it is skipped. A panic while extracting skips the object.
-func tokenize(it Item) (toks map[ngram.Token]tf, reason string) {
+func tokenize(it Item) (toks map[ngram.Token]tf, texts []extract.Text, reason string) {
 	defer func() {
 		if recover() != nil {
-			toks, reason = nil, ReasonExtractFailed
+			toks, texts, reason = nil, nil, ReasonExtractFailed
 		}
 	}()
 	texts, err := extract.Extract(it.ContentType, it.Key, it.Body)
 	var se *extract.SkipError
 	if errors.As(err, &se) {
-		return nil, se.Reason
+		return nil, nil, se.Reason
 	}
 	if err != nil {
-		return nil, ReasonExtractFailed
+		return nil, nil, ReasonExtractFailed
 	}
 	toks = map[ngram.Token]tf{}
 	for _, t := range texts {
@@ -272,13 +296,32 @@ func tokenize(it Item) (toks map[ngram.Token]tf, reason string) {
 		})
 	}
 	if len(toks) == 0 {
-		return nil, extract.ReasonEmpty
+		return nil, nil, extract.ReasonEmpty
 	}
-	return toks, ""
+	return toks, texts, ""
+}
+
+// keepTexts cuts texts to MaxStoredText bytes in all (at a character
+// boundary); it reports whether it cut.
+func keepTexts(ts []extract.Text) ([]extract.Text, bool) {
+	left := MaxStoredText
+	for i, t := range ts {
+		if len(t.S) <= left {
+			left -= len(t.S)
+			continue
+		}
+		cut := t.S[:left]
+		for len(cut) > 0 && !utf8.ValidString(cut) {
+			cut = cut[:len(cut)-1]
+		}
+		out := append(append([]extract.Text(nil), ts[:i]...), extract.Text{Field: t.Field, S: cut})
+		return out, true
+	}
+	return ts, false
 }
 
 // build turns items into the documents and sorted rows of a segment.
-func build(items []Item) ([]Doc, []Row) {
+func build(items []Item, o ApplyOptions) ([]Doc, []Row) {
 	last := map[string]int{}
 	for i, it := range items {
 		last[it.Key] = i
@@ -299,10 +342,14 @@ func build(items []Item) ([]Doc, []Row) {
 		case it.Skipped != "":
 			d.Kind, d.Reason = KindSkipped, it.Skipped
 		default:
-			toks, reason := tokenize(it)
+			toks, texts, reason := tokenize(it)
 			if reason != "" {
 				d.Kind, d.Reason = KindSkipped, reason
 				break
+			}
+			if !o.NoText {
+				kept, cut := keepTexts(texts)
+				d.rec, d.TextCut = encodeTexts(kept), cut
 			}
 			doc := uint32(len(docs))
 			for tok, e := range toks {
@@ -325,6 +372,11 @@ func (b *Bucket) day() string { return b.now().UTC().Format(time.DateOnly) }
 // Apply indexes items (a later item for the same key wins) and stores the
 // backfill progress with them.
 func (b *Bucket) Apply(items []Item, bf *Backfill) error {
+	return b.ApplyWith(items, bf, ApplyOptions{})
+}
+
+// ApplyWith is Apply with options.
+func (b *Bucket) ApplyWith(items []Item, bf *Backfill, o ApplyOptions) error {
 	b.write.Lock()
 	defer b.write.Unlock()
 	if b.isClosed() {
@@ -333,7 +385,7 @@ func (b *Bucket) Apply(items []Item, bf *Backfill) error {
 	var seg *segment
 	var meta segMeta
 	if len(items) > 0 {
-		docs, rows := build(items)
+		docs, rows := build(items, o)
 		seq := b.allocSeq()
 		meta = segMeta{File: fmt.Sprintf("seg-%016x.ngp", seq), Level: 0, Day: b.day(), Docs: len(docs)}
 		path := filepath.Join(b.dir, meta.File)
@@ -422,15 +474,20 @@ func (b *Bucket) isClosed() bool {
 
 // Search returns the live documents holding term, in key order.
 func (b *Bucket) Search(term string) ([]Match, error) {
+	return b.SearchWith(term, SearchOptions{})
+}
+
+// SearchWith returns the live documents holding term.
+func (b *Bucket) SearchWith(term string, o SearchOptions) ([]Match, error) {
 	toks := ngram.Query(term)
 	if len(toks) == 0 {
 		return nil, ErrNoTerm
 	}
-	return b.search(toks)
+	return b.search(toks, ngram.Squeeze(term), o)
 }
 
-func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
-	ck := fmt.Sprint(toks)
+func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
+	ck := fmt.Sprint(toks, o.Verify, o.Relevance, sq)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	b.cacheMu.Lock()
@@ -454,10 +511,25 @@ func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
 			if l := b.live[e.Key]; l.seg != s || l.doc != d {
 				continue // a newer entry hides it
 			}
-			out = append(out, Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i])})
+			m := Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i]), Modified: e.Modified}
+			if o.Verify || o.Relevance {
+				keep, err := check(s, d, sq, &m)
+				if err != nil {
+					go b.damaged(err)
+					return nil, err
+				}
+				if !keep && o.Verify {
+					continue
+				}
+			}
+			out = append(out, m)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if o.Relevance {
+		sort.Slice(out, func(i, j int) bool { return better(&out[i], &out[j]) })
+	} else {
+		sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	}
 	if len(out) <= 100_000 {
 		b.cacheMu.Lock()
 		if b.cache == nil || len(b.cache) >= 16 {
@@ -465,6 +537,104 @@ func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
 		}
 		b.cache[ck] = cached{b.gen, out}
 		b.cacheMu.Unlock()
+	}
+	return out, nil
+}
+
+// maxHits bounds the occurrences looked at in one field.
+const maxHits = 64
+
+// check looks for the squeezed term in the stored text of document d and
+// sets m's Verified, Boundary and Field. It reports false when the text
+// does not hold the term (a missing or cut text keeps the candidate).
+func check(s *segment, d uint32, sq string, m *Match) (bool, error) {
+	texts, cut, err := s.text(d)
+	if err != nil {
+		return false, err
+	}
+	if texts == nil {
+		return true, nil
+	}
+	found := false
+	var field extract.Field
+	for _, t := range texts {
+		hits := ngram.Analyze(t.S).Find(sq, maxHits)
+		if len(hits) == 0 {
+			continue
+		}
+		if !found || t.Field > field {
+			field = t.Field
+		}
+		found = true
+		for _, h := range hits {
+			if h.Boundary {
+				m.Boundary = true
+				break
+			}
+		}
+	}
+	if !found {
+		return cut, nil
+	}
+	m.Verified, m.Field = true, field
+	return true, nil
+}
+
+// better orders by relevance: heavier field, then a word boundary, then
+// newer, then key.
+func better(a, c *Match) bool {
+	if a.Field != c.Field {
+		return a.Field > c.Field
+	}
+	if a.Boundary != c.Boundary {
+		return a.Boundary
+	}
+	if a.Modified != c.Modified {
+		return a.Modified > c.Modified
+	}
+	return a.Key < c.Key
+}
+
+// Snippet is the text around a term.
+type Snippet struct {
+	Field extract.Field
+	Parts []ngram.Part
+}
+
+// Snippets cuts, for each key, the text around the first occurrence of
+// term in the heaviest field that holds it (context characters on each
+// side). Keys without a stored text, or whose text does not hold the
+// term, get none.
+func (b *Bucket) Snippets(keys []string, term string, context int) (map[string]Snippet, error) {
+	sq := ngram.Squeeze(term)
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := map[string]Snippet{}
+	for _, k := range keys {
+		l, ok := b.live[k]
+		if !ok || l.seg.docs[l.doc].Kind != KindDoc {
+			continue
+		}
+		texts, _, err := l.seg.text(l.doc)
+		if err != nil {
+			go b.damaged(err)
+			return nil, err
+		}
+		var best *Snippet
+		for _, t := range texts {
+			if best != nil && t.Field <= best.Field {
+				continue
+			}
+			a := ngram.Analyze(t.S)
+			hits := a.Find(sq, maxHits)
+			if len(hits) == 0 {
+				continue
+			}
+			best = &Snippet{Field: t.Field, Parts: a.Snippet(hits, 0, context)}
+		}
+		if best != nil {
+			out[k] = *best
+		}
 	}
 	return out, nil
 }
@@ -482,8 +652,7 @@ func (b *Bucket) damaged(err error) {
 	b.log.Warn("text index damaged; rebuilding it", "bucket", b.name, "err", err)
 	for _, s := range b.segs {
 		s.close()
-		blockCache.forget(s)
-		groupCache.forget(s)
+		forgetCaches(s)
 	}
 	b.reset()
 	if err := b.startOver(); err != nil {
@@ -534,8 +703,7 @@ func (b *Bucket) close() {
 	defer b.mu.Unlock()
 	for _, s := range b.segs {
 		s.close()
-		blockCache.forget(s)
-		groupCache.forget(s)
+		forgetCaches(s)
 	}
 	b.segs = nil
 }
@@ -689,8 +857,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.gen++
 	for _, s := range ins {
 		s.close()
-		blockCache.forget(s)
-		groupCache.forget(s)
+		forgetCaches(s)
 		os.Remove(s.path)
 	}
 	return true, nil

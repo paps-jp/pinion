@@ -16,6 +16,10 @@ import (
 // DefaultLimit is the number of candidates of a SearchText without limit.
 const DefaultLimit = 1000
 
+// SnippetContext is the number of characters a snippet shows on each side
+// of the term.
+const SnippetContext = 40
+
 // Handler implements plugin.SearchHandler.
 type Handler struct {
 	Store *index.Store
@@ -56,7 +60,7 @@ func (h *Handler) IndexObjects(r *plugin.IndexRequest) *plugin.IndexResponse {
 		if name == r.BackfillBucket {
 			bf = &index.Backfill{After: r.BackfillAfter, Done: r.BackfillDone}
 		}
-		if err := b.Apply(byBucket[name], bf); err != nil {
+		if err := b.ApplyWith(byBucket[name], bf, index.ApplyOptions{NoText: r.Config["store_text"] == "false"}); err != nil {
 			h.log().Warn("indexing failed", "bucket", name, "err", err)
 			return &plugin.IndexResponse{Error: "indexing " + name + " failed: " + err.Error()}
 		}
@@ -77,7 +81,7 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 	if b == nil {
 		return &plugin.SearchTextResponse{}, nil // nothing indexed yet
 	}
-	ms, err := b.Search(r.Term)
+	ms, err := b.SearchWith(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance"})
 	if errors.Is(err, index.ErrNoTerm) {
 		return &plugin.SearchTextResponse{Error: "a text: term needs two letters or digits in a row",
 			Hint: "One CJK character alone cannot be searched; use two or more (text:請求 rather than text:請)."}, nil
@@ -86,32 +90,62 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 		h.log().Warn("text search failed", "bucket", r.Bucket, "err", err)
 		return nil, errSearch
 	}
+	var page []index.Match
 	out := &plugin.SearchTextResponse{}
-	add := func(m index.Match) {
-		out.Candidates = append(out.Candidates, plugin.TextCandidate{Key: m.Key, VersionID: m.VersionID, ETag: m.ETag, Fields: []string{m.Field.String()}})
-	}
-	if len(r.Keys) > 0 {
+	switch {
+	case len(r.Keys) > 0:
+		want := make(map[string]bool, len(r.Keys))
 		for _, k := range r.Keys {
-			i := sort.Search(len(ms), func(i int) bool { return ms[i].Key >= k })
-			if i < len(ms) && ms[i].Key == k {
-				add(ms[i])
+			want[k] = true
+		}
+		for _, m := range ms {
+			if want[m.Key] {
+				page = append(page, m)
 			}
 		}
-		sort.Slice(out.Candidates, func(i, j int) bool { return out.Candidates[i].Key < out.Candidates[j].Key })
-		return out, nil
+	case r.Sort == "relevance":
+		from := min(max(r.Offset, 0), len(ms))
+		limit := r.Limit
+		if limit <= 0 {
+			limit = DefaultLimit
+		}
+		to := min(from+limit, len(ms))
+		page, out.Truncated = ms[from:to], to < len(ms)
+	default:
+		limit := r.Limit
+		if limit <= 0 {
+			limit = DefaultLimit
+		}
+		i := 0
+		if r.After != "" {
+			i = sort.Search(len(ms), func(i int) bool { return ms[i].Key > r.After })
+		}
+		to := min(i+limit, len(ms))
+		page, out.Truncated = ms[i:to], to < len(ms)
 	}
-	limit := r.Limit
-	if limit <= 0 {
-		limit = DefaultLimit
+	var snippets map[string]index.Snippet
+	if r.Snippets && len(page) > 0 {
+		keys := make([]string, len(page))
+		for i, m := range page {
+			keys[i] = m.Key
+		}
+		if snippets, err = b.Snippets(keys, r.Term, SnippetContext); err != nil {
+			h.log().Warn("text snippets failed", "bucket", r.Bucket, "err", err)
+			return nil, errSearch
+		}
 	}
-	i := 0
-	if r.After != "" {
-		i = sort.Search(len(ms), func(i int) bool { return ms[i].Key > r.After })
+	for _, m := range page {
+		c := plugin.TextCandidate{Key: m.Key, VersionID: m.VersionID, ETag: m.ETag, Fields: []string{m.Field.String()},
+			Boundary: m.Boundary, Verified: m.Verified, ModifiedUnixNano: m.Modified, Rank: int(m.Field)}
+		if sn, ok := snippets[m.Key]; ok {
+			ps := make([]plugin.SnippetPart, len(sn.Parts))
+			for i, p := range sn.Parts {
+				ps[i] = plugin.SnippetPart{Text: p.Text, Hit: p.Hit}
+			}
+			c.Snippets = []plugin.Snippet{{Field: sn.Field.String(), Parts: ps}}
+		}
+		out.Candidates = append(out.Candidates, c)
 	}
-	for ; i < len(ms) && len(out.Candidates) < limit; i++ {
-		add(ms[i])
-	}
-	out.Truncated = i < len(ms)
 	return out, nil
 }
 

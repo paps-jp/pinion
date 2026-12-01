@@ -130,6 +130,16 @@ type SearchHit struct {
 	Tags        map[string]string `json:"tags"`
 	Meta        map[string]string `json:"meta"`
 	TextFields  []string          `json:"textFields"` // where text: terms appear
+	Snippets    []Snippet         `json:"snippets"`   // the contents around the text: term
+}
+
+// Snippet is the text around a text: term in one field; Hit marks the term.
+type Snippet struct {
+	Field string `json:"field"`
+	Parts []struct {
+		Text string `json:"text"`
+		Hit  bool   `json:"hit"`
+	} `json:"parts"`
 }
 
 // SearchResult is one page of matches.
@@ -138,15 +148,25 @@ type SearchResult struct {
 	Scanned   int         `json:"scanned"`
 	Truncated bool        `json:"truncated"`
 	Next      string      `json:"next"`
+	Sort      string      `json:"sort"` // relevance or key
 }
 
 // Search finds objects by metadata (bucket "" for every bucket the key may
 // list), e.g. `tag.project=x AND size>1GB AND modified<7d`. Queries with
 // text: terms (object contents) are sent in a POST body, never in the URL.
 func (c *Client) Search(ctx context.Context, bucket, query string, limit int, after string) (SearchResult, error) {
+	return c.SearchSorted(ctx, bucket, query, limit, after, "")
+}
+
+// SearchSorted is Search with an order for text queries: "relevance",
+// "key", or "" (relevance when every match must hold one text: term).
+func (c *Client) SearchSorted(ctx context.Context, bucket, query string, limit int, after, sortBy string) (SearchResult, error) {
 	var out SearchResult
 	if HasTextTerm(query) {
 		body := map[string]any{"q": query}
+		if sortBy != "" {
+			body["sort"] = sortBy
+		}
 		if bucket != "" {
 			body["bucket"] = bucket
 		}

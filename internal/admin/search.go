@@ -29,6 +29,9 @@ type SearchHit struct {
 	// TextFields tells where the text: terms appear (title, heading,
 	// description, alt, body).
 	TextFields []string `json:"textFields,omitempty"`
+	// Snippets is the text around the text: term (object contents: only
+	// returned to callers who may read the object).
+	Snippets []search.Snippet `json:"snippets,omitempty"`
 }
 
 // SearchResult is the answer of GET and POST /search.
@@ -41,6 +44,8 @@ type SearchResult struct {
 	// Indexing lists searched buckets whose contents are still being
 	// indexed: their text: results may be incomplete.
 	Indexing []string `json:"indexing,omitempty"`
+	// Sort is the order of Objects: "relevance" or "key".
+	Sort string `json:"sort,omitempty"`
 }
 
 // searchRequest is the body of POST /search.
@@ -49,6 +54,9 @@ type searchRequest struct {
 	Bucket string `json:"bucket,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
 	After  string `json:"after,omitempty"`
+	// Sort is "relevance" (the default when every match must hold one
+	// text: term) or "key".
+	Sort string `json:"sort,omitempty"`
 }
 
 // canList reports whether id may list a bucket (IAM policies).
@@ -91,7 +99,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request, id iam.Identity
 		}
 		limit = n
 	}
-	return h.runSearch(w, r, id, q, qv.Get("bucket"), limit, qv.Get("after"))
+	return h.runSearch(w, r, id, q, qv.Get("bucket"), limit, qv.Get("after"), "")
 }
 
 // searchPost serves POST /search with a JSON body (any query, including
@@ -111,10 +119,15 @@ func (h *Handler) searchPost(w http.ResponseWriter, r *http.Request, id iam.Iden
 	if req.Limit < 1 || req.Limit > 10000 {
 		return errf(http.StatusBadRequest, "InvalidRequest", "", "limit must be 1-10000")
 	}
-	return h.runSearch(w, r, id, q, req.Bucket, req.Limit, req.After)
+	switch req.Sort {
+	case "", "relevance", "key":
+	default:
+		return errf(http.StatusBadRequest, "InvalidRequest", `Use "relevance" or "key".`, "unknown sort %q", req.Sort)
+	}
+	return h.runSearch(w, r, id, q, req.Bucket, req.Limit, req.After, req.Sort)
 }
 
-func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Identity, q *search.Query, bucket string, limit int, after string) error {
+func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Identity, q *search.Query, bucket string, limit int, after, sortBy string) error {
 	var buckets []string
 	if bucket != "" {
 		if _, err := h.Layer.BucketInfo(r.Context(), bucket); err != nil {
@@ -135,7 +148,7 @@ func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Ident
 			}
 		}
 	}
-	o := search.Options{Buckets: buckets, Limit: limit, After: after}
+	o := search.Options{Buckets: buckets, Limit: limit, After: after, Sort: sortBy, Snippets: true}
 	if q.HasText() {
 		if h.Text != nil {
 			o.Text = h.Text
@@ -149,10 +162,14 @@ func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Ident
 		}
 		return searchErr(err, bucket != "")
 	}
-	out := SearchResult{Query: q.String(), Objects: []SearchHit{}, Scanned: res.Scanned, Truncated: res.Truncated, Next: res.Next}
+	out := SearchResult{Query: q.String(), Objects: []SearchHit{}, Scanned: res.Scanned, Truncated: res.Truncated, Next: res.Next, Sort: "key"}
+	if res.Relevance {
+		out.Sort = "relevance"
+	}
 	for _, o := range res.Objects {
+		k := o.Bucket + "/" + o.Key
 		out.Objects = append(out.Objects, SearchHit{Bucket: o.Bucket, Key: o.Key, Size: o.Size, ETag: o.ETag, Modified: o.ModTime.UTC(),
-			ContentType: o.ContentType, VersionID: o.VersionID, Tags: o.Tags, Meta: o.UserMeta, TextFields: res.TextFields[o.Bucket+"/"+o.Key]})
+			ContentType: o.ContentType, VersionID: o.VersionID, Tags: o.Tags, Meta: o.UserMeta, TextFields: res.TextFields[k], Snippets: res.Snippets[k]})
 	}
 	if q.HasText() && h.Text != nil {
 		out.Indexing = h.Text.Indexing(r.Context(), buckets)

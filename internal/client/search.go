@@ -51,6 +51,16 @@ type SearchHit struct {
 	Tags        map[string]string `json:"tags,omitempty"`
 	Meta        map[string]string `json:"meta,omitempty"`
 	TextFields  []string          `json:"textFields,omitempty"`
+	Snippets    []SearchSnippet   `json:"snippets,omitempty"`
+}
+
+// SearchSnippet is the text around a text: term; Hit marks the term.
+type SearchSnippet struct {
+	Field string `json:"field"`
+	Parts []struct {
+		Text string `json:"text"`
+		Hit  bool   `json:"hit,omitempty"`
+	} `json:"parts"`
 }
 
 // SearchResult is one page of Search.
@@ -61,6 +71,7 @@ type SearchResult struct {
 	Truncated bool        `json:"truncated"`
 	Next      string      `json:"next,omitempty"`
 	Indexing  []string    `json:"indexing,omitempty"`
+	Sort      string      `json:"sort,omitempty"`
 }
 
 // textTermRe finds what may be a text term ("text:x", "TEXT :x", or a
@@ -75,9 +86,18 @@ func MayHaveTextTerm(query string) bool { return textTermRe.MatchString(query) }
 // after resumes from SearchResult.Next. Queries that may hold text: terms
 // go in a POST body, so their words stay out of URLs and logs.
 func (c *Client) Search(ctx context.Context, bucket, query string, limit int, after string) (SearchResult, error) {
+	return c.SearchSorted(ctx, bucket, query, limit, after, "")
+}
+
+// SearchSorted is Search with an order: "relevance", "key" or "" (the
+// server's default: relevance when every match must hold one text: term).
+func (c *Client) SearchSorted(ctx context.Context, bucket, query string, limit int, after, sortBy string) (SearchResult, error) {
 	var out SearchResult
 	if MayHaveTextTerm(query) {
 		body := map[string]any{"q": query}
+		if sortBy != "" {
+			body["sort"] = sortBy
+		}
 		if bucket != "" {
 			body["bucket"] = bucket
 		}

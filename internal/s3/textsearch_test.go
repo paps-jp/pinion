@@ -63,12 +63,31 @@ type textHit struct {
 	Bucket     string   `json:"bucket"`
 	Key        string   `json:"key"`
 	TextFields []string `json:"textFields"`
+	Snippets   []struct {
+		Field string `json:"field"`
+		Parts []struct {
+			Text string `json:"text"`
+			Hit  bool   `json:"hit"`
+		} `json:"parts"`
+	} `json:"snippets"`
 }
 
 type textResult struct {
-	Objects  []textHit `json:"objects"`
-	Scanned  int       `json:"scanned"`
-	Indexing []string  `json:"indexing"`
+	Objects   []textHit `json:"objects"`
+	Scanned   int       `json:"scanned"`
+	Indexing  []string  `json:"indexing"`
+	Sort      string    `json:"sort"`
+	Truncated bool      `json:"truncated"`
+	Next      string    `json:"next"`
+}
+
+// inOrder lists the keys of a result in its order.
+func inOrder(r textResult) string {
+	var ks []string
+	for _, o := range r.Objects {
+		ks = append(ks, o.Key)
+	}
+	return strings.Join(ks, ",")
 }
 
 func hitKeys(r textResult) string {
@@ -182,6 +201,26 @@ func TestTextSearch(t *testing.T) {
 	}
 	if got := hitKeys(res); got != "public/a.txt,public/c.html,secret/b.txt" {
 		t.Fatalf("text:請求書: %s", got)
+	}
+	// Relevance by default (all in the body, no word boundary: newest
+	// first), with snippets; key order on request; pages by cursor.
+	if res.Sort != "relevance" || inOrder(res) != "public/c.html,secret/b.txt,public/a.txt" {
+		t.Fatalf("relevance: %s %s", res.Sort, inOrder(res))
+	}
+	if sn := res.Objects[2].Snippets; len(sn) != 1 || sn[0].Field != "body" || len(sn[0].Parts) < 2 || sn[0].Parts[1].Text != "請求書" || !sn[0].Parts[1].Hit {
+		t.Fatalf("snippet: %+v", sn)
+	}
+	byKey, _ := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs", "sort": "key"})
+	if byKey.Sort != "key" || inOrder(byKey) != "public/a.txt,public/c.html,secret/b.txt" {
+		t.Fatalf("key order: %s %s", byKey.Sort, inOrder(byKey))
+	}
+	p1, _ := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs", "limit": 2})
+	p2, _ := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs", "limit": 2, "after": p1.Next})
+	if !p1.Truncated || inOrder(p1)+","+inOrder(p2) != "public/c.html,secret/b.txt,public/a.txt" || p2.Truncated {
+		t.Fatalf("pages: %s | %s (%v %v)", inOrder(p1), inOrder(p2), p1.Truncated, p2.Truncated)
+	}
+	if _, err := search(adm, map[string]any{"q": "text:請求書", "sort": "size"}); err == nil {
+		t.Fatal("an unknown sort was accepted")
 	}
 	res, _ = search(adm, map[string]any{"q": `text:見積書`, "bucket": "docs"})
 	if hitKeys(res) != "public/c.html" || strings.Join(res.Objects[0].TextFields, ",") != "title" {

@@ -709,14 +709,32 @@ func (f *Feeder) ask(ctx context.Context, req plugin.SearchTextRequest) (plugin.
 func matches(cs []plugin.TextCandidate) []search.TextMatch {
 	out := make([]search.TextMatch, len(cs))
 	for i, c := range cs {
-		out[i] = search.TextMatch{Key: c.Key, ETag: c.ETag, Fields: c.Fields}
+		m := search.TextMatch{Key: c.Key, ETag: c.ETag, Fields: c.Fields, Rank: c.Rank, Boundary: c.Boundary, Modified: c.ModifiedUnixNano}
+		for _, sn := range c.Snippets {
+			parts := make([]search.SnippetPart, len(sn.Parts))
+			for k, p := range sn.Parts {
+				parts[k] = search.SnippetPart{Text: p.Text, Hit: p.Hit}
+			}
+			m.Snippets = append(m.Snippets, search.Snippet{Field: sn.Field, Parts: parts})
+		}
+		out[i] = m
 	}
 	return out
 }
 
-// Candidates implements search.TextSource.
-func (f *Feeder) Candidates(ctx context.Context, bucket, term, after string, limit int) ([]search.TextMatch, bool, error) {
-	r, err := f.ask(ctx, plugin.SearchTextRequest{Bucket: bucket, Term: term, After: after, Limit: limit})
+func request(q search.TextQuery) plugin.SearchTextRequest {
+	r := plugin.SearchTextRequest{Bucket: q.Bucket, Term: q.Term, After: q.After, Offset: q.Offset, Limit: q.Limit,
+		Keys: q.Keys, Snippets: q.Snippets, Verify: true}
+	if q.Relevance {
+		r.Sort = "relevance"
+	}
+	return r
+}
+
+// Candidates implements search.TextSource. Candidates are checked against
+// the stored text.
+func (f *Feeder) Candidates(ctx context.Context, q search.TextQuery) ([]search.TextMatch, bool, error) {
+	r, err := f.ask(ctx, request(q))
 	if err != nil {
 		return nil, false, err
 	}
@@ -724,8 +742,8 @@ func (f *Feeder) Candidates(ctx context.Context, bucket, term, after string, lim
 }
 
 // Contains implements search.TextSource.
-func (f *Feeder) Contains(ctx context.Context, bucket, term string, keys []string) (map[string]search.TextMatch, error) {
-	r, err := f.ask(ctx, plugin.SearchTextRequest{Bucket: bucket, Term: term, Keys: keys, Limit: len(keys)})
+func (f *Feeder) Contains(ctx context.Context, q search.TextQuery) (map[string]search.TextMatch, error) {
+	r, err := f.ask(ctx, request(q))
 	if err != nil {
 		return nil, err
 	}
