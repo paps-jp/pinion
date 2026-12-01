@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -176,9 +177,22 @@ func (p *parser) errorf(format string, args ...any) error {
 	return &Error{Pos: p.i, Msg: fmt.Sprintf(format, args...)}
 }
 
+// spaceAt reports whether s has a space (any Unicode space, such as the
+// ideographic space U+3000) at byte i, and its length. Bytes are decoded as
+// UTF-8: a byte of a multi-byte character is never a space by itself (0xA0
+// in 報 is not U+00A0).
+func spaceAt(s string, i int) (bool, int) {
+	r, n := utf8.DecodeRuneInString(s[i:])
+	return unicode.IsSpace(r), n
+}
+
 func (p *parser) space() {
-	for p.i < len(p.s) && unicode.IsSpace(rune(p.s[p.i])) {
-		p.i++
+	for p.i < len(p.s) {
+		sp, n := spaceAt(p.s, p.i)
+		if !sp {
+			return
+		}
+		p.i += n
 	}
 }
 
@@ -191,7 +205,7 @@ func (p *parser) keyword(kw string) bool {
 	}
 	if p.i+n < len(p.s) {
 		c := p.s[p.i+n]
-		if !unicode.IsSpace(rune(c)) && c != '(' && c != '"' {
+		if sp, _ := spaceAt(p.s, p.i+n); !sp && c != '(' && c != '"' {
 			return false
 		}
 	}
@@ -285,8 +299,11 @@ func (p *parser) unary() (node, error) {
 
 const opChars = "=!<>~^:"
 
-func isWordChar(c byte) bool {
-	return !unicode.IsSpace(rune(c)) && c != '(' && c != ')' && c != '"' && !strings.ContainsRune(opChars, rune(c))
+// wordAt reports whether s has a character of a word (a field name or a
+// bare word) at byte i, and its length.
+func wordAt(s string, i int) (bool, int) {
+	r, n := utf8.DecodeRuneInString(s[i:])
+	return !unicode.IsSpace(r) && r != '(' && r != ')' && r != '"' && !strings.ContainsRune(opChars, r), n
 }
 
 func (p *parser) quoted() (string, error) {
@@ -323,8 +340,12 @@ func (p *parser) term() (node, error) {
 		}
 		return &cond{field: fKey, op: ":", val: w}, nil
 	}
-	for p.i < len(p.s) && isWordChar(p.s[p.i]) {
-		p.i++
+	for p.i < len(p.s) {
+		w, n := wordAt(p.s, p.i)
+		if !w {
+			break
+		}
+		p.i += n
 	}
 	word = p.s[start:p.i]
 	// Optional spaces before an operator ("size > 1GB").
@@ -338,7 +359,8 @@ func (p *parser) term() (node, error) {
 	if op == "" {
 		p.i = save
 		if word == "" {
-			return nil, p.errorf("unexpected %q", string(p.s[start]))
+			r, _ := utf8.DecodeRuneInString(p.s[start:])
+			return nil, p.errorf("unexpected %q", string(r))
 		}
 		return &cond{field: fKey, op: ":", val: word}, nil
 	}
@@ -363,8 +385,12 @@ func (p *parser) term() (node, error) {
 		val = v
 	} else {
 		vs := p.i
-		for p.i < len(p.s) && !unicode.IsSpace(rune(p.s[p.i])) && p.s[p.i] != ')' {
-			p.i++
+		for p.i < len(p.s) && p.s[p.i] != ')' {
+			sp, n := spaceAt(p.s, p.i)
+			if sp {
+				break
+			}
+			p.i += n
 		}
 		val = p.s[vs:p.i]
 		if val == "" {
