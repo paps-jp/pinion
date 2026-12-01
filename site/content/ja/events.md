@@ -1,6 +1,6 @@
 ---
 title: イベント通知とフック
-description: オブジェクトの作成・削除などのイベントを Webhook・Kafka・NATS に送る方法と、書き込みの前に外部のサーバーへ問い合わせるフックを説明します。
+description: オブジェクトの作成・削除などのイベントを Webhook・Kafka・NATS・Elasticsearch/OpenSearch・Redis・PostgreSQL・MQTT・AMQP に送る方法と、書き込みの前に外部のサーバーへ問い合わせるフックを説明します。
 ---
 
 イベント通知は、バケットでオブジェクトが作られたり消されたりしたときに、その内容を外部のシステムへ送る仕組みです。サムネイルの作成、ウイルス検査、検索インデックスの更新、CI の起動などを、オブジェクトの変化に合わせて動かせます。Pinion は S3 と同じ形式（`Records[]`）でイベントを送り、送れなかったイベントはディスク上のキューに残して送り直します。このページの後半では、書き込みを受け付ける前に外部のサーバーへ可否を問い合わせる「書き込み前のフック」も説明します。
@@ -9,10 +9,10 @@ description: オブジェクトの作成・削除などのイベントを Webhoo
 
 通知は 2 つの設定でできています。
 
-1. **通知先（ターゲット）**：イベントを送る先です。サーバーの起動時に環境変数で設定します。Webhook・Kafka・NATS と、`event-target/v1` の[プラグイン](/plugins/)が使えます。
+1. **通知先（ターゲット）**：イベントを送る先です。サーバーの起動時に環境変数で設定します。Webhook・Kafka・NATS・Elasticsearch と OpenSearch・Redis・PostgreSQL・MQTT・AMQP（RabbitMQ）と、`event-target/v1` の[プラグイン](/plugins/)が使えます。
 2. **バケットのルール**：どのバケットの、どのイベントを、どの通知先へ送るかです。`pinion events add` か、S3 の PutBucketNotificationConfiguration で設定します。
 
-通知先は ARN（通知先を表す名前）で指定します。形式は `arn:pinion:sqs::<ID>:<種類>` で、種類は `webhook`、`kafka`、`nats`、`plugin` のどれかです。MinIO と同じ `arn:minio:sqs::<ID>:<種類>` の形も受け付けます。
+通知先は ARN（通知先を表す名前）で指定します。形式は `arn:pinion:sqs::<ID>:<種類>` で、種類は `webhook`、`kafka`、`nats`、`elasticsearch`、`redis`、`postgresql`、`mqtt`、`amqp`、`plugin` のどれかです。MinIO と同じ `arn:minio:sqs::<ID>:<種類>` の形も受け付けます。
 
 ## 通知先を設定する
 
@@ -96,12 +96,129 @@ pinion events add local/media arn:pinion:sqs::n1:nats --event put,delete
 | `PINION_NOTIFY_NATS_TLS_SKIP_VERIFY_<ID>` | `MINIO_NOTIFY_NATS_TLS_SKIP_VERIFY_<ID>` | `on` で証明書を検証しません（テスト用） |
 | `PINION_NOTIFY_NATS_JETSTREAM_<ID>` | `MINIO_NOTIFY_NATS_JETSTREAM_<ID>` | `on` で JetStream のストリームが受け取ったという確認（ack）を待ちます。サブジェクトを受け取るストリームがないと失敗になります |
 
+### Elasticsearch と OpenSearch
+
+```sh
+export PINION_NOTIFY_ELASTICSEARCH_ENABLE_ES=on
+export PINION_NOTIFY_ELASTICSEARCH_URL_ES=http://opensearch:9200
+export PINION_NOTIFY_ELASTICSEARCH_INDEX_ES=bucketevents
+export PINION_NOTIFY_ELASTICSEARCH_FORMAT_ES=namespace
+pinion events add local/docs arn:pinion:sqs::es:elasticsearch --event put,delete
+```
+
+| 環境変数 | MinIO の名前 | 意味 |
+|---|---|---|
+| `PINION_NOTIFY_ELASTICSEARCH_ENABLE_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_ENABLE_<ID>` | `on` で有効にします |
+| `PINION_NOTIFY_ELASTICSEARCH_URL_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_URL_<ID>` | サーバーの URL（`http://host:9200` か `https://...`）。必須 |
+| `PINION_NOTIFY_ELASTICSEARCH_INDEX_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_INDEX_<ID>` | インデックス名（小文字）。必須 |
+| `PINION_NOTIFY_ELASTICSEARCH_FORMAT_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_FORMAT_<ID>` | `namespace`（既定）か `access`（下の「形式」） |
+| `PINION_NOTIFY_ELASTICSEARCH_USERNAME_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_USERNAME_<ID>` | ベーシック認証のユーザー名 |
+| `PINION_NOTIFY_ELASTICSEARCH_PASSWORD_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_PASSWORD_<ID>` | ベーシック認証のパスワード |
+
+インデックスは、最初の書き込みのときにサーバー側で作られます（Elasticsearch と OpenSearch の既定の動き）。`namespace` 形式では、ドキュメントの ID は `bucket/key` です（512 バイトを超えるときはその SHA-256）。削除のイベントではドキュメントを消し、すでになくてもエラーにしません。`access` 形式では、イベントごとに `event_time` の付いた新しいドキュメントを作ります。
+
+### Redis
+
+```sh
+export PINION_NOTIFY_REDIS_ENABLE_R1=on
+export PINION_NOTIFY_REDIS_ADDRESS_R1=redis:6379
+export PINION_NOTIFY_REDIS_KEY_R1=bucketevents
+pinion events add local/docs arn:pinion:sqs::r1:redis --event put,delete
+```
+
+| 環境変数 | MinIO の名前 | 意味 |
+|---|---|---|
+| `PINION_NOTIFY_REDIS_ENABLE_<ID>` | `MINIO_NOTIFY_REDIS_ENABLE_<ID>` | `on` で有効にします |
+| `PINION_NOTIFY_REDIS_ADDRESS_<ID>` | `MINIO_NOTIFY_REDIS_ADDRESS_<ID>` | `host:port`、または `redis://user:pass@host:port/db`・`rediss://...`。必須 |
+| `PINION_NOTIFY_REDIS_KEY_<ID>` | `MINIO_NOTIFY_REDIS_KEY_<ID>` | ハッシュかリストのキー。必須 |
+| `PINION_NOTIFY_REDIS_FORMAT_<ID>` | `MINIO_NOTIFY_REDIS_FORMAT_<ID>` | `namespace`（既定）か `access` |
+| `PINION_NOTIFY_REDIS_USER_<ID>` | `MINIO_NOTIFY_REDIS_USER_<ID>` | ACL のユーザー（Redis 6 以降） |
+| `PINION_NOTIFY_REDIS_PASSWORD_<ID>` | `MINIO_NOTIFY_REDIS_PASSWORD_<ID>` | パスワード（`AUTH`） |
+| `PINION_NOTIFY_REDIS_TLS_<ID>` | `MINIO_NOTIFY_REDIS_TLS_<ID>` | `on` で TLS を使います（Pinion だけの設定） |
+
+`namespace` 形式では、キーはハッシュになります。フィールドが `bucket/key`、値がイベントです（`HSET`、削除では `HDEL`）。`access` 形式では、キーはリストになり、イベントごとに JSON の配列 `[時刻, イベント]` を追加します（`RPUSH`）。
+
+### PostgreSQL
+
+```sh
+export PINION_NOTIFY_POSTGRES_ENABLE_PG=on
+export PINION_NOTIFY_POSTGRES_CONNECTION_STRING_PG="host=db port=5432 user=pinion password=change-me dbname=events sslmode=disable"
+export PINION_NOTIFY_POSTGRES_TABLE_PG=bucketevents
+pinion events add local/docs arn:pinion:sqs::pg:postgresql --event put,delete
+```
+
+| 環境変数 | MinIO の名前 | 意味 |
+|---|---|---|
+| `PINION_NOTIFY_POSTGRES_ENABLE_<ID>` | `MINIO_NOTIFY_POSTGRES_ENABLE_<ID>` | `on` で有効にします |
+| `PINION_NOTIFY_POSTGRES_CONNECTION_STRING_<ID>` | `MINIO_NOTIFY_POSTGRES_CONNECTION_STRING_<ID>` | `host=... port=... user=... password=... dbname=... sslmode=...` か `postgres://user:pass@host:5432/db?sslmode=...`。必須 |
+| `PINION_NOTIFY_POSTGRES_TABLE_<ID>` | `MINIO_NOTIFY_POSTGRES_TABLE_<ID>` | テーブル名（英数字と `_`。`スキーマ.テーブル` も可）。必須 |
+| `PINION_NOTIFY_POSTGRES_FORMAT_<ID>` | `MINIO_NOTIFY_POSTGRES_FORMAT_<ID>` | `namespace`（既定）か `access` |
+
+テーブルがなければ作ります。`namespace` 形式では `(key VARCHAR PRIMARY KEY, value JSONB)` で、作成のイベントで `bucket/key` の行を追加・更新し、削除のイベントで消します。`access` 形式では `(event_time TIMESTAMP WITH TIME ZONE NOT NULL, event_data JSONB)` で、イベントごとに行を追加します。パスワード認証（SCRAM-SHA-256・MD5・平文）と TLS（`sslmode=require`・`verify-ca`・`verify-full`）に対応しています。値はクエリのパラメーターとして送り、SQL に埋め込むことはありません。
+
+### MQTT
+
+```sh
+export PINION_NOTIFY_MQTT_ENABLE_M1=on
+export PINION_NOTIFY_MQTT_BROKER_M1=tcp://mosquitto:1883
+export PINION_NOTIFY_MQTT_TOPIC_M1=pinion/events
+export PINION_NOTIFY_MQTT_QOS_M1=1
+pinion events add local/sensors arn:pinion:sqs::m1:mqtt --event put
+```
+
+| 環境変数 | MinIO の名前 | 意味 |
+|---|---|---|
+| `PINION_NOTIFY_MQTT_ENABLE_<ID>` | `MINIO_NOTIFY_MQTT_ENABLE_<ID>` | `on` で有効にします |
+| `PINION_NOTIFY_MQTT_BROKER_<ID>` | `MINIO_NOTIFY_MQTT_BROKER_<ID>` | `tcp://host:1883` か `ssl://host:8883`（`tls://` も可）。必須 |
+| `PINION_NOTIFY_MQTT_TOPIC_<ID>` | `MINIO_NOTIFY_MQTT_TOPIC_<ID>` | トピック。必須 |
+| `PINION_NOTIFY_MQTT_QOS_<ID>` | `MINIO_NOTIFY_MQTT_QOS_<ID>` | `0`（既定）か `1` |
+| `PINION_NOTIFY_MQTT_USERNAME_<ID>` | `MINIO_NOTIFY_MQTT_USERNAME_<ID>` | ユーザー名 |
+| `PINION_NOTIFY_MQTT_PASSWORD_<ID>` | `MINIO_NOTIFY_MQTT_PASSWORD_<ID>` | パスワード |
+| `PINION_NOTIFY_MQTT_KEEP_ALIVE_INTERVAL_<ID>` | `MINIO_NOTIFY_MQTT_KEEP_ALIVE_INTERVAL_<ID>` | キープアライブの間隔（例：`30s`。既定は 60 秒） |
+
+MQTT 3.1.1 で、クリーンセッションを使います。QoS 1 では、ブローカーが受け取りを返したとき（PUBACK）に配送済みとします。接続が切れたあとは、同じイベントが 2 回届くことがあります。
+
+### AMQP（RabbitMQ）
+
+```sh
+export PINION_NOTIFY_AMQP_ENABLE_MQ=on
+export PINION_NOTIFY_AMQP_URL_MQ=amqp://pinion:change-me@rabbitmq:5672/
+export PINION_NOTIFY_AMQP_EXCHANGE_MQ=bucketevents
+export PINION_NOTIFY_AMQP_EXCHANGE_TYPE_MQ=fanout
+export PINION_NOTIFY_AMQP_PUBLISHER_CONFIRMS_MQ=on
+pinion events add local/docs arn:pinion:sqs::mq:amqp --event put,delete
+```
+
+| 環境変数 | MinIO の名前 | 意味 |
+|---|---|---|
+| `PINION_NOTIFY_AMQP_ENABLE_<ID>` | `MINIO_NOTIFY_AMQP_ENABLE_<ID>` | `on` で有効にします |
+| `PINION_NOTIFY_AMQP_URL_<ID>` | `MINIO_NOTIFY_AMQP_URL_<ID>` | `amqp://user:pass@host:5672/vhost` か `amqps://...`。必須 |
+| `PINION_NOTIFY_AMQP_EXCHANGE_<ID>` | `MINIO_NOTIFY_AMQP_EXCHANGE_<ID>` | エクスチェンジ（空なら既定のエクスチェンジで、キュー名で振り分けます） |
+| `PINION_NOTIFY_AMQP_EXCHANGE_TYPE_<ID>` | `MINIO_NOTIFY_AMQP_EXCHANGE_TYPE_<ID>` | `direct`・`fanout`・`topic`・`headers`。設定するとエクスチェンジを宣言します |
+| `PINION_NOTIFY_AMQP_ROUTING_KEY_<ID>` | `MINIO_NOTIFY_AMQP_ROUTING_KEY_<ID>` | ルーティングキー |
+| `PINION_NOTIFY_AMQP_MANDATORY_<ID>` | `MINIO_NOTIFY_AMQP_MANDATORY_<ID>` | `on`：どのキューにも届かないイベントを失敗にします |
+| `PINION_NOTIFY_AMQP_DURABLE_<ID>` | `MINIO_NOTIFY_AMQP_DURABLE_<ID>` | `on`：永続（durable）のエクスチェンジとして宣言します |
+| `PINION_NOTIFY_AMQP_AUTO_DELETED_<ID>` | `MINIO_NOTIFY_AMQP_AUTO_DELETED_<ID>` | `on`：自動削除のエクスチェンジとして宣言します |
+| `PINION_NOTIFY_AMQP_INTERNAL_<ID>` | `MINIO_NOTIFY_AMQP_INTERNAL_<ID>` | `on`：内部（internal）のエクスチェンジとして宣言します |
+| `PINION_NOTIFY_AMQP_NO_WAIT_<ID>` | `MINIO_NOTIFY_AMQP_NO_WAIT_<ID>` | `on`：宣言の応答を待ちません |
+| `PINION_NOTIFY_AMQP_DELIVERY_MODE_<ID>` | `MINIO_NOTIFY_AMQP_DELIVERY_MODE_<ID>` | `2` 永続（既定）か `1` 非永続 |
+| `PINION_NOTIFY_AMQP_PUBLISHER_CONFIRMS_<ID>` | `MINIO_NOTIFY_AMQP_PUBLISHER_CONFIRMS_<ID>` | `on`：イベントごとにブローカーの確認を待ちます |
+
+AMQP 0-9-1 です。`EXCHANGE_TYPE` を設定すると、接続したときにエクスチェンジを宣言します。パブリッシャー確認（publisher confirms）を有効にすると、ブローカーが確認を返したときに配送済みとします。否定の確認や、（`MANDATORY` のとき）どのキューにも届かなかったイベントは失敗として送り直します。
+
+### 形式：namespace と access
+
+Elasticsearch・Redis・PostgreSQL では、イベントの残し方を `FORMAT` で 2 つから選べます。
+
+- `namespace`（既定）：オブジェクト（`bucket/key`）ごとに 1 件だけ、最新のイベントを残します。作成・上書き・タグの変更で置き換え、削除（ライフサイクルによる期限切れと削除マーカーを含む）で消します。保存先が、バケットの今の中身の写しになります。
+- `access`：すべてのイベントを時刻付きで追加します。保存先が、起きたことすべての記録になります。
+
 ### ID についての注意
 
 - 名前の最後に `_<ID>` を付けない場合（`PINION_NOTIFY_WEBHOOK_ENABLE=on` など）、ID は `_` になり、ARN は `arn:pinion:sqs::_:webhook` です。
-- ID は、Webhook・Kafka・NATS・プラグインをまとめて重複できません。重複するとサーバーは起動しません。
+- ID は、すべての種類の通知先をまとめて重複できません。重複するとサーバーは起動しません。
 - Webhook で `ENDPOINT` がない通知先は、黙って無視されます。URL の形が正しくないときや、Kafka のブローカー・トピック、NATS のアドレス・サブジェクトが欠けているときは、サーバーが起動しません。起動したら `pinion events targets` で確認してください。
-- ブローカーや NATS サーバーに接続できなくても、サーバーは起動します。イベントはキューにたまり、つながったときに送ります。
+- ブローカー・データベース・検索サーバーに接続できなくても、サーバーは起動します。イベントはキューにたまり、つながったときに送ります。
 - `PINION_EVENT_LOG=1` を設定すると、すべてのイベントをサーバーのログにも書きます。通知先がなくても使えます。
 
 ## バケットにルールを追加する

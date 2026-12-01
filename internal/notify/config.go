@@ -69,14 +69,15 @@ var supportedEvents = map[string]bool{
 }
 
 // TargetID extracts the target ID from arn:pinion:sqs::<ID>:<type> (type
-// webhook, kafka or nats; the MinIO form arn:minio:sqs::... is accepted).
+// webhook, kafka, nats, plugin, elasticsearch, redis, mqtt, amqp or
+// postgresql; the MinIO form arn:minio:sqs::... is accepted).
 func TargetID(arn string) (string, bool) {
 	parts := strings.Split(arn, ":")
 	if len(parts) != 6 || parts[0] != "arn" || (parts[1] != "pinion" && parts[1] != "minio") || parts[4] == "" {
 		return "", false
 	}
 	switch parts[5] {
-	case "webhook", "kafka", "nats", "plugin":
+	case "webhook", "kafka", "nats", "plugin", TypeElasticsearch, TypeRedis, TypeMQTT, TypeAMQP, TypePostgres:
 		return parts[4], true
 	}
 	return "", false

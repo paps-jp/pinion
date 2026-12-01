@@ -1,6 +1,6 @@
 ---
 title: Event notifications and hooks
-description: Send object events such as creations and deletions to webhooks, Kafka and NATS, and ask an external server before every write with a pre-write hook.
+description: Send object events such as creations and deletions to webhooks, Kafka, NATS, Elasticsearch/OpenSearch, Redis, PostgreSQL, MQTT and AMQP, and ask an external server before every write with a pre-write hook.
 ---
 
 Event notifications send a message to another system whenever objects in a bucket are created, deleted or tagged. Use them to make thumbnails, scan for viruses, update a search index or start a CI pipeline as objects change. Pinion sends events in the S3 format (`Records[]`) and keeps undelivered events in a queue on disk until they can be delivered. The second half of this page covers pre-write hooks, which ask an external server whether a write may proceed before Pinion accepts it.
@@ -9,10 +9,10 @@ Event notifications send a message to another system whenever objects in a bucke
 
 Notifications combine two settings:
 
-1. **Targets**: where events go. You configure them with environment variables when the server starts. Webhooks, Kafka, NATS and `event-target/v1` [plugins](/plugins/) are available.
+1. **Targets**: where events go. You configure them with environment variables when the server starts. Webhooks, Kafka, NATS, Elasticsearch and OpenSearch, Redis, PostgreSQL, MQTT, AMQP (RabbitMQ) and `event-target/v1` [plugins](/plugins/) are available.
 2. **Bucket rules**: which events of which bucket go to which target. You set them with `pinion events add` or the S3 PutBucketNotificationConfiguration call.
 
-A rule names its target by ARN (a name for the target) in the form `arn:pinion:sqs::<ID>:<type>`, where the type is `webhook`, `kafka`, `nats` or `plugin`. The MinIO form `arn:minio:sqs::<ID>:<type>` is accepted too.
+A rule names its target by ARN (a name for the target) in the form `arn:pinion:sqs::<ID>:<type>`, where the type is `webhook`, `kafka`, `nats`, `elasticsearch`, `redis`, `postgresql`, `mqtt`, `amqp` or `plugin`. The MinIO form `arn:minio:sqs::<ID>:<type>` is accepted too.
 
 ## Configure targets
 
@@ -96,12 +96,129 @@ pinion events add local/media arn:pinion:sqs::n1:nats --event put,delete
 | `PINION_NOTIFY_NATS_TLS_SKIP_VERIFY_<ID>` | `MINIO_NOTIFY_NATS_TLS_SKIP_VERIFY_<ID>` | `on` skips certificate verification (tests only) |
 | `PINION_NOTIFY_NATS_JETSTREAM_<ID>` | `MINIO_NOTIFY_NATS_JETSTREAM_<ID>` | `on` waits for the JetStream acknowledgement of each message; publishing fails when no stream captures the subject |
 
+### Elasticsearch and OpenSearch
+
+```sh
+export PINION_NOTIFY_ELASTICSEARCH_ENABLE_ES=on
+export PINION_NOTIFY_ELASTICSEARCH_URL_ES=http://opensearch:9200
+export PINION_NOTIFY_ELASTICSEARCH_INDEX_ES=bucketevents
+export PINION_NOTIFY_ELASTICSEARCH_FORMAT_ES=namespace
+pinion events add local/docs arn:pinion:sqs::es:elasticsearch --event put,delete
+```
+
+| Variable | MinIO name | Meaning |
+|---|---|---|
+| `PINION_NOTIFY_ELASTICSEARCH_ENABLE_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_ENABLE_<ID>` | `on` enables the target |
+| `PINION_NOTIFY_ELASTICSEARCH_URL_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_URL_<ID>` | Server URL, `http://host:9200` or `https://...`; required |
+| `PINION_NOTIFY_ELASTICSEARCH_INDEX_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_INDEX_<ID>` | Index name (lowercase); required |
+| `PINION_NOTIFY_ELASTICSEARCH_FORMAT_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_FORMAT_<ID>` | `namespace` (default) or `access` (see "Formats" below) |
+| `PINION_NOTIFY_ELASTICSEARCH_USERNAME_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_USERNAME_<ID>` | User name for basic authentication |
+| `PINION_NOTIFY_ELASTICSEARCH_PASSWORD_<ID>` | `MINIO_NOTIFY_ELASTICSEARCH_PASSWORD_<ID>` | Password for basic authentication |
+
+The index is created by the server on the first write (as Elasticsearch and OpenSearch do by default). In `namespace` format the document ID is `bucket/key` (its SHA-256 when longer than 512 bytes); a removal deletes the document, and a document that is already gone is not an error. In `access` format every event is a new document with an `event_time` field.
+
+### Redis
+
+```sh
+export PINION_NOTIFY_REDIS_ENABLE_R1=on
+export PINION_NOTIFY_REDIS_ADDRESS_R1=redis:6379
+export PINION_NOTIFY_REDIS_KEY_R1=bucketevents
+pinion events add local/docs arn:pinion:sqs::r1:redis --event put,delete
+```
+
+| Variable | MinIO name | Meaning |
+|---|---|---|
+| `PINION_NOTIFY_REDIS_ENABLE_<ID>` | `MINIO_NOTIFY_REDIS_ENABLE_<ID>` | `on` enables the target |
+| `PINION_NOTIFY_REDIS_ADDRESS_<ID>` | `MINIO_NOTIFY_REDIS_ADDRESS_<ID>` | `host:port`, or `redis://user:pass@host:port/db` / `rediss://...`; required |
+| `PINION_NOTIFY_REDIS_KEY_<ID>` | `MINIO_NOTIFY_REDIS_KEY_<ID>` | Key of the hash or list; required |
+| `PINION_NOTIFY_REDIS_FORMAT_<ID>` | `MINIO_NOTIFY_REDIS_FORMAT_<ID>` | `namespace` (default) or `access` |
+| `PINION_NOTIFY_REDIS_USER_<ID>` | `MINIO_NOTIFY_REDIS_USER_<ID>` | ACL user (Redis 6 or later) |
+| `PINION_NOTIFY_REDIS_PASSWORD_<ID>` | `MINIO_NOTIFY_REDIS_PASSWORD_<ID>` | Password (`AUTH`) |
+| `PINION_NOTIFY_REDIS_TLS_<ID>` | `MINIO_NOTIFY_REDIS_TLS_<ID>` | `on` uses TLS (Pinion only) |
+
+In `namespace` format the key is a hash: the field is `bucket/key` and the value the event (`HSET`, and `HDEL` on removal). In `access` format the key is a list, and each event is appended (`RPUSH`) as the JSON array `[time, event]`.
+
+### PostgreSQL
+
+```sh
+export PINION_NOTIFY_POSTGRES_ENABLE_PG=on
+export PINION_NOTIFY_POSTGRES_CONNECTION_STRING_PG="host=db port=5432 user=pinion password=change-me dbname=events sslmode=disable"
+export PINION_NOTIFY_POSTGRES_TABLE_PG=bucketevents
+pinion events add local/docs arn:pinion:sqs::pg:postgresql --event put,delete
+```
+
+| Variable | MinIO name | Meaning |
+|---|---|---|
+| `PINION_NOTIFY_POSTGRES_ENABLE_<ID>` | `MINIO_NOTIFY_POSTGRES_ENABLE_<ID>` | `on` enables the target |
+| `PINION_NOTIFY_POSTGRES_CONNECTION_STRING_<ID>` | `MINIO_NOTIFY_POSTGRES_CONNECTION_STRING_<ID>` | `host=... port=... user=... password=... dbname=... sslmode=...` or `postgres://user:pass@host:5432/db?sslmode=...`; required |
+| `PINION_NOTIFY_POSTGRES_TABLE_<ID>` | `MINIO_NOTIFY_POSTGRES_TABLE_<ID>` | Table name (letters, digits and `_`, optionally `schema.table`); required |
+| `PINION_NOTIFY_POSTGRES_FORMAT_<ID>` | `MINIO_NOTIFY_POSTGRES_FORMAT_<ID>` | `namespace` (default) or `access` |
+
+The table is created when it does not exist: `(key VARCHAR PRIMARY KEY, value JSONB)` in `namespace` format, where a creation upserts the row of `bucket/key` and a removal deletes it, and `(event_time TIMESTAMP WITH TIME ZONE NOT NULL, event_data JSONB)` in `access` format, where every event is a new row. Authentication by password (SCRAM-SHA-256, MD5 or plain) and TLS (`sslmode=require`, `verify-ca`, `verify-full`) are supported. Values are sent as query parameters, never spliced into SQL.
+
+### MQTT
+
+```sh
+export PINION_NOTIFY_MQTT_ENABLE_M1=on
+export PINION_NOTIFY_MQTT_BROKER_M1=tcp://mosquitto:1883
+export PINION_NOTIFY_MQTT_TOPIC_M1=pinion/events
+export PINION_NOTIFY_MQTT_QOS_M1=1
+pinion events add local/sensors arn:pinion:sqs::m1:mqtt --event put
+```
+
+| Variable | MinIO name | Meaning |
+|---|---|---|
+| `PINION_NOTIFY_MQTT_ENABLE_<ID>` | `MINIO_NOTIFY_MQTT_ENABLE_<ID>` | `on` enables the target |
+| `PINION_NOTIFY_MQTT_BROKER_<ID>` | `MINIO_NOTIFY_MQTT_BROKER_<ID>` | `tcp://host:1883` or `ssl://host:8883` (`tls://` too); required |
+| `PINION_NOTIFY_MQTT_TOPIC_<ID>` | `MINIO_NOTIFY_MQTT_TOPIC_<ID>` | Topic; required |
+| `PINION_NOTIFY_MQTT_QOS_<ID>` | `MINIO_NOTIFY_MQTT_QOS_<ID>` | `0` (default) or `1` |
+| `PINION_NOTIFY_MQTT_USERNAME_<ID>` | `MINIO_NOTIFY_MQTT_USERNAME_<ID>` | User name |
+| `PINION_NOTIFY_MQTT_PASSWORD_<ID>` | `MINIO_NOTIFY_MQTT_PASSWORD_<ID>` | Password |
+| `PINION_NOTIFY_MQTT_KEEP_ALIVE_INTERVAL_<ID>` | `MINIO_NOTIFY_MQTT_KEEP_ALIVE_INTERVAL_<ID>` | Keep-alive interval, for example `30s` (default 60s) |
+
+MQTT 3.1.1 with a clean session. With QoS 1, an event counts as delivered when the broker acknowledges it (PUBACK); after a lost connection it may arrive twice.
+
+### AMQP (RabbitMQ)
+
+```sh
+export PINION_NOTIFY_AMQP_ENABLE_MQ=on
+export PINION_NOTIFY_AMQP_URL_MQ=amqp://pinion:change-me@rabbitmq:5672/
+export PINION_NOTIFY_AMQP_EXCHANGE_MQ=bucketevents
+export PINION_NOTIFY_AMQP_EXCHANGE_TYPE_MQ=fanout
+export PINION_NOTIFY_AMQP_PUBLISHER_CONFIRMS_MQ=on
+pinion events add local/docs arn:pinion:sqs::mq:amqp --event put,delete
+```
+
+| Variable | MinIO name | Meaning |
+|---|---|---|
+| `PINION_NOTIFY_AMQP_ENABLE_<ID>` | `MINIO_NOTIFY_AMQP_ENABLE_<ID>` | `on` enables the target |
+| `PINION_NOTIFY_AMQP_URL_<ID>` | `MINIO_NOTIFY_AMQP_URL_<ID>` | `amqp://user:pass@host:5672/vhost` or `amqps://...`; required |
+| `PINION_NOTIFY_AMQP_EXCHANGE_<ID>` | `MINIO_NOTIFY_AMQP_EXCHANGE_<ID>` | Exchange (empty: the default exchange, which routes by queue name) |
+| `PINION_NOTIFY_AMQP_EXCHANGE_TYPE_<ID>` | `MINIO_NOTIFY_AMQP_EXCHANGE_TYPE_<ID>` | `direct`, `fanout`, `topic` or `headers`: declares the exchange |
+| `PINION_NOTIFY_AMQP_ROUTING_KEY_<ID>` | `MINIO_NOTIFY_AMQP_ROUTING_KEY_<ID>` | Routing key |
+| `PINION_NOTIFY_AMQP_MANDATORY_<ID>` | `MINIO_NOTIFY_AMQP_MANDATORY_<ID>` | `on`: an event no queue receives is a failure |
+| `PINION_NOTIFY_AMQP_DURABLE_<ID>` | `MINIO_NOTIFY_AMQP_DURABLE_<ID>` | `on`: declare a durable exchange |
+| `PINION_NOTIFY_AMQP_AUTO_DELETED_<ID>` | `MINIO_NOTIFY_AMQP_AUTO_DELETED_<ID>` | `on`: declare an auto-delete exchange |
+| `PINION_NOTIFY_AMQP_INTERNAL_<ID>` | `MINIO_NOTIFY_AMQP_INTERNAL_<ID>` | `on`: declare an internal exchange |
+| `PINION_NOTIFY_AMQP_NO_WAIT_<ID>` | `MINIO_NOTIFY_AMQP_NO_WAIT_<ID>` | `on`: declare without waiting for the reply |
+| `PINION_NOTIFY_AMQP_DELIVERY_MODE_<ID>` | `MINIO_NOTIFY_AMQP_DELIVERY_MODE_<ID>` | `2` persistent (default) or `1` transient |
+| `PINION_NOTIFY_AMQP_PUBLISHER_CONFIRMS_<ID>` | `MINIO_NOTIFY_AMQP_PUBLISHER_CONFIRMS_<ID>` | `on`: wait for the broker to confirm each event |
+
+AMQP 0-9-1. With `EXCHANGE_TYPE` set, the exchange is declared when Pinion connects. With publisher confirms on, an event counts as delivered when the broker confirms it; a negative confirm or (with `MANDATORY`) an unroutable message is a failure and is retried.
+
+### Formats: namespace and access
+
+Elasticsearch, Redis and PostgreSQL keep events in one of two shapes, chosen with `FORMAT`:
+
+- `namespace` (the default) keeps one entry per object, `bucket/key`, holding its latest event: creations, overwrites and tag changes replace it, and removals (including lifecycle expirations and delete markers) delete it. The store then mirrors the bucket's current contents.
+- `access` appends every event with its time. The store then is a log of everything that happened.
+
 ### Notes on IDs
 
 - Without a `_<ID>` suffix (for example `PINION_NOTIFY_WEBHOOK_ENABLE=on`), the ID is `_` and the ARN is `arn:pinion:sqs::_:webhook`.
-- IDs must be unique across webhooks, Kafka, NATS and plugins; a duplicate stops the server from starting.
+- IDs must be unique across all target types; a duplicate stops the server from starting.
 - A webhook without `ENDPOINT` is silently ignored. A malformed URL, or Kafka without brokers or topic, or NATS without address or subject, stops the server from starting. After startup, check the result with `pinion events targets`.
-- The server starts even when a broker or NATS server cannot be reached. Events wait in the queue and go out once the connection works.
+- The server starts even when a broker, database or search server cannot be reached. Events wait in the queue and go out once the connection works.
 - `PINION_EVENT_LOG=1` also writes every event to the server log, with or without targets.
 
 ## Add rules to a bucket

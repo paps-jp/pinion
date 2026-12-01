@@ -130,6 +130,7 @@ pinion events retry local                                     # resend the event
   pinion server /data
   pinion events add local/media arn:pinion:sqs::k1:kafka --event put
   ```
+- Events can also go to Elasticsearch or OpenSearch, Redis, PostgreSQL, MQTT and AMQP (RabbitMQ), with MinIO's variables (`MINIO_NOTIFY_ELASTICSEARCH_*`, `_REDIS_*`, `_POSTGRES_*`, `_MQTT_*`, `_AMQP_*`) and built-in clients. Elasticsearch, Redis and PostgreSQL keep either one entry per object (`FORMAT=namespace`, a mirror of the bucket) or every event (`FORMAT=access`, a log). See [Event notifications](https://paps-jp.github.io/pinion/events/).
 - Events are sent in the S3 `Records[]` format (with `EventName` and `Key` at the top, as MinIO does). They are queued on disk, with retries (doubling the interval each time), a DLQ, and a 24-hour log for replays. The supported event types are ObjectCreated, ObjectRemoved, ObjectTagging and LifecycleExpiration.
 - Pre-write hooks: when `PINION_HOOK_PUT_ENDPOINT` is set, the server asks that endpoint with JSON before a PUT, a copy or the start of a multipart upload, and rejects the write if the answer is `{"allow": false, "reason": "..."}`. Adjust the behaviour with `PINION_HOOK_PUT_BUCKETS`, `PINION_HOOK_PUT_PREFIX`, `PINION_HOOK_TIMEOUT` and `PINION_HOOK_FAIL=open|closed` (default closed).
 - CLI plugins: typing `pinion foo` runs `pinion-foo` from the PATH (the same approach as git and kubectl).

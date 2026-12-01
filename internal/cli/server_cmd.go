@@ -615,6 +615,14 @@ func (a *App) notifyTargets() []notify.Target {
 		"KAFKA": {"ENABLE", "BROKERS", "TOPIC", "SASL_USERNAME", "SASL_PASSWORD", "SASL_MECHANISM", "SASL",
 			"TLS_SKIP_VERIFY", "TLS"},
 		"NATS": {"ENABLE", "ADDRESS", "SUBJECT", "USERNAME", "PASSWORD", "TOKEN", "TLS_SKIP_VERIFY", "TLS", "JETSTREAM"},
+		// Longer names before their prefixes (EXCHANGE_TYPE before EXCHANGE).
+		"ELASTICSEARCH": {"ENABLE", "URL", "INDEX", "FORMAT", "USERNAME", "PASSWORD", "QUEUE_DIR", "QUEUE_LIMIT", "COMMENT"},
+		"REDIS":         {"ENABLE", "ADDRESS", "KEY", "FORMAT", "USER", "PASSWORD", "TLS", "QUEUE_DIR", "QUEUE_LIMIT", "COMMENT"},
+		"MQTT": {"ENABLE", "BROKER", "TOPIC", "QOS", "USERNAME", "PASSWORD", "KEEP_ALIVE_INTERVAL", "RECONNECT_INTERVAL",
+			"QUEUE_DIR", "QUEUE_LIMIT", "COMMENT"},
+		"AMQP": {"ENABLE", "URL", "EXCHANGE_TYPE", "EXCHANGE", "ROUTING_KEY", "MANDATORY", "DURABLE", "NO_WAIT", "INTERNAL",
+			"AUTO_DELETED", "DELIVERY_MODE", "PUBLISHER_CONFIRMS", "QUEUE_DIR", "QUEUE_LIMIT", "COMMENT"},
+		"POSTGRES": {"ENABLE", "CONNECTION_STRING", "TABLE", "FORMAT", "MAX_OPEN_CONNECTIONS", "QUEUE_DIR", "QUEUE_LIMIT", "COMMENT"},
 	}
 	found := map[[2]string]map[string]string{} // (kind, id) -> field -> value
 	for _, kv := range a.Environ() {
@@ -676,6 +684,32 @@ func (a *App) notifyTargets() []notify.Target {
 			out = append(out, notify.Target{ID: id, Type: notify.TypeNATS, NATS: &notify.NATSTarget{
 				Address: f["ADDRESS"], Subject: f["SUBJECT"], Username: f["USERNAME"], Password: f["PASSWORD"], Token: f["TOKEN"],
 				TLS: on(f["TLS"]), TLSSkipVerify: on(f["TLS_SKIP_VERIFY"]), JetStream: on(f["JETSTREAM"])}})
+		case "ELASTICSEARCH":
+			out = append(out, notify.Target{ID: id, Type: notify.TypeElasticsearch, Elasticsearch: &notify.ElasticsearchTarget{
+				URL: f["URL"], Index: f["INDEX"], Format: f["FORMAT"], Username: f["USERNAME"], Password: f["PASSWORD"]}})
+		case "REDIS":
+			out = append(out, notify.Target{ID: id, Type: notify.TypeRedis, Redis: &notify.RedisTarget{
+				Address: f["ADDRESS"], Key: f["KEY"], Format: f["FORMAT"], Username: f["USER"], Password: f["PASSWORD"], TLS: on(f["TLS"])}})
+		case "MQTT":
+			mt := &notify.MQTTTarget{Broker: f["BROKER"], Topic: f["TOPIC"], Username: f["USERNAME"], Password: f["PASSWORD"]}
+			if f["QOS"] == "1" {
+				mt.QoS = 1
+			}
+			if d, err := time.ParseDuration(f["KEEP_ALIVE_INTERVAL"]); err == nil {
+				mt.KeepAlive = d
+			}
+			out = append(out, notify.Target{ID: id, Type: notify.TypeMQTT, MQTT: mt})
+		case "AMQP":
+			at := &notify.AMQPTarget{URL: f["URL"], Exchange: f["EXCHANGE"], ExchangeType: f["EXCHANGE_TYPE"], RoutingKey: f["ROUTING_KEY"],
+				Mandatory: on(f["MANDATORY"]), Durable: on(f["DURABLE"]), NoWait: on(f["NO_WAIT"]), Internal: on(f["INTERNAL"]),
+				AutoDeleted: on(f["AUTO_DELETED"]), PublisherConfirms: on(f["PUBLISHER_CONFIRMS"])}
+			if n, err := strconv.Atoi(f["DELIVERY_MODE"]); err == nil && (n == 1 || n == 2) {
+				at.DeliveryMode = uint8(n)
+			}
+			out = append(out, notify.Target{ID: id, Type: notify.TypeAMQP, AMQP: at})
+		case "POSTGRES":
+			out = append(out, notify.Target{ID: id, Type: notify.TypePostgres, Postgres: &notify.PostgresTarget{
+				ConnectionString: f["CONNECTION_STRING"], Table: f["TABLE"], Format: f["FORMAT"]}})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

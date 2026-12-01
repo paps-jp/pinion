@@ -23,21 +23,27 @@ import (
 )
 
 // Target is a notification destination: a webhook (Endpoint), a Kafka
-// topic or a NATS subject.
+// topic, a NATS subject, an Elasticsearch/OpenSearch index, a Redis key, an
+// MQTT topic, an AMQP exchange or a PostgreSQL table.
 type Target struct {
-	ID        string       `json:"id"`
-	Type      string       `json:"type,omitempty"` // webhook (default), kafka, nats
-	Endpoint  string       `json:"endpoint,omitempty"`
-	AuthToken string       `json:"-"`
-	Kafka     *KafkaTarget `json:"kafka,omitempty"`
-	NATS      *NATSTarget  `json:"nats,omitempty"`
+	ID            string               `json:"id"`
+	Type          string               `json:"type,omitempty"` // webhook (default), kafka, nats, elasticsearch, redis, mqtt, amqp, postgresql
+	Endpoint      string               `json:"endpoint,omitempty"`
+	AuthToken     string               `json:"-"`
+	Kafka         *KafkaTarget         `json:"kafka,omitempty"`
+	NATS          *NATSTarget          `json:"nats,omitempty"`
+	Elasticsearch *ElasticsearchTarget `json:"elasticsearch,omitempty"`
+	Redis         *RedisTarget         `json:"redis,omitempty"`
+	MQTT          *MQTTTarget          `json:"mqtt,omitempty"`
+	AMQP          *AMQPTarget          `json:"amqp,omitempty"`
+	Postgres      *PostgresTarget      `json:"postgresql,omitempty"`
 	// Deliver sends the S3 event JSON to an event-target/v1 plugin.
 	Deliver func(ctx context.Context, payload []byte) error `json:"-"`
 }
 
 func (t Target) kind() string {
 	switch t.Type {
-	case TypeKafka, TypeNATS, TypePlugin:
+	case TypeKafka, TypeNATS, TypePlugin, TypeElasticsearch, TypeRedis, TypeMQTT, TypeAMQP, TypePostgres:
 		return t.Type
 	}
 	return TypeWebhook
@@ -52,6 +58,16 @@ func (t Target) describe() string {
 		return "nats://" + t.NATS.Address + "/" + t.NATS.Subject
 	case TypePlugin:
 		return "plugin:" + t.ID
+	case TypeElasticsearch:
+		return redact(t.Elasticsearch.URL) + "/" + t.Elasticsearch.Index + " (" + orNamespace(t.Elasticsearch.Format) + ")"
+	case TypeRedis:
+		return "redis://" + t.Redis.Address + "/" + t.Redis.Key + " (" + orNamespace(t.Redis.Format) + ")"
+	case TypeMQTT:
+		return t.MQTT.Broker + "/" + t.MQTT.Topic
+	case TypeAMQP:
+		return redact(t.AMQP.URL) + " exchange=" + t.AMQP.Exchange + " key=" + t.AMQP.RoutingKey
+	case TypePostgres:
+		return "postgresql table " + t.Postgres.Table + " (" + orNamespace(t.Postgres.Format) + ")"
 	}
 	return t.Endpoint
 }
@@ -155,6 +171,15 @@ func (n *Notifier) newWorker(t Target) (*worker, error) {
 	case TypePlugin:
 		if t.Deliver == nil {
 			return nil, fmt.Errorf("notify target %s: no plugin", t.ID)
+		}
+	case TypeElasticsearch, TypeRedis, TypeMQTT, TypeAMQP, TypePostgres:
+		if t.Elasticsearch == nil && t.Redis == nil && t.MQTT == nil && t.AMQP == nil && t.Postgres == nil {
+			return nil, fmt.Errorf("notify target %s: no %s settings", t.ID, t.Type)
+		}
+		if t.Type == TypeRedis && (t.Redis == nil || t.Redis.Address == "") || t.Type == TypeMQTT && (t.MQTT == nil || t.MQTT.Broker == "") ||
+			t.Type == TypeAMQP && (t.AMQP == nil || t.AMQP.URL == "") || t.Type == TypePostgres && (t.Postgres == nil || t.Postgres.ConnectionString == "") ||
+			t.Type == TypeElasticsearch && (t.Elasticsearch == nil || t.Elasticsearch.URL == "") {
+			return nil, fmt.Errorf("notify target %s: %s needs its address (URL, ADDRESS, BROKER or CONNECTION_STRING)", t.ID, t.Type)
 		}
 	}
 	snd, err := newSender(t, n.o.HTTP)

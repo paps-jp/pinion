@@ -81,8 +81,25 @@ func newSender(t Target, hc *http.Client) (sender, error) {
 		return &natsSender{p: p, subject: n.Subject}, nil
 	case TypePlugin:
 		return pluginSender{t.Deliver}, nil
+	case TypeElasticsearch:
+		return newESSender(*t.Elasticsearch, hc)
+	case TypeRedis:
+		return newRedisSender(*t.Redis)
+	case TypeMQTT:
+		return newMQTTSender(*t.MQTT)
+	case TypeAMQP:
+		return newAMQPSender(*t.AMQP)
+	case TypePostgres:
+		return newPGSender(*t.Postgres)
 	}
 	return &webhookSender{t: t, hc: hc}, nil
+}
+
+func orNamespace(f string) string {
+	if f == "" {
+		return FormatNamespace
+	}
+	return strings.ToLower(f)
 }
 
 type pluginSender struct {

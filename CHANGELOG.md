@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Event notifications to Elasticsearch and OpenSearch, Redis, PostgreSQL, MQTT and AMQP (RabbitMQ), configured with MinIO's variables (`MINIO_NOTIFY_ELASTICSEARCH_*`, `MINIO_NOTIFY_REDIS_*`, `MINIO_NOTIFY_POSTGRES_*`, `MINIO_NOTIFY_MQTT_*`, `MINIO_NOTIFY_AMQP_*`, or `PINION_NOTIFY_*`) and ARNs (`arn:minio:sqs::ID:elasticsearch` and so on). Elasticsearch, Redis and PostgreSQL keep one entry per object (`FORMAT=namespace`: upserted on creation, deleted on removal) or every event (`FORMAT=access`); PostgreSQL creates the table when missing. The clients are built in (standard library only): Redis RESP with ACL users, PostgreSQL with SCRAM-SHA-256, MD5 and TLS, MQTT 3.1.1 with QoS 0 and 1, AMQP 0-9-1 with exchange declaration and publisher confirms. Events go through the same disk queue, retries, DLQ and replay as the other targets.
 - Bucket quotas: `pinion quota set ALIAS/BUCKET --size 500GiB` sets a hard upper limit on the size of a bucket (the latest versions of its objects); a write that would take the bucket above it is refused with `BucketQuotaExceeded` (HTTP 400). PutObject, POST uploads and CopyObject check the new object, UploadPart and UploadPartCopy each part, and CompleteMultipartUpload the whole object. `pinion quota info|clear`, the bucket page of the Console, `quota:` in pinion.yaml and the admin API (`/pinion/admin/v1/buckets/BUCKET/quota`, permissions `admin:GetBucketQuota` and `admin:SetBucketQuota`) read and change it. Quotas set on MinIO are not carried over yet.
 
 ## v1.0.0-rc.10
