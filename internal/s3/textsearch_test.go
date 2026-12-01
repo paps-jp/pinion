@@ -3,6 +3,8 @@
 package s3_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -23,6 +25,23 @@ import (
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/server"
 )
+
+// docxFile is a minimal Word document with core properties and body XML.
+func docxFile(t *testing.T, core, body string) []byte {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for name, s := range map[string]string{
+		"docProps/core.xml": `<cp:coreProperties xmlns:cp="c" xmlns:dc="d">` + core + `</cp:coreProperties>`,
+		"word/document.xml": `<w:document xmlns:w="w"><w:body>` + body + `</w:body></w:document>`,
+	} {
+		f, _ := w.Create(name)
+		f.Write([]byte(s))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
 
 // buildSearchText builds the bundled text search plugin into a plugins
 // directory laid out like a release (plugins/search-text/).
@@ -140,6 +159,9 @@ func TestTextSearch(t *testing.T) {
 	put("docs", "public/d.png", "image/png", "\x89PNG\r\n\x1a\n\x00\x00")
 	put("docs", "public/name with space.md", "", "# 議事録\n\n検索の話")
 	put("plain", "x.txt", "text/plain", "請求書")
+	// An Office document, read by the plugin's extraction worker.
+	put("docs", "office/report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", string(docxFile(t,
+		"<dc:title>売上報告書</dc:title>", "<w:p><w:r><w:t>四半期の数字をまとめました</w:t></w:r></w:p>")))
 
 	// Enabling: an estimate first, then the change.
 	var en struct {
@@ -152,7 +174,7 @@ func TestTextSearch(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs?dryRun=true", nil, nil, &en); err != nil {
 		t.Fatal(err)
 	}
-	if en.Enabled || !en.DryRun || en.Estimate.Objects != 5 {
+	if en.Enabled || !en.DryRun || en.Estimate.Objects != 6 {
 		t.Fatalf("dry run: %+v", en)
 	}
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, &en); err != nil {
@@ -186,7 +208,7 @@ func TestTextSearch(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 4 })
+	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 5 })
 	if st.SkipReasons["unsupported-format"] != 1 || st.Progress != 1 {
 		t.Fatalf("skipped: %+v", st)
 	}
@@ -204,7 +226,7 @@ func TestTextSearch(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPost, "/text-index/docs/reindex", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 4 && s.Skipped == 1 })
+	waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 5 && s.Skipped == 1 })
 	if err := adm.Admin(ctx, http.MethodPost, "/text-index/plain/reindex", nil, nil, nil); err == nil || !strings.Contains(err.Error(), "TextSearchNotEnabled") {
 		t.Fatalf("reindex of a bucket without text search: %v", err)
 	}
@@ -240,6 +262,13 @@ func TestTextSearch(t *testing.T) {
 	}
 	if _, err := search(adm, map[string]any{"q": "text:請求書", "sort": "size"}); err == nil {
 		t.Fatal("an unknown sort was accepted")
+	}
+	res, err = search(adm, map[string]any{"q": `text:売上報告`, "bucket": "docs"})
+	if err != nil {
+		t.Fatalf("docx search: %v", err)
+	}
+	if inOrder(res) != "office/report.docx" || strings.Join(res.Objects[0].TextFields, ",") != "title" {
+		t.Fatalf("docx: %+v", res)
 	}
 	res, _ = search(adm, map[string]any{"q": `text:見積書`, "bucket": "docs"})
 	if hitKeys(res) != "public/c.html" || strings.Join(res.Objects[0].TextFields, ",") != "title" {

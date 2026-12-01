@@ -264,6 +264,10 @@ func (b *Bucket) writeManifest(m manifest) error {
 // until it changes, so it cannot hold up the objects behind it.
 const ReasonExtractFailed = "extract-failed"
 
+// Extractor takes the text out of an object (the plugin sets it to a
+// sandbox that reads complex formats in a worker process).
+var Extractor = extract.Extract
+
 type tf struct {
 	field uint8
 	count uint16
@@ -277,7 +281,7 @@ func tokenize(it Item) (toks map[ngram.Token]tf, texts []extract.Text, reason st
 			toks, texts, reason = nil, nil, ReasonExtractFailed
 		}
 	}()
-	texts, err := extract.Extract(it.ContentType, it.Key, it.Body)
+	texts, err := Extractor(it.ContentType, it.Key, it.Body)
 	var se *extract.SkipError
 	if errors.As(err, &se) {
 		return nil, nil, se.Reason
