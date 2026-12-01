@@ -45,7 +45,9 @@ func buildSearchText(t *testing.T) string {
 	}
 	cmd := exec.Command(gobin, "build", "-o", filepath.Join(dir, exe), ".")
 	cmd.Dir = src
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	// One compile at a time: the build runs while other packages' tests
+	// (Raft clusters among them) are timing-sensitive.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-p=1", "GOMAXPROCS=1")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build search-text: %v\n%s", err, b)
 	}

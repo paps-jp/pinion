@@ -143,6 +143,9 @@ func TestSearchTextPlugin(t *testing.T) {
 		t.Skip("builds a plugin")
 	}
 	// Built in place: the module refers to the Go SDK by a relative path.
+	// One compile at a time: other packages' tests are timing-sensitive.
+	t.Setenv("GOFLAGS", "-p=1")
+	t.Setenv("GOMAXPROCS", "1")
 	dir := filepath.Join("..", "..", "plugins", "search-text")
 	conform(t, dir)
 }
