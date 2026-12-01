@@ -2,7 +2,7 @@
 
 Pinion is an S3 compatible, MinIO compatible object storage server written in
 Go. One binary is both the server (`pinion server`) and the client CLI.
-Design rationale and roadmap: `docs/design-study.md` (Japanese).
+Design rationale and roadmap: `docs/design-study.md`.
 
 ## Non-negotiable rules
 

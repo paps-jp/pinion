@@ -1,50 +1,50 @@
-# S3 互換性（ceph/s3-tests）
+# S3 compatibility (ceph/s3-tests)
 
-Pinion の S3 互換性は、Ceph プロジェクトの [s3-tests](https://github.com/ceph/s3-tests)（`s3tests/functional/test_s3.py`）で測っています。手元で再現するには `scripts/s3-tests.sh` を実行します（Docker を使い、結果は `s3-tests-results/` に出ます）。
+Pinion's S3 compatibility is measured with the Ceph project's [s3-tests](https://github.com/ceph/s3-tests) (`s3tests/functional/test_s3.py`). To reproduce the results locally, run `scripts/s3-tests.sh` (it uses Docker, and the results go to `s3-tests-results/`).
 
-## 結果（v1.0.0-rc.1、2026-11-29）
+## Results (v1.0.0-rc.1, 2026-11-29)
 
-| 項目 | 件数 |
+| Item | Count |
 |---|---|
-| 対象のテスト | 593（ほかに 2 件はスキップ、243 件は対象外のマーカー） |
-| **通過** | **423（71.3%）** |
-| 失敗 | 170 |
-| 対応しない方針の機能（ACL・Signature V2・アクセスログ）を除いた通過率 | **80.9%**（423 / 523） |
+| Tests run | 593 (plus 2 skipped and 243 excluded by marker) |
+| **Passed** | **423 (71.3%)** |
+| Failed | 170 |
+| Pass rate without the features that are not planned (ACLs, Signature V2, access logging) | **80.9%** (423 / 523) |
 
-P2 の作業の中で 270 件 → 423 件に増えました。直したものは、ListObjectVersions の `VersionId`、DeleteObjects のエラーの `VersionId`、メタデータのヘッダー名（小文字）、CompleteMultipartUpload の再送、存在しないバケットへの 404、POST Object、バケットのタグ、バケットポリシーの条件キー、Object Lock のモード変更の規則と保持期限の精度、いくつかのエラーコードです。
+The work in P2 raised the count from 270 to 423. The fixes covered the `VersionId` in ListObjectVersions, the `VersionId` in DeleteObjects errors, metadata header names (lowercase), retries of CompleteMultipartUpload, 404 for buckets that do not exist, POST Object, bucket tagging, bucket policy condition keys, the rules for changing Object Lock modes and the precision of retention dates, and several error codes.
 
-- AWS 自身が通らないテスト（`fails_on_aws`）と、Pinion が対応していない機能（ライフサイクルの期限切れの即時実行と Transition、クラウドへの移行、RGW 固有の SSE-S3）は対象から外しています。
-- SSE-C を平文の HTTP で試すため、テスト用のサーバーは `PINION_SSEC_INSECURE=1` で起動しています（本番では HTTPS が必須です）。
+- Tests that AWS itself fails (`fails_on_aws`) and tests of features Pinion does not support (immediate lifecycle expiration runs and Transition, cloud transitions, RGW-specific SSE-S3) are excluded.
+- To exercise SSE-C over plain HTTP, the test server runs with `PINION_SSEC_INSECURE=1` (in production, HTTPS is required).
 
-## 通らないテストの内訳
+## Failures by area
 
-| 分類 | 件数 | 内容 |
+| Area | Count | Details |
 |---|---|---|
-| ACL | 63 | `PutBucketAcl`・`PutObjectAcl`、canned ACL、所有者の表示名（下の「対応しない方針のもの」） |
-| SSE・KMS | 37 | 多くはバケットポリシーと ACL を組み合わせたもの、SSE-KMS の鍵 ID を省いたときの扱い、読み出し時の SSE ヘッダーの検査の違い |
-| バケットポリシーの条件 | 23 | ACL に関する条件キー（`s3:x-amz-acl`、`s3:x-amz-grant-*`）、`NotPrincipal`、一部の演算子 |
-| その他 | 14 | 非 ASCII のメタデータの符号化、`encoding-type` の細部、`BucketAlreadyOwnedByYou` と `BucketAlreadyExists` の使い分け（AWS のリージョンで異なる）など |
-| チェックサム | 9 | 合成チェックサムの一部の形式 |
-| POST Object | 6 | 匿名のアップロード（バケットの ACL で書き込みを許す前提のもの） |
-| バージョニング・マルチパート・ライフサイクル | 11 | ACL・アクセスログを前提にしたものと、エラーコードの違い |
-| Signature V2・アクセスログ | 7 | 対応しない方針 |
+| ACL | 63 | `PutBucketAcl`, `PutObjectAcl`, canned ACLs, owner display names ("Not planned" below) |
+| SSE and KMS | 37 | Mostly combinations with bucket policies and ACLs, SSE-KMS without a key ID, differences in checking SSE headers on reads |
+| Bucket policy conditions | 23 | ACL-related condition keys (`s3:x-amz-acl`, `s3:x-amz-grant-*`), `NotPrincipal`, some operators |
+| Other | 14 | Encoding of non-ASCII metadata, details of `encoding-type`, the choice between `BucketAlreadyOwnedByYou` and `BucketAlreadyExists` (which differs by AWS region), and similar |
+| Checksums | 9 | Some composite checksum forms |
+| POST Object | 6 | Anonymous uploads (they rely on a bucket ACL that allows writes) |
+| Versioning, multipart, lifecycle | 11 | Tests that rely on ACLs or access logging, and different error codes |
+| Signature V2 and access logging | 7 | Not planned |
 
-### 対応しない方針のもの
+### Not planned
 
-| 項目 | 理由と代わりの方法 |
+| Item | Reason and alternative |
 |---|---|
-| ACL（`private` 以外の付与、所有者の表示名） | AWS も新しいバケットでは ACL を無効にしています（Object Ownership の既定値）。アクセスの制御はバケットポリシーと IAM ポリシーで行います |
-| Signature Version 2 | 2019 年以降の AWS では使えません。POST Object のポリシーの署名だけは、フォームを作る既存のライブラリのために V2 も受け付けます |
-| バケットのアクセスログ（`PutBucketLogging`） | 監査ログは OpenTelemetry（OTLP）で出します |
-| RGW 固有の挙動（テナント、RGW 独自のヘッダーやエラー） | Ceph RGW の拡張で、S3 にはありません |
+| ACLs (grants other than `private`, owner display names) | AWS also disables ACLs on new buckets (the Object Ownership default). Control access with bucket policies and IAM policies |
+| Signature Version 2 | Not accepted by AWS since 2019. Only POST Object policies may also be signed with V2, for existing form-building libraries |
+| Bucket access logging (`PutBucketLogging`) | The audit log is exported with OpenTelemetry (OTLP) |
+| RGW-specific behaviour (tenants, RGW's own headers and errors) | Extensions of Ceph RGW that are not part of S3 |
 
-### 今後対応を検討するもの
+### Under consideration
 
-- バケットポリシーの一部の条件キー（ACL 関連）と、ポリシー文書の検証の細部
-- 一部のエラーコードの違い（AWS と RGW で返すコードが異なり、テストが RGW に合わせているもの）
+- Some bucket policy condition keys (ACL-related) and finer validation of policy documents
+- Some differences in error codes (cases where AWS and RGW return different codes and the tests follow RGW)
 
-## そのほかの互換性の確認
+## Other compatibility checks
 
-- AWS SDK for Go v2、minio-go、boto3 による統合テスト（`internal/s3`、CI で 1・4・8 ドライブ構成）
-- STS（minio-go と AWS SDK の一時的な認証情報）、SSE（SSE-S3・SSE-KMS・SSE-C）、Object Lock、レプリケーション（Pinion どうしと実際の MinIO）
-- 本物の Kafka 3.9、NATS 2.10、OpenTelemetry Collector との通知とテレメトリーの相互接続
+- Integration tests with the AWS SDK for Go v2, minio-go and boto3 (`internal/s3`; in CI on 1-, 4- and 8-drive layouts)
+- STS (temporary credentials with minio-go and the AWS SDK), SSE (SSE-S3, SSE-KMS, SSE-C), Object Lock, replication (between Pinion servers and to a real MinIO)
+- Interoperability of notifications and telemetry with real Kafka 3.9, NATS 2.10 and the OpenTelemetry Collector

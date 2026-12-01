@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Command sitegen builds the documentation site (GitHub Pages) from
-// site/: Markdown pages in Japanese (site root) and English (/en/), the
+// site/: Markdown pages in English (site root) and Japanese (/ja/), the
 // generated references in docs/reference, a search index per language, a
-// sitemap and a 404 page.
+// sitemap, a 404 page and redirects from the old English URLs (/en/...).
 //
 //	go run ./scripts/sitegen -out _site
 package main
@@ -24,10 +24,13 @@ import (
 	"strings"
 )
 
-var langs = []string{"ja", "en"}
+var langs = []string{"en", "ja"}
+
+// defaultLang is served at the site root; the others under /<lang>/.
+const defaultLang = "en"
 
 func prefix(lang string) string {
-	if lang == "ja" {
+	if lang == defaultLang {
 		return ""
 	}
 	return lang + "/"
@@ -161,6 +164,9 @@ func (s *site) build() error {
 		}
 	}
 	if err := s.writeNotFound(); err != nil {
+		return err
+	}
+	if err := s.writeOldEnglish(); err != nil {
 		return err
 	}
 	var sm strings.Builder
@@ -345,25 +351,56 @@ func (s *site) write(p *page, k int) error {
 }
 
 func (s *site) writeNotFound() error {
-	p := &page{Lang: "ja", Slug: "404", Title: "ページが見つかりません / Page not found", Source: "site/nav.json",
-		Body: `<p>お探しのページは見つかりませんでした。<a href="` + s.base + `">ホーム</a>へ戻るか、上の検索をお使いください。</p>` +
-			`<p lang="en">The page you are looking for does not exist. Go back to the <a href="` + s.base + `en/">home page</a> or use the search above.</p>`}
+	p := &page{Lang: "en", Slug: "404", Title: "Page not found / ページが見つかりません", Source: "site/nav.json",
+		Body: `<p>The page you are looking for does not exist. Go back to the <a href="` + s.base + `">home page</a> or use the search above.</p>` +
+			`<p lang="ja">お探しのページは見つかりませんでした。<a href="` + s.base + `ja/">ホーム</a>へ戻るか、上の検索をお使いください。</p>`}
 	var nav []navSection
 	for _, sec := range s.nav.Sections {
-		ns := navSection{Title: sec.Title["ja"]}
+		ns := navSection{Title: sec.Title["en"]}
 		for _, slug := range sec.Pages {
-			ns.Links = append(ns.Links, navLink{Title: s.pages["ja"][slug].Title, URL: s.url("ja", slug)})
+			ns.Links = append(ns.Links, navLink{Title: s.pages["en"][slug].Title, URL: s.url("en", slug)})
 		}
 		nav = append(nav, ns)
 	}
-	data := map[string]any{"Page": p, "Body": template.HTML(p.Body), "Nav": nav, "UI": ui["ja"], "Base": s.base, "Repo": s.repo,
-		"Origin": s.origin, "URL": s.base + "404.html", "OtherURL": s.base + "en/", "OtherLang": "en", "JaURL": s.base, "EnURL": s.base + "en/",
+	data := map[string]any{"Page": p, "Body": template.HTML(p.Body), "Nav": nav, "UI": ui["en"], "Base": s.base, "Repo": s.repo,
+		"Origin": s.origin, "URL": s.base + "404.html", "OtherURL": s.base + "ja/", "OtherLang": "ja", "JaURL": s.base + "ja/", "EnURL": s.base,
 		"Home": s.base, "SearchIndex": s.base + "search.json", "Edit": s.repo, "Year": "2026"}
 	var buf bytes.Buffer
 	if err := s.tmpl.Execute(&buf, data); err != nil {
 		return err
 	}
 	return writeFile(filepath.Join(s.out, "404.html"), buf.Bytes())
+}
+
+// oldEnglish is where the English pages were before they moved to the
+// site root; it is kept as redirects so that old links keep working.
+const oldEnglish = "en/"
+
+// writeOldEnglish writes a redirect page at each old English URL.
+func (s *site) writeOldEnglish() error {
+	for _, slug := range s.order {
+		to := s.origin + s.url("en", slug)
+		path := filepath.Join(s.out, oldEnglish, "index.html")
+		if slug != "index" {
+			path = filepath.Join(s.out, oldEnglish, filepath.FromSlash(slug), "index.html")
+		}
+		h := template.HTMLEscapeString(to)
+		page := `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Moved</title>` +
+			`<link rel="canonical" href="` + h + `"><meta name="robots" content="noindex">` +
+			`<meta http-equiv="refresh" content="0; url=` + h + `">` +
+			`<script>location.replace(` + strconvQuote(to) + ` + location.hash)</script></head>` +
+			`<body><p>This page has moved to <a href="` + h + `">` + h + `</a>.</p></body></html>` + "\n"
+		if err := writeFile(path, []byte(page)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// strconvQuote quotes s as a JavaScript string literal.
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 func writeFile(path string, data []byte) error {

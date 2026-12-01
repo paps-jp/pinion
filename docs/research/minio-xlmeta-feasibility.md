@@ -1,143 +1,143 @@
-# 調査報告：MinIO のディスク上のデータ（xl.meta）を直接読めるか
+# Research report: can MinIO's on-disk data (xl.meta) be read directly?
 
-調査日：2026-11-28 / 対象：コミュニティ版のフォーク `pgsty/minio`（`RELEASE.2026-08-04T00-00-00Z`、xl.meta 形式 v1.3）
+Date of research: 2026-11-28 / Subject: the community fork `pgsty/minio` (`RELEASE.2026-08-04T00-00-00Z`, xl.meta format v1.3)
 
-## 結論
+## Conclusion
 
-**直接読めます。MinIO を動かさずに、ディスク上のファイルだけからオブジェクトを完全に復元できました。**
+**Yes, it can be read directly. Objects were fully recovered from the files on disk alone, without running MinIO.**
 
-- 1ドライブ構成と、4ドライブのイレイジャーコーディング構成（データ2・パリティ2）のどちらでも、テストデータ 16 件すべてを復元できました。テストデータには、古いバージョン、削除マーカー、マルチパートのオブジェクトを含みます。
-- 中身の MD5、サイズ、ETag、Content-Type、タグ、**元の更新日時（ナノ秒単位）**が、S3 API で読み出した正解とすべて一致しました。
-- **ドライブが2台欠けた状態からも、パリティを使って復元できました。** パリティの計算方式は、`klauspost/reedsolomon`（MIT ライセンス）の標準設定と全ブロックで一致しています。
-- 照合できなかったものが1つあります。**ブロックごとのデータ破損チェック用ハッシュ**です。鍵を使うタイプのハッシュとみられ、照合はできませんでした。代わりに、**ETag（MD5）で、オブジェクト全体の中身を確かめられます**。マルチパートの ETag も、復元したパートから計算し直すと一致しました。
+- On both a single-drive layout and a 4-drive erasure coding layout (2 data, 2 parity), all 16 test objects were recovered. The test data includes old versions, delete markers and multipart objects.
+- The content MD5, size, ETag, Content-Type, tags and **original modification time (in nanoseconds)** all matched the ground truth read through the S3 API.
+- **Data was also recovered with two drives missing, using parity.** The parity scheme matches the default settings of `klauspost/reedsolomon` (MIT license) on every block.
+- One thing could not be verified: **the per-block hash used to detect data corruption**. It appears to be a keyed hash, and it could not be matched. Instead, **the ETag (MD5) verifies the content of the whole object**. Multipart ETags also matched when recomputed from the recovered parts.
 
-→ 救出ツール `pinion recover-minio` は**作れます**。MinIO が起動しなくなった場合の救出手段になるうえ、S3 API 経由のコピーではできない「元の更新日時とバージョン履歴の引き継ぎ」もできます。
+→ A rescue tool, `pinion recover-minio`, **can be built**. It would be a way to rescue data when MinIO no longer starts, and it can also do what a copy through the S3 API cannot: "carry over the original modification times and the version history".
 
-## 調査方法（クリーンルーム）
+## Method (clean room)
 
-- **MinIO のソースコードは一切見ていません。** 根拠にしたのは、次の3つだけです。
-  1. MinIO を S3 API 経由でだけ操作して、テストデータを書き込んだこと
-  2. ディスク上に書き出されたファイルを観察したこと
-  3. 公開されている msgpack の仕様
-- 手順：
-  1. 中身が分かっているテストデータを S3 API で書き込み、S3 API で読み出した値を正解として記録する
-  2. ディスク上のファイルを解析する
-  3. ファイルだけから復元して、正解と全件照合する
-- 使ったスクリプトは `docs/research/xlmeta/` にあります。
+- **No MinIO source code was looked at.** The only bases were these three:
+  1. Writing test data by operating MinIO only through the S3 API
+  2. Observing the files written to disk
+  3. The public msgpack specification
+- Steps:
+  1. Write test data with known content through the S3 API, and record the values read back through the S3 API as the ground truth
+  2. Analyse the files on disk
+  3. Recover from the files alone, and compare every entry with the ground truth
+- The scripts used are in `docs/research/xlmeta/`.
 
-| ファイル | 内容 |
+| File | Contents |
 |---|---|
-| `corpus/main.go.txt` | テストデータの書き込みと正解の記録（minio-go を使用） |
-| `xldump.py` | msgpack の公開仕様に沿って xl.meta の構造を出力する |
-| `recover.py` | ディスク上のファイルだけから復元し、正解と照合する |
-| `rscheck/main.go.txt` | パリティが klauspost/reedsolomon と一致するかの確認と、欠けたドライブからの復元 |
+| `corpus/main.go.txt` | Writes the test data and records the ground truth (uses minio-go) |
+| `xldump.py` | Prints the structure of xl.meta following the public msgpack specification |
+| `recover.py` | Recovers from the files on disk alone and compares with the ground truth |
+| `rscheck/main.go.txt` | Checks that the parity matches klauspost/reedsolomon, and recovers from missing drives |
 
-## 分かったこと
+## Findings
 
-### ディレクトリの構成
-
-```
-<drive>/.minio.sys/format.json              ドライブとセットの構成（JSON）
-<drive>/.minio.sys/buckets/<bucket>/.metadata.bin/xl.meta   バケットの設定（それ自体がオブジェクト形式）
-<drive>/.minio.sys/config/...               サーバー設定・IAM（同じくオブジェクト形式）
-<drive>/<bucket>/<key...>/xl.meta           オブジェクトのメタデータ（キーがそのままディレクトリ名になる）
-<drive>/<bucket>/<key...>/<data-dir UUID>/part.N   データ本体（バージョンごとに UUID のディレクトリ）
-```
-
-- **約 128KiB 以下の小さいオブジェクトは、データ本体も xl.meta の中に入っています**（100KiB は xl.meta だけ、200KiB は part ファイルに分かれていました）。
-- `format.json` には、`format`（`xl-single` または `xl`）、`sets`（セットごとのドライブ ID の並び）、`this`（そのドライブ自身の ID）、`distributionAlgo`（`SIPMOD+PARITY`）が入っています。
-
-### xl.meta の構造（v1.3）
+### Directory layout
 
 ```
-"XL2 " + uint16 主版番号(1) + uint16 副版番号(3)          ← リトルエンディアン
-bin32 { 3, 3, バージョン数, [bin(見出し), bin(本体)] × バージョン数 }
-uint32（メタデータのチェックサムとみられる）
-[ 1, map{ バージョン ID（文字列。版なしは "null"） → bin(ハッシュ付きのデータ) } ]   ← インライン時のみ
+<drive>/.minio.sys/format.json              drive and set layout (JSON)
+<drive>/.minio.sys/buckets/<bucket>/.metadata.bin/xl.meta   bucket settings (itself in object format)
+<drive>/.minio.sys/config/...               server settings and IAM (also in object format)
+<drive>/<bucket>/<key...>/xl.meta           object metadata (the key becomes the directory name as is)
+<drive>/<bucket>/<key...>/<data-dir UUID>/part.N   the data itself (a UUID directory per version)
 ```
 
-**見出し**は `[バージョン ID(16バイト), 更新日時(ns), 署名(4バイト), 種類, フラグ, …]` の配列です。種類は 1 が通常のオブジェクト、2 が削除マーカーです。バージョンは新しい順に並んでいます。
+- **For small objects of about 128KiB or less, the data itself is also stored inside xl.meta** (a 100KiB object had only xl.meta; a 200KiB object was split into a part file).
+- `format.json` holds `format` (`xl-single` or `xl`), `sets` (the list of drive IDs for each set), `this` (the ID of the drive itself) and `distributionAlgo` (`SIPMOD+PARITY`).
 
-**本体**は `{Type, V2Obj | DelObj, v}` の map です。`V2Obj` の主な項目は次のとおりです。
+### Structure of xl.meta (v1.3)
 
-| 項目 | 意味（観察から推定） |
+```
+"XL2 " + uint16 major version (1) + uint16 minor version (3)          ← little-endian
+bin32 { 3, 3, number of versions, [bin(header), bin(body)] × number of versions }
+uint32 (appears to be a checksum of the metadata)
+[ 1, map{ version ID (string; "null" when unversioned) → bin(data with hashes) } ]   ← only when inline
+```
+
+The **header** is an array `[version ID (16 bytes), modification time (ns), signature (4 bytes), type, flags, …]`. Type 1 is a regular object and 2 is a delete marker. Versions are ordered newest first.
+
+The **body** is a map `{Type, V2Obj | DelObj, v}`. The main fields of `V2Obj` are:
+
+| Field | Meaning (inferred from observation) |
 |---|---|
-| `ID` | バージョン ID（16バイト。すべて 0 なら版なしの "null"） |
-| `DDir` | データを置くディレクトリの UUID |
-| `EcAlgo` / `EcM` / `EcN` | イレイジャーコーディングの方式 / データ数 / パリティ数 |
-| `EcBSize` | ブロックサイズ（1MiB） |
-| `EcIndex` / `EcDist` | このドライブが持つシャードの番号 / ドライブの並び順とシャード番号の対応 |
-| `CSumAlgo` | ブロックごとのハッシュの方式（1） |
-| `PartNums` / `PartSizes` / `PartASizes` | パート番号 / 保存されているサイズ / 元のサイズ（圧縮時に違いが出る） |
-| `Size` / `MTime` | 保存されているサイズ / 更新日時（ns） |
-| `MetaSys` | 内部用の情報（`x-minio-internal-inline-data`、`X-Minio-Internal-compression` など） |
-| `MetaUsr` | `etag`、`content-type`、`cache-control`、`X-Amz-Meta-*`、`X-Amz-Tagging`（タグをクエリ文字列の形で保持） |
+| `ID` | Version ID (16 bytes; all zeros means the unversioned "null") |
+| `DDir` | UUID of the directory that holds the data |
+| `EcAlgo` / `EcM` / `EcN` | Erasure coding scheme / number of data shards / number of parity shards |
+| `EcBSize` | Block size (1MiB) |
+| `EcIndex` / `EcDist` | The number of the shard this drive holds / the mapping from drive order to shard numbers |
+| `CSumAlgo` | The per-block hash scheme (1) |
+| `PartNums` / `PartSizes` / `PartASizes` | Part numbers / stored sizes / original sizes (they differ when compressed) |
+| `Size` / `MTime` | Stored size / modification time (ns) |
+| `MetaSys` | Internal information (`x-minio-internal-inline-data`, `X-Minio-Internal-compression` and so on) |
+| `MetaUsr` | `etag`, `content-type`, `cache-control`, `X-Amz-Meta-*`, `X-Amz-Tagging` (tags kept in query string form) |
 
-### データの配置
+### Data placement
 
-- 各ドライブの part ファイルは、ブロックごとに **`[32 バイトのハッシュ][シャードのデータ]`** が繰り返される形です。
-  - シャードの大きさは「ブロックサイズ ÷ データ数」の切り上げです。
-  - 最後のブロックだけ短くなります。
-  - インラインのデータも同じ形です。
-- データのシャードは、もとのブロックを順に分割しただけです。そのため、全ドライブが揃っていれば、**計算なしで並べ直すだけで復元できます**。
-- パリティは `klauspost/reedsolomon.New(データ数, パリティ数)` の標準設定で計算した値と一致しました。欠けたシャードは、このライブラリで復元できます。
+- The part file on each drive repeats **`[32-byte hash][shard data]`** for each block.
+  - The shard size is "block size ÷ number of data shards", rounded up.
+  - Only the last block is shorter.
+  - Inline data has the same form.
+- The data shards are simply the original block split in order. So when all drives are present, **the data is recovered just by putting the shards back in order, without any computation**.
+- The parity matched the values computed with the default settings of `klauspost/reedsolomon.New(data shards, parity shards)`. Missing shards can be recovered with this library.
 
-### 検証結果
+### Verification results
 
-| 構成 | 復元できた件数 | 照合した項目 | 結果 |
+| Layout | Objects recovered | Items compared | Result |
 |---|---|---|---|
-| 1ドライブ（`xl-single`） | 16/16 | MD5・サイズ・ETag・Content-Type・タグ・更新日時・バージョン・削除マーカー | すべて一致 |
-| 4ドライブ（EC 2+2）、全ドライブあり | 16/16 | 同上 | すべて一致 |
-| 4ドライブ（EC 2+2）、データのシャードを2つ失った状態 | 10MB のオブジェクト | パリティとの一致（11/11 ブロック）、復元後の MD5 | 一致 |
-| マルチパートの ETag の再計算 | 4パート | `md5(各パートの md5)-4` | 一致 |
-| バケットの設定・IAM 形式・サーバー設定 | 4件 | 取り出して中身を確認 | 読めた（`LifecycleConfigXML`、`EncryptionConfigXML` などの項目があった） |
-| 圧縮（S2） | 観察のみ | 方式と元のサイズの記録を確認 | 展開は未検証 |
+| 1 drive (`xl-single`) | 16/16 | MD5, size, ETag, Content-Type, tags, modification time, versions, delete markers | All match |
+| 4 drives (EC 2+2), all drives present | 16/16 | Same as above | All match |
+| 4 drives (EC 2+2), two data shards lost | A 10MB object | Match with parity (11/11 blocks), MD5 after recovery | Match |
+| Recomputing a multipart ETag | 4 parts | `md5(md5 of each part)-4` | Match |
+| Bucket settings, IAM format, server settings | 4 | Extracted and inspected | Readable (fields such as `LifecycleConfigXML` and `EncryptionConfigXML` were present) |
+| Compression (S2) | Observation only | Checked the record of the scheme and the original size | Decompression not verified |
 
-## まだ分かっていないこと・リスク
+## Unknowns and risks
 
-| 項目 | 内容 | 対策 |
+| Item | Details | Mitigation |
 |---|---|---|
-| ブロックごとのハッシュ | SHA-256 / BLAKE2 / SHA3 のどれとも一致しませんでした。鍵を使う HighwayHash とみられ、鍵はソースを見ないと分かりません | ETag（MD5）で全体を照合します。EC 構成では、パリティとの整合で破損したシャードを特定します |
-| **形式の版の違い** | 観察したのは v1.3 だけです。古い MinIO（xl.meta の以前の版、2020 年ごろ以前の `xl.json`、2022 年以前の FS モード）は未調査です | **社内 MinIO の実際の版を確認する**必要があります（ディスク上のファイルを1つ見れば分かります） |
-| 暗号化（SSE-S3 / SSE-KMS / SSE-C） | 未調査です。KMS の鍵か、利用者の鍵が必要です | 暗号化されたオブジェクトは「救出できない」と表示します |
-| 圧縮の展開 | S2 は公開形式で、BSD ライセンスのライブラリがあります | 展開を実装して検証します |
-| 複数セット・複数プール | 観察したのは1セットだけです | `format.json` の `sets` でドライブをセットに分け、全セットを走査すれば、配置の計算は要りません |
-| IAM ユーザー | 今回の検証環境にはユーザーがいませんでした。新しい MinIO では、root の鍵で暗号化されている可能性があります | 別途調査します |
-| 書き込み途中や修復途中のデータ | `.minio.sys/tmp` の中身や、途中で止まったマルチパートの扱いは未調査です | 読み取りの対象外にし、警告を出します |
+| Per-block hash | Matched none of SHA-256, BLAKE2 or SHA3. It appears to be keyed HighwayHash, and the key cannot be known without looking at the source | Verify the whole object with the ETag (MD5). On EC layouts, identify corrupted shards by consistency with parity |
+| **Differences between format versions** | Only v1.3 was observed. Older MinIO (earlier xl.meta versions, `xl.json` from around 2020 and before, FS mode from before 2022) has not been examined | **The actual version of the in-house MinIO needs to be checked** (looking at a single file on disk is enough) |
+| Encryption (SSE-S3 / SSE-KMS / SSE-C) | Not examined. It needs the KMS key or the user's key | Report encrypted objects as "cannot be rescued" |
+| Decompression | S2 is a public format, and a BSD-licensed library exists | Implement decompression and verify it |
+| Multiple sets and pools | Only one set was observed | Split the drives into sets with `sets` in `format.json` and scan every set; then no placement computation is needed |
+| IAM users | The test environment had no users this time. Newer MinIO may encrypt them with the root key | Examine separately |
+| Data from interrupted writes or repairs | The contents of `.minio.sys/tmp` and the handling of multipart uploads stopped midway have not been examined | Exclude them from reading and print a warning |
 
-## 法務の観点
+## Legal considerations
 
-- 今回の解析は、ファイルを観察しただけで、MinIO のソースコードを参照していません。相互運用を目的としたこうした解析が認められる余地はありますが、**製品として出す前に、弁理士・弁護士の確認を受けます**。
-- 実装は、この報告書と観察結果だけを根拠にします。実装担当者（人でも AI でも）に MinIO のソースを見せないことを、引き続き守ります。
-- 使う予定のライブラリは、どちらも寛容型のライセンスです。
-  - `klauspost/reedsolomon`：MIT
-  - `klauspost/compress`：BSD-3
-- ただし Pinion には「本体は標準ライブラリだけで書く」方針があります。救出ツールだけ例外にするか、Reed-Solomon と S2 を自前で実装するかを決める必要があります。
+- This analysis only observed files and did not refer to MinIO's source code. Such analysis for the purpose of interoperability may be permissible, but **it will be reviewed by a patent attorney or lawyer before it ships in a product**.
+- The implementation will be based only on this report and the observations. Implementers (human or AI) will continue to be kept away from MinIO's source.
+- Both libraries planned for use have permissive licenses.
+  - `klauspost/reedsolomon`: MIT
+  - `klauspost/compress`: BSD-3
+- However, Pinion has a policy that "the core is written with the standard library only". It must be decided whether to make an exception for the rescue tool alone, or to implement Reed-Solomon and S2 in-house.
 
-## 提案：`pinion recover-minio`（読み取り専用の救出・移行ツール）
+## Proposal: `pinion recover-minio` (a read-only rescue and migration tool)
 
 ```console
-$ pinion recover-minio plan  /mnt/minio1 /mnt/minio2 /mnt/minio3 /mnt/minio4    # 形式・セット構成・救出できる範囲を診断
+$ pinion recover-minio plan  /mnt/minio1 /mnt/minio2 /mnt/minio3 /mnt/minio4    # diagnose the format, the set layout and what can be rescued
 $ pinion recover-minio run   /mnt/minio{1...4} local --versions all --preserve-mtime
 ```
 
-- MinIO のドライブを読み取り専用で開き、Pinion へ取り込みます。取り込む対象は次のとおりです。
-  - バケットとオブジェクト
-  - メタデータとタグ
-  - **元の更新日時**
-  - **全バージョン**（Pinion がバージョニングに対応したあと）
-  - バケットの設定
-- 照合は ETag（MD5）で行います。EC 構成でドライブが欠けていても、データ数ぶんのドライブが残っていれば復元できます。
-- 元の更新日時は S3 API では設定できないので、Pinion の内部向けの取り込み口（ストレージ層への直接書き込み）を使います。
-- 目安：1〜2 人で 4〜6 週間です（P1〜P2）。
-  1. 形式の仕様書を作る
-  2. Go で実装する
-  3. 古い版の MinIO で互換を確かめる
-  4. 圧縮の展開を実装する
-  5. 法務の確認を受ける
+- It opens MinIO's drives read-only and imports them into Pinion. It imports:
+  - buckets and objects
+  - metadata and tags
+  - **the original modification times**
+  - **all versions** (once Pinion supports versioning)
+  - bucket settings
+- Verification uses the ETag (MD5). On EC layouts, data can be recovered even with drives missing, as long as as many drives as there are data shards remain.
+- The original modification time cannot be set through the S3 API, so Pinion's internal import path (writing directly to the storage layer) is used.
+- Estimate: 4–6 weeks for 1–2 people (P1–P2).
+  1. Write a specification of the format
+  2. Implement it in Go
+  3. Check compatibility with older MinIO versions
+  4. Implement decompression
+  5. Get the legal review
 
-## 次にやること
+## Next steps
 
-1. **社内 MinIO の xl.meta の版を確認する**：`.16` と `.17` のディスクにある xl.meta を、どれか1つ見られるかどうか。
-2. **法務への相談**：解析で作った互換ツールを、製品として出してよいか。
-3. **依存ライブラリの方針を決める**：救出ツールだけ外部ライブラリを許すか。
+1. **Check the xl.meta version of the in-house MinIO**: whether any one xl.meta on the disks of `.16` and `.17` can be looked at.
+2. **Consult legal**: whether a compatible tool built through analysis may ship as a product.
+3. **Decide the policy on dependencies**: whether to allow external libraries for the rescue tool alone.

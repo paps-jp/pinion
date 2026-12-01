@@ -22,7 +22,7 @@ Key facts for agents:
 
 ## Docs
 
-- [README (Japanese)](../README.md): overview, quick start, features
+- [README](../README.md): overview, quick start, features
 - [AI agents](ai-agents.md): MCP server, safe keys, hooks
 - [CLI reference](reference/cli.md): every command and its usage
 - [Environment variables](reference/environment.md): server and CLI settings, MinIO aliases
@@ -34,6 +34,6 @@ Key facts for agents:
 
 ## Optional
 
-- [Design study (Japanese)](design-study.md): architecture, roadmap (P0-P3)
-- [MinIO xl.meta feasibility study (Japanese)](research/minio-xlmeta-feasibility.md)
+- [Design study](design-study.md): architecture, roadmap (P0-P3)
+- [MinIO xl.meta feasibility study](research/minio-xlmeta-feasibility.md)
 - [AGENTS.md](../AGENTS.md): rules for contributors and coding agents (clean room, stdlib only)

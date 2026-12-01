@@ -1,64 +1,64 @@
-# 1 ドライブ構成のディスク形式（形式 v3）
+# Single-drive on-disk format (format v3)
 
-1 台のドライブで動かす Pinion（`pinion server /data`）が、データディレクトリに書くものです。複数ドライブのイレイジャーコーディングの形式は、別のもの（`internal/storage/erasure`）です。
+This is what Pinion running on one drive (`pinion server /data`) writes to the data directory. The multi-drive erasure coding format is a separate one (`internal/storage/erasure`).
 
 ```
 <data>/
   .pinion.sys/format.json                         {"format":"pinion","version":3,...}
-  .pinion.sys/tmp/                                書き込み途中の一時ファイル（起動時に消す）
-  .pinion.sys/multipart/<uploadId>/               マルチパートのアップロード中のパート
-  .pinion.sys/config/                             IAM、KMS、レプリケーション、承認などの設定
-  .pinion.sys/takeover.json                       MinIO を引き継いでいるときの状態（--minio-takeover）
-  buckets/bkt-<name>/bucket.json                  バケットの設定
-  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json    キーの全バージョン（新しい順）
-  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>       データ（パートごとに 1 ファイル）
-  buckets/bkt-<name>/index/                       キーの索引（v3）
+  .pinion.sys/tmp/                                temporary files of writes in progress (removed at startup)
+  .pinion.sys/multipart/<uploadId>/               parts of multipart uploads in progress
+  .pinion.sys/config/                             IAM, KMS, replication, approvals and other settings
+  .pinion.sys/takeover.json                       state while taking over MinIO (--minio-takeover)
+  buckets/bkt-<name>/bucket.json                  bucket settings
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json    every version of a key (newest first)
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>       data (one file per part)
+  buckets/bkt-<name>/index/                       key index (v3)
 ```
 
-- **正本**：`meta.json` です。索引は、そこから作り直せる写しです。
-- **`lowerHidden`**：`meta.json` に付く印で、このキーが下にある MinIO のキーを置き換えたこと、または隠したことを表します。バージョンが 0 件でもこの印があれば、ファイルは残します（「隠す印」。一覧には出しません）。
+- **Source of truth**: `meta.json`. The index is a copy that can be rebuilt from it.
+- **`lowerHidden`**: a mark in `meta.json` that says this key replaced or hid a MinIO key below it. With this mark the file is kept even when it has no versions (a "hiding mark"; it is not shown in listings).
 
-## キーの索引（`index/`、`internal/storage/kindex`）
+## Key index (`index/`, `internal/storage/kindex`)
 
-バケットのキーの一覧（キー、サイズ、ETag、更新日時、バージョン ID、Content-Type、ユーザーメタデータ、タグ）を、並べた形でディスクに持ちます。こうすることで、次の 2 つが件数に関係なくなります。
+The list of a bucket's keys (key, size, ETag, modification time, version ID, Content-Type, user metadata, tags) is kept on disk in sorted form. This makes two things independent of the number of keys:
 
-- 起動のときに、全部の `meta.json` を読み直さずに済みます。
-- メモリの使用量が、件数に比例して増えません。
+- Startup does not have to reread every `meta.json`.
+- Memory use does not grow in proportion to the number of keys.
 
-| ファイル | 中身 |
+| File | Contents |
 |---|---|
-| `manifest.json` | 有効な run の並び（古い順）、件数と容量の合計、次の番号 |
-| `run-<番号>.idx` | キーの順に並べた項目を、64KiB ほどのブロックに分けて持つファイル。ブロックごとに CRC32C が付く。末尾に、各ブロックの先頭キー、ブルームフィルター（1 件あたり 10 ビット）、件数、CRC を置く |
-| `wal-<番号>.log` | 最後の書き出しのあとに変わったキーの名前（1 件ごとに長さ、キー、CRC32C） |
+| `manifest.json` | The list of live runs (oldest first), the totals of keys and bytes, and the next number |
+| `run-<number>.idx` | Entries sorted by key, split into blocks of about 64KiB, each with a CRC32C. At the end: the first key of each block, a Bloom filter (10 bits per entry), the count and a CRC |
+| `wal-<number>.log` | The names of the keys changed since the last flush (each with its length, the key and a CRC32C) |
 
-### 書き込み
+### Writes
 
-1. 書き込む前に、キーの名前を WAL に追記します（`Fsync` が有効なら fsync します）。
-2. `meta.json` を書きます。
-3. メモリ上の表に反映します。
-4. メモリ上の表が 25 万件を超えたら、新しい run ファイルとして書き出し、それより前の WAL を消します。
+1. Before the write, the key's name is appended to the WAL (and fsynced when `Fsync` is on).
+2. `meta.json` is written.
+3. The change is applied to the in-memory table.
+4. When the in-memory table exceeds 250,000 entries, it is flushed as a new run file, and the WALs before it are deleted.
 
-### 合併
+### Merges
 
-- 大きさが同じくらいの run が 4 つたまったら、裏で 1 つにまとめます。
-- 一番古い run まで含めてまとめるときは、削除の印を捨てます。
-- 書き直す量は、件数に対して対数的にしか増えません。
+- When 4 runs of about the same size have accumulated, they are merged into one in the background.
+- A merge that includes the oldest run drops deletion marks.
+- The amount rewritten grows only logarithmically with the number of keys.
 
-### 読み出し
+### Reads
 
-- **1 件を引くとき**：メモリ上の表 → run（新しい順。ブルームフィルターで絞ってから、1 ブロックだけ読みます）。
-- **一覧を作るとき**：すべてを k-way マージします。同じキーは新しい方が勝ち、削除の印は古いものを隠します。
+- **Looking up one key**: the in-memory table, then the runs (newest first; the Bloom filter narrows them down, and only one block is read).
+- **Building a listing**: a k-way merge of everything. For the same key the newer entry wins, and deletion marks hide older entries.
 
-### 障害のあと
+### After a failure
 
-- WAL に名前があるキーだけ、`meta.json` を読み直してから反映します。WAL の中身そのものは信用しないので、途中で切れた末尾は無視します。
-- 索引が壊れているとき、またはない（v2 で書かれた）ときは、そのバケットを 1 回だけ走査して作り直します。
+- Only the keys named in the WAL are applied, after rereading their `meta.json`. The WAL's contents themselves are not trusted, so a truncated tail is ignored.
+- When the index is corrupt or missing (written by v2), the bucket is scanned once to rebuild it.
 
-### ファイルの扱い
+### File handling
 
-run ファイルと WAL は、読み書きのあいだだけ開きます。開いたままにしないので、Windows でも、まとめたあとの古い run を消せます。
+Run files and WALs are open only while they are read or written. Because they are not kept open, old runs can be deleted after a merge, even on Windows.
 
-### 形式の版
+### Format versions
 
-- 形式 v3 は、開いたときに v2 から 1 回だけ上げます。元には戻りません。
-- v2 しか知らない古い Pinion は、v3 のドライブを開くのを拒みます。そのため、索引を更新しないまま書き込んで食い違う、ということが起きません。
+- Format v3 is upgraded from v2 once, when the drive is opened. The upgrade cannot be undone.
+- Older Pinion builds that only know v2 refuse to open a v3 drive. This prevents them from writing without updating the index and getting out of sync.

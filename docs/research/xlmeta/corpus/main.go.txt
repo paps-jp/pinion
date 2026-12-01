@@ -50,7 +50,7 @@ func main() {
 	put("corpus", "mid-1.5m.bin", data(3<<19), minio.PutObjectOptions{DisableMultipart: true})
 	put("corpus", "big-10m.bin", data(10<<20+123), minio.PutObjectOptions{DisableMultipart: true})
 	put("corpus", "multi-17m.bin", data(17<<20+7), minio.PutObjectOptions{PartSize: 5 << 20})
-	put("corpus", "日本語/キー.txt", []byte("unicode key"), minio.PutObjectOptions{})
+	put("corpus", "\u65e5\u672c\u8a9e/\u30ad\u30fc.txt", []byte("unicode key"), minio.PutObjectOptions{}) // Japanese for "Japanese/key.txt"
 	put("corpus", "dir/sub/a.txt", []byte("nested"), minio.PutObjectOptions{})
 	for _, v := range []string{"v1", "v2-longer", "v3-latest"} {
 		put("versioned", "doc.txt", []byte(v), minio.PutObjectOptions{})

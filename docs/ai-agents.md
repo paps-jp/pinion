@@ -1,8 +1,8 @@
-# AI エージェントから Pinion を使う
+# Using Pinion from AI agents
 
-## MCP サーバー（標準入出力）
+## MCP server (stdio)
 
-`pinion mcp ALIAS` は、標準入出力でやり取りする MCP サーバーです。**既定は読み取り専用**で、データを変えるツールは1つも公開しません。
+`pinion mcp ALIAS` is an MCP server that talks over standard input and output. **The default is read-only**: it offers no tool that changes data.
 
 ```json
 {
@@ -12,39 +12,39 @@
 }
 ```
 
-| ツール | 内容 |
+| Tool | What it does |
 |---|---|
-| `list_buckets` / `list_objects` / `list_versions` | 一覧を取得する |
-| `search_objects` | タグ・ユーザーメタデータ・サイズ・更新日時・Content-Type・キーで検索する（下の「メタデータ検索」） |
-| `stat_object` | メタデータを取得する |
-| `get_object_text` | UTF-8 のテキストを読む（上限は 1 MiB。バイナリは読まない） |
-| `presign_get` | 期限付きのダウンロード URL を発行する |
-| `server_status` / `doctor` | 状態の確認と診断（ヒント付き） |
-| `put_object_text` / `delete_object` / `copy_object` / `set_object_tags` / `create_bucket` | `--allow-write` を付けたときだけ使える。**呼び出しても実行されず、人の承認待ちになる**（下の「書き込みの承認」） |
-| `approval_status` | 承認待ちの依頼の状態と、実行した結果を見る |
+| `list_buckets` / `list_objects` / `list_versions` | List buckets, objects and versions |
+| `search_objects` | Search by tags, user metadata, size, modification time, Content-Type and key ("Metadata search" below) |
+| `stat_object` | Get the metadata |
+| `get_object_text` | Read UTF-8 text (at most 1 MiB; binary objects are not read) |
+| `presign_get` | Create a time-limited download URL |
+| `server_status` / `doctor` | Check the state and run diagnostics (with hints) |
+| `put_object_text` / `delete_object` / `copy_object` / `set_object_tags` / `create_bucket` | Available only with `--allow-write`. **A call does not run; it waits for a person's approval** ("Approve writes" below) |
+| `approval_status` | Show the state of a pending request and the result of running it |
 
-## 書き込みの承認
+## Approve writes
 
-`--allow-write` を付けても、エージェントの書き込みはすぐには実行されません。ツールを呼ぶと、サーバーは**エージェントの権限で内容を確かめて計画（何が起きるか）を記録**し、承認 ID を返します。人が承認したときに初めて、サーバーが**エージェント自身の鍵で**実行します。エージェントの IAM ポリシーはそのまま効くので、承認しても、ポリシーで許されていない操作はできません。
+Even with `--allow-write`, an agent's writes do not run right away. When the agent calls a tool, the server **checks the call with the agent's rights, records a plan (what would happen)** and returns an approval ID. Only when a person approves does the server run the operation **with the agent's own key**. The agent's IAM policy still applies, so an approval cannot allow an operation the policy forbids.
 
 ```sh
-pinion mcp local --allow-write --session ticket-123     # エージェント側（--session は監査ログに残す識別子）
-pinion mcp approvals local                               # 人の側：承認待ちの一覧
-pinion mcp approve local apr-xxxxxxxx                    # 承認すると、その場で実行して結果を表示
+pinion mcp local --allow-write --session ticket-123     # agent side (--session is an identifier recorded in the audit log)
+pinion mcp approvals local                               # human side: list pending requests
+pinion mcp approve local apr-xxxxxxxx                    # approving runs the operation at once and prints the result
 pinion mcp reject local apr-yyyyyyyy
 ```
 
-- 承認は Console の「承認」ページか、管理 API（`POST /pinion/admin/v1/approvals/{id}/approve`）でもできます。承認するには `admin:ApproveAgentAction`（組み込みの `consoleAdmin` に含まれます）が必要で、依頼したのと同じ鍵では承認できません。
-- 依頼は 1 時間で期限が切れます。1 つの鍵から作れる依頼は 1 分に 30 件まで、承認待ちは 50 件までです。
-- 依頼・承認・却下・実行の結果は、サーバーのログと OpenTelemetry の監査ログ（`event.name = pinion.mcp.approval`）に残ります。
-- 開発用のサーバー（`pinion server --dev`・`pinion dev`）だけは、`--no-approval` で承認を省けます。
+- You can also approve on the Console's Approvals page or through the admin API (`POST /pinion/admin/v1/approvals/{id}/approve`). Approving needs `admin:ApproveAgentAction` (included in the built-in `consoleAdmin`), and the key that made a request cannot approve it.
+- Requests expire after 1 hour. One key can create at most 30 requests per minute and have at most 50 pending.
+- Requests, approvals, rejections and results are written to the server log and to the OpenTelemetry audit log (`event.name = pinion.mcp.approval`).
+- Only dev servers (`pinion server --dev`, `pinion dev`) allow skipping approval with `--no-approval`.
 
-## MCP サーバー（HTTP）
+## MCP server (HTTP)
 
-S3 と同じポートの `/pinion/mcp` で、MCP の Streamable HTTP にも答えます（バケット名の `mcp` とぶつからないように `/pinion/` の下に置いています）。認証は SigV4 か、`pinion mcp token` が発行する Bearer トークンです。トークンの中身は期限付きの一時的な鍵（STS）なので、漏れても期限が来れば使えなくなります。
+The server also answers MCP's Streamable HTTP at `/pinion/mcp` on the S3 port (it sits below `/pinion/` so it does not clash with a bucket named `mcp`). Authentication is SigV4 or a bearer token created by `pinion mcp token`. The token holds temporary (STS) credentials that expire, so a leaked token stops working when it expires.
 
 ```sh
-pinion mcp token local --expiry 8h --policy ./agent-policy.json   # --allow-write を付けると書き込みツール（承認制）も公開
+pinion mcp token local --expiry 8h --policy ./agent-policy.json   # with --allow-write the (approval-gated) write tools are offered too
 ```
 
 ```json
@@ -55,43 +55,43 @@ pinion mcp token local --expiry 8h --policy ./agent-policy.json   # --allow-writ
 }
 ```
 
-ブラウザーからの別オリジンの呼び出し（`Origin` が違うもの）は拒否します。
+Cross-origin browser calls (a different `Origin`) are refused.
 
-## メタデータ検索
+## Metadata search
 
 ```sh
 pinion search local 'tag.project=x AND size>1GB AND modified<7d AND meta.owner~"a*" AND key^logs/'
 pinion search local/media 'type~image/* -tag.reviewed=yes' --output json
 ```
 
-| 書き方 | 意味 |
+| Syntax | Meaning |
 |---|---|
-| `key^logs/`・`key~*.jpg`・`key:report`・`report` | キーの前方一致・glob（`*` は `/` も含む）・部分一致。フィールドを書かない語はキーの部分一致 |
-| `size>1GB`・`size<=512KiB` | サイズ（KB・MB・GB は 1000 倍、KiB・MiB・GiB は 1024 倍） |
-| `modified<7d`・`modified>30d`・`modified>=2026-11-01` | 期間は「どれだけ前か」（`modified<7d` は 7 日以内）、日付は日時との比較 |
-| `type=image/png`・`type~image/*` | Content-Type（大文字と小文字を区別しない） |
-| `tag.NAME=V`・`meta.NAME~"a*"`・`meta.priority>3` | タグとユーザーメタデータ（`x-amz-meta-*`）。値が数字なら数として比べる |
-| `AND`・`OR`・`NOT`（または `-`）・`( )` | 組み合わせ。並べただけの条件は AND |
+| `key^logs/`, `key~*.jpg`, `key:report`, `report` | Key prefix, glob (`*` also matches `/`) and substring. A word without a field matches keys that contain it |
+| `size>1GB`, `size<=512KiB` | Size (KB, MB and GB are multiples of 1000; KiB, MiB and GiB multiples of 1024) |
+| `modified<7d`, `modified>30d`, `modified>=2026-11-01` | An age means "how long ago" (`modified<7d` is within the last 7 days); a date is compared with the time |
+| `type=image/png`, `type~image/*` | Content-Type (case-insensitive) |
+| `tag.NAME=V`, `meta.NAME~"a*"`, `meta.priority>3` | Tags and user metadata (`x-amz-meta-*`). Numeric values compare as numbers |
+| `AND`, `OR`, `NOT` (or `-`), `( )` | Combining terms. Terms next to each other are joined with AND |
 
-検索は、各ノードがメモリに持つ一覧用のインデックスを調べます（ディスク上のメタデータから作り直せるので、別の保存場所は持ちません）。結果は、呼び出した鍵が `s3:ListBucket` を許されているバケットに限られます。管理 API の `GET /pinion/admin/v1/search`、Console のバケット画面の検索欄、MCP の `search_objects` からも使えます。
+The search reads the in-memory listing index of each node (the index is rebuilt from the metadata on disk, so there is no separate store). Results are limited to buckets where the calling key is allowed `s3:ListBucket`. Search is also available through the admin API `GET /pinion/admin/v1/search`, the search box of the Console's bucket view and the MCP tool `search_objects`.
 
-## 安全に使うための設定
+## Settings for safe use
 
-1. **エージェント専用の鍵を使う**：root の鍵は渡しません。
+1. **Use a dedicated key for the agent**: do not give it the root key.
    ```sh
-   pinion admin user add local agent --policy agent-readonly          # 読み取りだけ
-   pinion admin user add local builder --policy agent-sandbox         # agents/builder/ の下にだけ書ける。削除はできない
-   pinion admin svcacct add local --parent builder --expiry 8h        # 期限付きの鍵
+   pinion admin user add local agent --policy agent-readonly          # read only
+   pinion admin user add local builder --policy agent-sandbox         # can write only below agents/builder/; cannot delete
+   pinion admin svcacct add local --parent builder --expiry 8h        # a key that expires
    ```
-2. **ゴミ箱を有効にする**：`pinion trash enable local/BUCKET --days 7d`。誤操作しても `pinion restore local/BUCKET --ago 1h` で戻せます。
-3. **書き込みの前にフックを挟む**：`PINION_HOOK_PUT_ENDPOINT` で、命名規則や内容の検査を強制できます。
-4. **機械が読める出力を使う**：すべてのコマンドで `--output json` が使えます。エラーには `hint` が付きます（[errors.md](reference/errors.md)）。
+2. **Enable the trash**: `pinion trash enable local/BUCKET --days 7d`. Mistakes can be undone with `pinion restore local/BUCKET --ago 1h`.
+3. **Put a hook in front of writes**: `PINION_HOOK_PUT_ENDPOINT` can enforce naming rules and content checks.
+4. **Use machine-readable output**: every command supports `--output json`. Errors carry a `hint` ([errors.md](reference/errors.md)).
 
-## リファレンス
+## Reference
 
 - [CLI](reference/cli.md)
-- [環境変数](reference/environment.md)
-- [エラーコード](reference/errors.md)
-- [管理 API の OpenAPI](api/admin-v1.json)
-- [pinion.yaml の JSON Schema](schema/pinion.schema.json)
-- [プラグインのマニフェストの JSON Schema](schema/pinion-plugin.schema.json)
+- [Environment variables](reference/environment.md)
+- [Error codes](reference/errors.md)
+- [OpenAPI for the admin API](api/admin-v1.json)
+- [JSON Schema for pinion.yaml](schema/pinion.schema.json)
+- [JSON Schema for plugin manifests](schema/pinion-plugin.schema.json)
