@@ -223,6 +223,9 @@ func (q *request) putObject() error {
 	if err := q.lockOptions(&opts); err != nil {
 		return err
 	}
+	if err := q.checkQuota(n); err != nil {
+		return err
+	}
 	if err := q.runHooks("PutObject", q.key, n, opts); err != nil {
 		return err
 	}
@@ -633,6 +636,9 @@ func (q *request) copyObject() error {
 	defer rd.Close()
 	hr := newHashingReader(rd, algo)
 	opts.Checksums = hr.Checksums
+	if err := q.checkQuota(info.Size); err != nil {
+		return err
+	}
 	if err := q.runHooks("CopyObject", q.key, info.Size, opts); err != nil {
 		return err
 	}

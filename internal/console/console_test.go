@@ -324,6 +324,20 @@ func TestBucketsObjectsAndTrash(t *testing.T) {
 		}
 	}
 
+	// Quota: set, read, refuse a bad size, remove.
+	if q := b.ok("POST", "/buckets/artifacts/quota", map[string]string{"size": "2GiB"}); q["size"] != float64(2<<30) {
+		t.Fatalf("set quota: %v", q)
+	}
+	if q := b.ok("GET", "/buckets/artifacts/quota", nil); q["size"] != float64(2<<30) || q["used"] == nil {
+		t.Fatalf("get quota: %v", q)
+	}
+	if st, out := b.call("POST", "/buckets/artifacts/quota", map[string]string{"size": "lots"}, true); st != 400 || errCode(out) != "InvalidQuota" {
+		t.Fatalf("bad quota: %d %v", st, out)
+	}
+	if q := b.ok("POST", "/buckets/artifacts/quota", map[string]string{"size": ""}); q["size"] != float64(0) {
+		t.Fatalf("remove quota: %v", q)
+	}
+
 	// Non-empty bucket cannot be removed; an empty one can.
 	if st, out := b.call("DELETE", "/buckets/backups", nil, true); st != 409 || errCode(out) != "BucketNotEmpty" {
 		t.Fatalf("remove non-empty: %d %v", st, out)

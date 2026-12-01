@@ -110,7 +110,7 @@ Differences to know about when coming from MinIO:
 - **Replication**: one-way, asynchronous bucket replication only. MinIO's site replication and active-active (two-way) replication are not available.
 - **STS and identity**: AssumeRole and AssumeRoleWithWebIdentity are supported. LDAP and AssumeRoleWithClientGrants are not.
 - **Web console**: it opens on the same `:9001`, but it is Pinion's own console and looks different from MinIO's.
-- **MinIO-only features**: settings such as bucket quotas, ILM tiers or MinIO's KES are not read. External key managers are connected through `kms/v1` plugins.
+- **MinIO-only features**: settings such as ILM tiers or MinIO's KES are not read. Bucket quotas are supported (`pinion quota`, see [Operations](/operations/#bucket-quotas)), but quotas set on MinIO are not carried over yet. External key managers are connected through `kms/v1` plugins.
 
 ## ceph/s3-tests results
 

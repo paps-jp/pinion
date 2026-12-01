@@ -34,6 +34,7 @@ import (
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/oidc"
+	"github.com/paps-jp/pinion/internal/search"
 )
 
 //go:embed ui
@@ -594,6 +595,32 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 			hdr.Set("Range", rg)
 		}
 		h.proxy(w, r, s, http.MethodGet, bucket, key, qq, nil, 0, hdr)
+	case op == "quota" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		path := "/buckets/" + url.PathEscape(bucket) + "/quota"
+		if r.Method == http.MethodPost {
+			var in struct {
+				Size string `json:"size"` // "500GiB"; "" removes the quota
+			}
+			json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&in)
+			if strings.TrimSpace(in.Size) == "" {
+				if err := c.Admin(ctx, http.MethodDelete, path, nil, nil, nil); err != nil {
+					return err
+				}
+			} else {
+				n, err := search.ParseSize(strings.TrimSpace(in.Size))
+				if err != nil || n < 1 {
+					return &apiErr{Status: http.StatusBadRequest, Code: "InvalidQuota", Message: "give a size such as 500GiB or 2TB"}
+				}
+				if err := c.Admin(ctx, http.MethodPut, path, nil, map[string]int64{"size": int64(n)}, nil); err != nil {
+					return err
+				}
+			}
+		}
+		var q map[string]any
+		if err := c.Admin(ctx, http.MethodGet, path, nil, nil, &q); err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, q)
 	case op == "trash" && r.Method == http.MethodPost:
 		var in struct {
 			Days int `json:"days"`

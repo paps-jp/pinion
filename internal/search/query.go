@@ -565,6 +565,20 @@ func ParseSize(s string) (float64, error) {
 	return n * u, nil
 }
 
+// FormatSize formats n bytes with binary units (512B, 1.5GiB).
+func FormatSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%dB", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f%ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 func parseAge(s string) (time.Duration, error) {
 	if len(s) < 2 {
 		return 0, fmt.Errorf("bad age")

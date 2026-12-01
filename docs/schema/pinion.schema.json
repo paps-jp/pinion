@@ -84,6 +84,7 @@
             "oneOf": [{"enum": ["private", "public-read"]}, {"type": "object", "description": "Bucket policy document"}]
           },
           "publicRead": {"type": "array", "items": {"type": "string"}, "description": "Prefixes anyone may read."},
+          "quota": {"type": "string", "pattern": "^([0-9]+([.][0-9]+)? ?([KkMmGgTtPp]([Ii]?[Bb])?|[Bb])?|none)$", "description": "Hard size limit of the bucket, for example 500GiB or 2TB; none removes it. Writes above it are refused with BucketQuotaExceeded."},
           "notifications": {
             "type": "array",
             "description": "Bucket event notifications to targets configured on the server (replaces all rules of the bucket; an empty list removes them).",

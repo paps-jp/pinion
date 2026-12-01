@@ -107,6 +107,16 @@
     "/cluster/remove": {"post": {"summary": "Remove a node from the metadata membership", "x-iam-action": "admin:Cluster",
       "parameters": [{"name": "node", "in": "query", "required": true, "schema": {"type": "string"}}],
       "responses": {"204": {"description": "Removed"}, "409": {"$ref": "#/components/responses/Error"}}}},
+    "/buckets/{bucket}/quota": {
+      "parameters": [{"name": "bucket", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {"summary": "Quota and usage of a bucket (size 0: no quota)", "x-iam-action": "admin:GetBucketQuota",
+        "responses": {"200": {"description": "Quota", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Quota"}}}}, "404": {"$ref": "#/components/responses/Error"}}},
+      "put": {"summary": "Set the hard quota of a bucket: writes that would take the latest versions above size bytes are refused (BucketQuotaExceeded)", "x-iam-action": "admin:SetBucketQuota",
+        "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["size"], "properties": {"size": {"type": "integer", "minimum": 1, "description": "bytes"}}}}}},
+        "responses": {"200": {"description": "Quota", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Quota"}}}}, "400": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}}},
+      "delete": {"summary": "Remove the quota of a bucket", "x-iam-action": "admin:SetBucketQuota",
+        "responses": {"200": {"description": "Quota", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Quota"}}}}, "404": {"$ref": "#/components/responses/Error"}}}
+    },
     "/replication/targets": {
       "get": {"summary": "Replication targets with queue length, lag and errors (secrets are not returned)", "x-iam-action": "admin:Replication", "responses": {"200": {"description": "Targets"}}},
       "post": {"summary": "Add or replace a replication target (the destination bucket must be reachable with the credentials)", "x-iam-action": "admin:Replication",
@@ -172,6 +182,8 @@
       "UserUpdate": {"type": "object", "properties": {"status": {"enum": ["enabled", "disabled"]}, "secretKey": {"type": "string"}, "policies": {"type": "array", "items": {"type": "string"}}}},
       "Group": {"type": "object", "properties": {"name": {"type": "string"}, "status": {"enum": ["enabled", "disabled"]}, "members": {"type": "array", "items": {"type": "string"}}, "policies": {"type": "array", "items": {"type": "string"}}}},
       "PolicyDocument": {"type": "object", "description": "AWS IAM policy document (Version, Statement[])"},
+      "Quota": {"type": "object", "properties": {"bucket": {"type": "string"}, "size": {"type": "integer", "description": "quota in bytes; 0 means no quota"},
+        "used": {"type": "integer", "description": "size of the latest versions in bytes"}, "objects": {"type": "integer", "description": "number of latest versions"}}},
       "NewServiceAccount": {"type": "object", "properties": {"accessKey": {"type": "string"}, "secretKey": {"type": "string"}, "parent": {"type": "string", "description": "defaults to the caller"},
         "name": {"type": "string"}, "description": {"type": "string"}, "policy": {"$ref": "#/components/schemas/PolicyDocument"}, "expiration": {"type": "string", "format": "date-time"}}}
     }

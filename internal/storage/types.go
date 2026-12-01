@@ -75,6 +75,13 @@ type BucketConfig struct {
 	ObjectLock   []byte            `json:"objectLock,omitempty"`  // ObjectLockConfiguration XML
 	Encryption   []byte            `json:"encryption,omitempty"`  // ServerSideEncryptionConfiguration XML
 	Replication  []byte            `json:"replication,omitempty"` // ReplicationConfiguration XML
+	Quota        *BucketQuota      `json:"quota,omitempty"`
+}
+
+// BucketQuota limits the size of a bucket: a write that would take the
+// size of the current versions above Size is refused (a hard quota).
+type BucketQuota struct {
+	Size int64 `json:"size"` // bytes
 }
 
 // Encryption describes how a version is encrypted at rest (server-side

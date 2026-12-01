@@ -20,6 +20,7 @@ S3 errors returned by Pinion. Codes are a stable contract. Each error carries an
 | `InvalidRetentionPeriod` | BadRequest | Default retention period must be a positive integer value. | Set Days or Years to a value of 1 or more. |
 | `InvalidPart` | BadRequest | The requested partnumber is not satisfiable. | PartNumber must be between 1 and the object's number of parts. |
 | `InvalidRequest` | BadRequest | Invalid Request. |  |
+| `BucketQuotaExceeded` | BadRequest | The write would exceed the bucket quota. | Delete objects or raise the quota with `pinion quota set ALIAS/BUCKET --size SIZE`; `pinion quota info` shows the usage. |
 | `TransformFailed` | InternalServerError | The transform plugin failed. | Check the plugin with `pinion plugin status ALIAS` and the server log. |
 | `InvalidBucketName` | BadRequest | The specified bucket is not valid. | Bucket names must be 3-63 characters of lowercase letters, digits, '.' and '-', starting and ending with a letter or digit. |
 | `KeyTooLongError` | BadRequest | Your key is too long. | Object keys must be valid UTF-8 and at most 1024 bytes. |

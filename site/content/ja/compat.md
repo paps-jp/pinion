@@ -110,7 +110,7 @@ MinIO から移るときに知っておくべき違いです。
 - **レプリケーション**：一方向・非同期のバケットレプリケーションだけです。MinIO のサイトレプリケーションと双方向のレプリケーションはありません。
 - **STS と認証**：AssumeRole と AssumeRoleWithWebIdentity に対応しています。LDAP と AssumeRoleWithClientGrants には対応していません。
 - **Web Console**：同じ `:9001` で開きますが、画面は MinIO とは別物です。
-- **MinIO だけの機能**：バケットのクォータ、ILM の階層、KMS の外部サーバー（KES）などの設定は読みません。外部の KMS は `kms/v1` のプラグインでつなぎます。
+- **MinIO だけの機能**：ILM の階層、KMS の外部サーバー（KES）などの設定は読みません。バケットのクォータには対応しています（`pinion quota`、[運用](/operations/#バケットの容量の上限クォータ)）が、MinIO で設定したクォータはまだ引き継ぎません。外部の KMS は `kms/v1` のプラグインでつなぎます。
 
 ## ceph/s3-tests の結果
 

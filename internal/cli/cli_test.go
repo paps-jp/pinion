@@ -896,3 +896,44 @@ func TestCLIReplication(t *testing.T) {
 		t.Fatalf("ls: %s", out)
 	}
 }
+
+func TestCLIQuota(t *testing.T) {
+	env := testEnv{vars: map[string]string{"PINION_CONFIG_DIR": t.TempDir()}}
+	url := startDevServer(t, env)
+	env.vars["MC_HOST_t"] = strings.Replace(url, "http://", "http://"+devUser+":"+devPassword+"@", 1)
+	dir := t.TempDir()
+	f := filepath.Join(dir, "f")
+	os.WriteFile(f, make([]byte, 600), 0o644)
+	if code, _, errs := run(t, env, "mb", "t/quota"); code != 0 {
+		t.Fatal(errs)
+	}
+	if code, out, errs := run(t, env, "quota", "set", "t/quota", "--size", "1KiB"); code != 0 || !strings.Contains(out, "quota 1.0KiB") {
+		t.Fatalf("quota set: %d %s %s", code, out, errs)
+	}
+	if code, _, errs := run(t, env, "cp", f, "t/quota/a"); code != 0 {
+		t.Fatal(errs)
+	}
+	code, _, errs := run(t, env, "cp", f, "t/quota/b")
+	if code != 1 || !strings.Contains(errs, "BucketQuotaExceeded") {
+		t.Fatalf("over quota: %d %s", code, errs)
+	}
+	code, out, _ := run(t, env, "quota", "info", "t/quota", "-o", "json")
+	if l := jsonLines(t, out); code != 0 || l[0]["size"].(float64) != 1024 || l[0]["used"].(float64) != 600 {
+		t.Fatalf("quota info: %s", out)
+	}
+	// pinion apply plans and removes the quota.
+	yaml := filepath.Join(dir, "pinion.yaml")
+	os.WriteFile(yaml, []byte("version: 1\nbuckets:\n  - name: quota\n    quota: none\n"), 0o644)
+	if code, out, errs := run(t, env, "diff", "-f", yaml, "t"); !strings.Contains(out, "1.0KiB -> none") {
+		t.Fatalf("diff: %d %s %s", code, out, errs)
+	}
+	if code, _, errs := run(t, env, "apply", "-f", yaml, "t"); code != 0 {
+		t.Fatalf("apply: %s", errs)
+	}
+	if code, _, errs := run(t, env, "cp", f, "t/quota/b"); code != 0 {
+		t.Fatalf("after removing the quota: %s", errs)
+	}
+	if code, _, _ := run(t, env, "quota", "set", "t/quota", "--size", "0"); code != 2 {
+		t.Fatalf("zero size: exit %d", code)
+	}
+}

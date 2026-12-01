@@ -24,6 +24,7 @@ import (
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/lifecycle"
 	"github.com/paps-jp/pinion/internal/notify"
+	"github.com/paps-jp/pinion/internal/search"
 	"github.com/paps-jp/pinion/internal/yamlite"
 )
 
@@ -52,6 +53,9 @@ type Bucket struct {
 	PublicRead []string `json:"publicRead,omitempty"`
 	// Notifications route bucket events to server-side targets.
 	Notifications *[]Notification `json:"notifications,omitempty"`
+	// Quota is the hard size limit of the bucket, e.g. "500GiB"; "none"
+	// removes it. Omitted leaves the current quota as it is.
+	Quota string `json:"quota,omitempty"`
 }
 
 // Notification sends matching events to a target (ID or ARN).
@@ -160,6 +164,9 @@ func (f *File) validate() error {
 				return fmt.Errorf("bucket %s: trash: %v", b.Name, err)
 			}
 		}
+		if _, err := parseQuota(b.Quota); err != nil {
+			return fmt.Errorf("bucket %s: quota: %v", b.Name, err)
+		}
 	}
 	for _, u := range f.Users {
 		if u.AccessKey == "" || seen["u:"+u.AccessKey] {
@@ -168,6 +175,30 @@ func (f *File) validate() error {
 		seen["u:"+u.AccessKey] = true
 	}
 	return nil
+}
+
+// parseQuota parses a bucket quota: a size such as "500GiB", or "none"
+// (0: no quota). An empty value is 0 too.
+func parseQuota(v string) (int64, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "none") {
+		return 0, nil
+	}
+	n, err := search.ParseSize(v)
+	if err != nil {
+		return 0, err
+	}
+	if n < 1 {
+		return 0, fmt.Errorf("%q: give a size above 0, or none", v)
+	}
+	return int64(n), nil
+}
+
+func quotaText(n int64) string {
+	if n == 0 {
+		return "none"
+	}
+	return search.FormatSize(n)
 }
 
 // ParseDays parses "7", "7d" or "168h".
@@ -433,6 +464,32 @@ func planBucket(ctx context.Context, c *client.Client, b Bucket, exists bool) ([
 			} else {
 				acts = append(acts, &Action{Kind: "update", Type: "cors", Target: name, Detail: fmt.Sprintf("set %d CORS rules", len(*b.CORS)),
 					run: func(ctx context.Context) (string, error) { return "", c.PutCORS(ctx, name, desired) }})
+			}
+		}
+	}
+	// Quota.
+	if b.Quota != "" {
+		want, _ := parseQuota(b.Quota)
+		var cur int64
+		if exists {
+			var q struct {
+				Size int64 `json:"size"`
+			}
+			if err := c.Admin(ctx, http.MethodGet, "/buckets/"+url.PathEscape(name)+"/quota", nil, nil, &q); err != nil {
+				return nil, err
+			}
+			cur = q.Size
+		}
+		if cur != want {
+			detail := quotaText(cur) + " -> " + quotaText(want)
+			if want == 0 {
+				acts = append(acts, &Action{Kind: "delete", Type: "quota", Target: name, Detail: detail, run: func(ctx context.Context) (string, error) {
+					return "", c.Admin(ctx, http.MethodDelete, "/buckets/"+url.PathEscape(name)+"/quota", nil, nil, nil)
+				}})
+			} else {
+				acts = append(acts, &Action{Kind: "update", Type: "quota", Target: name, Detail: detail, run: func(ctx context.Context) (string, error) {
+					return "", c.Admin(ctx, http.MethodPut, "/buckets/"+url.PathEscape(name)+"/quota", nil, map[string]int64{"size": want}, nil)
+				}})
 			}
 		}
 	}

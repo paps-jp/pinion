@@ -165,6 +165,14 @@ Keep deleted and overwritten data recoverable for N days.
 pinion trash enable|disable|info ALIAS/BUCKET [--days 7d]
 ```
 
+## pinion quota
+
+Hard size limit of a bucket (writes above it are refused).
+
+```
+pinion quota set ALIAS/BUCKET --size SIZE | quota info|clear ALIAS/BUCKET
+```
+
 ## pinion encrypt
 
 Default server-side encryption of a bucket (SSE-S3 or SSE-KMS).

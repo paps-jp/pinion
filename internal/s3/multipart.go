@@ -92,6 +92,9 @@ func (q *request) uploadPart() error {
 	if size > storage.MaxPutSize {
 		return s3err.EntityTooLarge.WithHint("Each part is limited to 5 GiB.")
 	}
+	if err := q.checkQuota(size); err != nil {
+		return err
+	}
 	u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID())
 	if err != nil {
 		return err
@@ -157,6 +160,9 @@ func (q *request) uploadPartCopy() error {
 	if length > storage.MaxPutSize {
 		return s3err.EntityTooLarge.WithHint("Each part is limited to 5 GiB.")
 	}
+	if err := q.checkQuota(length); err != nil {
+		return err
+	}
 	rd, err := q.sourceReader(src, sb, sk, start, length)
 	if err != nil {
 		return err
@@ -197,6 +203,9 @@ func (q *request) completeMultipartUpload() error {
 		parts[i] = storage.CompletePart{Number: p.PartNumber, ETag: p.ETag, Checksums: p.checksumXML.toMap()}
 	}
 	opts := storage.PutOptions{IfMatch: q.r.Header.Get("If-Match"), IfNoneMatch: q.r.Header.Get("If-None-Match")}
+	if err := q.checkUploadQuota(parts); err != nil {
+		return err
+	}
 	if u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID()); err == nil {
 		opts.ReplicationStatus = q.replicationStatus(q.key, u.Tags)
 	}

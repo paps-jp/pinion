@@ -357,6 +357,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 			return nil
 		}
 		return errf(http.StatusNotFound, "NotFound", "", "no such cluster endpoint")
+	case res == "buckets" && strings.HasSuffix(name, "/quota"):
+		return h.quota(w, r, id, strings.TrimSuffix(name, "/quota"), body)
 	case res == "replication":
 		return h.replication(w, r, id, name, body)
 	case res == "kms":

@@ -352,6 +352,7 @@ Describe buckets, policies, users and groups in `pinion.yaml` and keep it in Git
 - `trash` enables versioning and adds the trash lifecycle rules (the "4 rules" above are the two trash rules plus the two listed ones).
 - `lock` creates the bucket with Object Lock enabled. Object Lock cannot be turned off later.
 - A bucket's `policy` is `private` (remove the policy), `public-read`, or a policy document. `publicRead: [prefix/]` publishes selected prefixes only.
+- `quota: 500GiB` sets the bucket's [quota](#bucket-quotas), and `quota: none` removes it. Without the field, the quota is left as it is.
 - A user's secret is set only when the user is created. Changing the value behind `secretKeyEnv` later does not change existing users.
 - Unknown fields are errors, and then nothing is changed. JSON files work too. YAML anchors and multiple documents are not supported.
 
@@ -422,6 +423,22 @@ A Pinion deployment consists of the following parts; protect each one in its own
 - The on-disk format is versioned. A newer Pinion reads older formats; an older Pinion refuses drives written in a newer format ("written by a newer Pinion ... upgrade Pinion").
 - When the format version goes up (for example single drives from v2 to v3), the drive is converted once and cannot go back. If you might downgrade, copy the data before upgrading.
 - On a cluster, run the same version on every node. Replacing nodes one at a time (a rolling upgrade) is not a documented procedure in this release.
+
+## Bucket quotas
+
+A quota is a hard upper limit on the size of a bucket. A write that would take the bucket above it is refused with `BucketQuotaExceeded` (HTTP 400); nothing is stored.
+
+```sh
+pinion quota set local/uploads --size 500GiB   # set or change
+pinion quota info local/uploads                # quota, usage and object count
+pinion quota clear local/uploads               # remove
+```
+
+- **What counts**: the size of the latest version of every object, as shown by `pinion quota info`. Noncurrent versions and the trash are not counted, and neither are incomplete multipart uploads until they are completed.
+- **When it is checked**: PutObject, POST uploads and CopyObject check the size of the new object; UploadPart and UploadPartCopy check each part; CompleteMultipartUpload checks the whole object. An overwrite counts in full, so a bucket close to its quota may refuse to replace an object with one of the same size.
+- **Sizes**: KB, MB, GB and TB are powers of 1000; KiB, MiB, GiB and TiB powers of 1024.
+- **Elsewhere**: the bucket page of the [Console](/console/) shows and sets the quota, `quota: 500GiB` (or `none`) sets it in [pinion.yaml](#declarative-configuration-pinion-diff-apply), and the admin API has `GET`, `PUT` and `DELETE /pinion/admin/v1/buckets/BUCKET/quota`. The permissions are `admin:GetBucketQuota` and `admin:SetBucketQuota`.
+- Quotas set on MinIO are not carried over by an import or a takeover yet; set them again with `pinion quota set`.
 
 ## Capacity and full disks
 

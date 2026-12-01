@@ -352,6 +352,7 @@ pinion doctor --port 9000                    # ポートが空いているかを
 - `trash` を付けると、バージョニングを有効にし、ゴミ箱のライフサイクルのルールを足します（上の例の「4 rules」は、ゴミ箱の 2 つと書いた 2 つです）。
 - `lock` は Object Lock を有効にしてバケットを作ります。Object Lock はあとから止められません。
 - バケットの `policy` は `private`（ポリシーを消す）、`public-read`、またはポリシーの文書です。`publicRead: [prefix/]` で一部だけ公開できます。
+- `quota: 500GiB` でバケットの[容量の上限](#バケットの容量の上限クォータ)を設定し、`quota: none` でなくします。書かなければ、今の上限をそのまま残します。
 - ユーザーのシークレットは、作るときだけ設定します。あとで `secretKeyEnv` の値を変えても、既存のユーザーは変わりません。
 - 知らない項目があるとエラーになり、何も変えません。JSON のファイルも使えます。YAML のアンカーや複数の文書は使えません。
 
@@ -422,6 +423,22 @@ Pinion の状態は、次のものからできています。それぞれ別の�
 - ディスク上の形式には版があります。新しい Pinion は古い形式を読めます。古い Pinion は、新しい版で書かれたドライブを開くのを拒みます（「written by a newer Pinion ... upgrade Pinion」）。
 - 形式が上がるとき（1 ドライブ構成の v2 から v3 など）は、一度だけ変換し、元には戻りません。古い版に戻すつもりがあるなら、上げる前にデータの写しを取ってください。
 - 複数ノードでは、全ノードを同じ版にそろえます。ノードを 1 台ずつ入れ替える手順（ローリングアップグレード）は、今の版では手順として示していません。
+
+## バケットの容量の上限（クォータ）
+
+クォータは、バケットの大きさの上限です。超える書き込みは `BucketQuotaExceeded`（HTTP 400）で拒否され、何も保存されません。
+
+```sh
+pinion quota set local/uploads --size 500GiB   # 設定・変更
+pinion quota info local/uploads                # 上限・使用量・オブジェクト数
+pinion quota clear local/uploads               # 上限をなくす
+```
+
+- **数え方**：各オブジェクトの最新版の大きさの合計です（`pinion quota info` に出る値）。古いバージョンとゴミ箱の中身は数えません。マルチパートアップロードも、完了するまでは数えません。
+- **確かめるタイミング**：PutObject・POST でのアップロード・CopyObject は、新しいオブジェクトの大きさで確かめます。UploadPart と UploadPartCopy はパートごとに、CompleteMultipartUpload はオブジェクト全体で確かめます。上書きも大きさをそのまま足して数えるので、上限に近いバケットでは、同じ大きさのオブジェクトへの置き換えも拒否されることがあります。
+- **大きさの書き方**：KB・MB・GB・TB は 1000 の累乗、KiB・MiB・GiB・TiB は 1024 の累乗です。
+- **ほかの設定方法**：[Console](/console/) のバケットのページで確認・設定できます。[pinion.yaml](#宣言的な設定-pinion-diff-apply) では `quota: 500GiB`（なくすときは `none`）と書きます。管理 API では `GET`・`PUT`・`DELETE /pinion/admin/v1/buckets/BUCKET/quota` です。権限は `admin:GetBucketQuota` と `admin:SetBucketQuota` です。
+- MinIO で設定したクォータは、取り込みや引き継ぎではまだ移りません。`pinion quota set` で設定し直してください。
 
 ## 容量とディスクの空き
 

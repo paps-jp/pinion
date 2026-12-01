@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bucket quotas: `pinion quota set ALIAS/BUCKET --size 500GiB` sets a hard upper limit on the size of a bucket (the latest versions of its objects); a write that would take the bucket above it is refused with `BucketQuotaExceeded` (HTTP 400). PutObject, POST uploads and CopyObject check the new object, UploadPart and UploadPartCopy each part, and CompleteMultipartUpload the whole object. `pinion quota info|clear`, the bucket page of the Console, `quota:` in pinion.yaml and the admin API (`/pinion/admin/v1/buckets/BUCKET/quota`, permissions `admin:GetBucketQuota` and `admin:SetBucketQuota`) read and change it. Quotas set on MinIO are not carried over yet.
+
 ## v1.0.0-rc.10
 
 - Documentation site: English is now at the root (https://paps-jp.github.io/pinion/) and Japanese under `/ja/`. The old English URLs under `/en/` redirect to the new ones. The README and the documents in `docs/` are now in English.

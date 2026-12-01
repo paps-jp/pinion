@@ -34,6 +34,9 @@ const I18N = {
     "objects.deleted": "削除しました", "objects.marker": "削除マーカー", "objects.latest": "最新",
     "trash.title": "ゴミ箱", "trash.desc": "削除・上書きしたデータを指定した日数だけ残します（バージョニングを有効にします）。",
     "trash.apply": "設定", "trash.disable": "無効にする", "trash.saved": "ゴミ箱の設定を保存しました",
+    "quota.title": "容量の上限", "quota.desc": "バケットの大きさ（各オブジェクトの最新版の合計）の上限です。超える書き込みは拒否されます。例：500GiB、2TB。",
+    "quota.used": "{used} / {size} を使用（{pct}%）", "quota.none": "上限なし（{used} を使用）", "quota.saved": "容量の上限を保存しました",
+    "quota.remove": "上限をなくす",
     "setup.title": "セットアップウィザード", "setup.lead": "用途を選ぶと、おすすめの設定でバケットを作ります。",
     "tpl.ci": "CI 成果物", "tpl.ci.d": "30 日で自動削除。途中で止まったアップロードは 7 日で片付けます。",
     "tpl.backup": "バックアップ", "tpl.backup.d": "バージョニング、30 日のゴミ箱、Object Lock（governance・30 日）。上書き・削除・ランサムウェアから守ります。",
@@ -97,6 +100,9 @@ const I18N = {
     "objects.deleted": "Deleted", "objects.marker": "delete marker", "objects.latest": "latest",
     "trash.title": "Trash", "trash.desc": "Keep deleted and overwritten data for the given number of days (enables versioning).",
     "trash.apply": "Apply", "trash.disable": "Disable", "trash.saved": "Trash settings saved",
+    "quota.title": "Quota", "quota.desc": "Upper limit on the size of the bucket (the latest versions of its objects). Writes above it are refused. For example 500GiB or 2TB.",
+    "quota.used": "{used} of {size} used ({pct}%)", "quota.none": "No quota ({used} used)", "quota.saved": "Quota saved",
+    "quota.remove": "Remove quota",
     "setup.title": "Setup wizard", "setup.lead": "Pick a purpose and Pinion creates a bucket with recommended settings.",
     "tpl.ci": "CI artifacts", "tpl.ci.d": "Objects expire after 30 days; stale uploads are cleaned after 7 days.",
     "tpl.backup": "Backups", "tpl.backup.d": "Versioning, a 30-day trash and Object Lock (governance, 30 days): safe from overwrites, deletes and ransomware.",
@@ -567,6 +573,23 @@ async function viewBucket(main, bucket, prefix) {
     h("p", { class: "muted" }, t("trash.desc")),
     h("div", { class: "row" }, days, h("button", { onclick: () => setTrash(parseInt(days.value, 10) || 0) }, t("trash.apply")),
       info.trashDays ? h("button", { class: "ghost", onclick: () => setTrash(0) }, t("trash.disable")) : "")));
+
+  // Quota (needs the admin:GetBucketQuota permission; hidden without it).
+  try {
+    const q = await api("GET", "/buckets/" + enc(bucket) + "/quota");
+    const size = h("input", { type: "text", value: q.size ? fmtSize(q.size).replace(/\s+/g, "") : "", placeholder: "500GiB", "aria-label": t("quota.title") });
+    const pct = q.size ? Math.min(100, Math.round(100 * q.used / q.size)) : 0;
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("quota.title"), " ",
+      q.size ? h("span", { class: "badge" + (pct >= 90 ? " warn" : " on") }, pct + "%") : h("span", { class: "badge" }, t("off"))),
+      h("p", { class: "muted" }, t("quota.desc")),
+      h("p", {}, q.size ? t("quota.used", { used: fmtSize(q.used), size: fmtSize(q.size), pct }) : t("quota.none", { used: fmtSize(q.used) })),
+      h("div", { class: "row" }, size, h("button", { onclick: () => setQuota(size.value) }, t("trash.apply")),
+        q.size ? h("button", { class: "ghost", onclick: () => setQuota("") }, t("quota.remove")) : "")));
+  } catch (e) { /* no permission: the panel is not shown */ }
+
+  async function setQuota(v) {
+    try { await api("POST", "/buckets/" + enc(bucket) + "/quota", { size: v.trim() }); toast(t("quota.saved")); render(); } catch (e) { showErr(e); }
+  }
 
   async function setTrash(n) {
     try { await api("POST", "/buckets/" + enc(bucket) + "/trash", { days: n }); toast(t("trash.saved")); render(); } catch (e) { showErr(e); }
