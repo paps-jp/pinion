@@ -9,7 +9,7 @@
 - Features for CI are built in from the start (dev mode, creating buckets at startup, `pinion wait`, a GitHub Action, JSON output).
 - The license is `MIT OR Apache-2.0`. Anyone may use it freely and fork it.
 
-> Status: **v1.0.0-rc.9 (P2: a release candidate for 1.0, with multi-drive and distributed deployments, Object Lock, encryption, replication, OIDC/STS, plugins and SDKs)**. S3 compatibility details are in [docs/compat.md](docs/compat.md), and the design and future plans are in [docs/design-study.md](docs/design-study.md).
+> Status: **v1.0.0-rc.10 (P2: a release candidate for 1.0, with multi-drive and distributed deployments, Object Lock, encryption, replication, OIDC/STS, plugins and SDKs)**. S3 compatibility details are in [docs/compat.md](docs/compat.md), and the design and future plans are in [docs/design-study.md](docs/design-study.md).
 
 ## Quickstart
 
@@ -27,8 +27,10 @@ Docker (the same command line as the MinIO image):
 
 ```sh
 docker run -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please \
-  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.9 server /data
+  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.10 server /data
 ```
+
+The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v1.0.0-rc.10`).
 
 ## Web Console
 
@@ -69,7 +71,7 @@ addr, _ := ctr.ConnectionString(ctx) // pass it as is to minio-go's minio.New(ad
 
 ## Releases
 
-Pushing a `v*` tag makes [.github/workflows/release.yml](.github/workflows/release.yml) put binaries for each OS (linux, darwin, windows × amd64, arm64, with `SHA256SUMS`) on a GitHub release and publish a multi-architecture image to `ghcr.io/paps-jp/pinion:<tag>`. Tags with a suffix such as `-alpha` are treated as pre-releases and do not update `latest`.
+Pushing a `v*` tag makes [.github/workflows/release.yml](.github/workflows/release.yml) put binaries for each OS (linux, darwin, windows × amd64, arm64, with `SHA256SUMS`) on a GitHub release and publish a multi-architecture image to `ghcr.io/paps-jp/pinion:<tag>` and Docker Hub (`papsjp/pinion:<tag>`). Tags with a suffix such as `-alpha` are treated as pre-releases and do not update `latest`.
 
 ## MinIO compatibility
 

@@ -147,7 +147,7 @@ Windows で使うときの注意は[後の節](#windows-で使うときの注意
 
 ## Docker で動かす
 
-コンテナイメージは `ghcr.io/paps-jp/pinion:{{version}}` で公開しています。linux/amd64 と linux/arm64 の両方に対応したマルチアーキテクチャのイメージです。
+コンテナイメージは `ghcr.io/paps-jp/pinion:{{version}}` で公開しています。同じイメージを Docker Hub でも `papsjp/pinion:{{version}}` として公開しています。linux/amd64 と linux/arm64 の両方に対応したマルチアーキテクチャのイメージです。
 
 イメージの中身は次のとおりです（[Dockerfile](https://github.com/paps-jp/pinion/blob/main/Dockerfile)）。
 

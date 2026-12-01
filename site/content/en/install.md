@@ -147,7 +147,7 @@ Every release has a `SHA256SUMS` file with the SHA-256 of each archive. Use it t
 
 ## Run with Docker
 
-The container image is published as `ghcr.io/paps-jp/pinion:{{version}}`. It is a multi-architecture image for linux/amd64 and linux/arm64.
+The container image is published as `ghcr.io/paps-jp/pinion:{{version}}`, and the same image is on Docker Hub as `papsjp/pinion:{{version}}`. It is a multi-architecture image for linux/amd64 and linux/arm64.
 
 The image is built as follows (see the [Dockerfile](https://github.com/paps-jp/pinion/blob/main/Dockerfile)):
 
