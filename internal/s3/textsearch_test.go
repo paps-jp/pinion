@@ -165,6 +165,7 @@ func TestTextSearch(t *testing.T) {
 		Skipped      int64            `json:"skipped"`
 		SkipReasons  map[string]int64 `json:"skipReasons"`
 		BackfillDone bool             `json:"backfillDone"`
+		Progress     float64          `json:"progress"`
 	}
 	waitStatus := func(ok func(status) bool) status {
 		t.Helper()
@@ -186,8 +187,26 @@ func TestTextSearch(t *testing.T) {
 		}
 	}
 	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 4 })
-	if st.SkipReasons["unsupported-format"] != 1 {
+	if st.SkipReasons["unsupported-format"] != 1 || st.Progress != 1 {
 		t.Fatalf("skipped: %+v", st)
+	}
+	var sk struct {
+		Objects []struct{ Key, Reason string } `json:"objects"`
+	}
+	if err := adm.Admin(ctx, http.MethodGet, "/text-index/docs/skipped", nil, nil, &sk); err != nil || len(sk.Objects) != 1 || sk.Objects[0].Key != "public/d.png" || sk.Objects[0].Reason != "unsupported-format" {
+		t.Fatalf("skipped list: %+v %v", sk, err)
+	}
+	// Rebuilding: a prefix is sent again; the whole index is dropped and
+	// rebuilt by the backfill.
+	if err := adm.Admin(ctx, http.MethodPost, "/text-index/docs/reindex?prefix=public%2F", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/text-index/docs/reindex", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 4 && s.Skipped == 1 })
+	if err := adm.Admin(ctx, http.MethodPost, "/text-index/plain/reindex", nil, nil, nil); err == nil || !strings.Contains(err.Error(), "TextSearchNotEnabled") {
+		t.Fatalf("reindex of a bucket without text search: %v", err)
 	}
 
 	search := func(cl *client.Client, body map[string]any) (textResult, error) {

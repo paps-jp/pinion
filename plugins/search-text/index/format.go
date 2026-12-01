@@ -87,6 +87,9 @@ type Doc struct {
 	// document has none; TextCut when it was cut at MaxStoredText.
 	TextBlock, TextOff, TextLen uint32
 	TextCut                     bool
+	// Extractor is the version of the extractors that made the entry (1
+	// for format version 1).
+	Extractor uint32
 
 	rec []byte // the text record to write (build)
 }
@@ -247,6 +250,7 @@ func (w *writer) docs(ds []Doc) error {
 			} else {
 				raw = append(raw, 0)
 			}
+			raw = binary.AppendUvarint(raw, uint64(d.Extractor))
 		}
 		off, l, c, err := w.part(raw)
 		if err != nil {
@@ -651,6 +655,7 @@ func decodeDoc(b []byte, d *Doc, version uint32) ([]byte, error) {
 	}
 	b = b[n:]
 	if d.Reason, b, err = getString(b); err != nil || version < 2 {
+		d.Extractor = 1
 		return b, err
 	}
 	var v [3]uint64
@@ -664,7 +669,13 @@ func decodeDoc(b []byte, d *Doc, version uint32) ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	d.TextBlock, d.TextOff, d.TextLen, d.TextCut = uint32(v[0]), uint32(v[1]), uint32(v[2]), b[0] == 1
-	return b[1:], nil
+	b = b[1:]
+	x, n := binary.Uvarint(b)
+	if n <= 0 || x > 1<<32-1 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	d.Extractor = uint32(x)
+	return b[n:], nil
 }
 
 // encodeTexts encodes a document's text record.

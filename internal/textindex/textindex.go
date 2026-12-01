@@ -73,6 +73,13 @@ type Plugin interface {
 	Search(ctx context.Context, req plugin.SearchTextRequest) (plugin.SearchTextResponse, error)
 	IndexStatus(ctx context.Context, bucket string) ([]plugin.BucketIndexStatus, error)
 	DropIndex(ctx context.Context, bucket string) error
+	ListSkipped(ctx context.Context, req plugin.ListSkippedRequest) (plugin.ListSkippedResponse, error)
+}
+
+// usageLayer reports the number of objects of a bucket
+// (storage.ClusterLayer), for the progress of a backfill.
+type usageLayer interface {
+	BucketUsage(bucket string) (objects, bytes int64, err error)
 }
 
 // Feeder sends object contents to the plugin and answers text: terms.
@@ -89,6 +96,7 @@ type Feeder struct {
 	Retry time.Duration
 
 	mu        sync.Mutex
+	jobs      map[string]context.CancelFunc // name NUL bucket -> running job
 	readFails map[string]int                // bucket/key -> failed reads in a row
 	locks     map[string]*sync.Mutex        // bucket -> read-and-send lock
 	backfills map[string]context.CancelFunc // running backfills
@@ -324,15 +332,178 @@ func (f *Feeder) Resume(ctx context.Context) {
 		f.log().Warn("text index status", "err", err)
 		return
 	}
-	done := map[string]bool{}
+	done, retry := map[string]bool{}, map[string]bool{}
 	for _, s := range sts {
-		done[s.Bucket] = s.BackfillDone
+		done[s.Bucket], retry[s.Bucket] = s.BackfillDone, s.Retry > 0
 	}
 	for _, b := range on {
-		if !done[b] {
+		switch {
+		case !done[b]:
 			f.startBackfill(b)
+		case retry[b]:
+			// Objects skipped by older extractors that the plugin can
+			// handle now: send them again.
+			f.startJob(b, "retry", func(ctx context.Context) error { return f.resendSkipped(ctx, b) })
 		}
 	}
+}
+
+// startJob runs fn for a bucket in the background unless a job of that
+// name runs already; a failure is logged and retried at the next Resume.
+func (f *Feeder) startJob(bucket, name string, fn func(ctx context.Context) error) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobs == nil {
+		f.jobs = map[string]context.CancelFunc{}
+	}
+	id := name + "\x00" + bucket
+	if _, running := f.jobs[id]; running || f.ctx == nil {
+		return false
+	}
+	ctx, cancel := context.WithCancel(f.ctx)
+	f.jobs[id] = cancel
+	go func() {
+		defer func() {
+			f.mu.Lock()
+			delete(f.jobs, id)
+			f.mu.Unlock()
+			cancel()
+		}()
+		if err := fn(ctx); err != nil && ctx.Err() == nil {
+			f.log().Warn("text index job failed", "job", name, "bucket", bucket, "err", err)
+		}
+	}()
+	return true
+}
+
+func (f *Feeder) stopJobs(bucket string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id, cancel := range f.jobs {
+		if strings.HasSuffix(id, "\x00"+bucket) {
+			cancel()
+			delete(f.jobs, id)
+		}
+	}
+}
+
+// send reads keys and sends them, in batches of at most batchBytes.
+func (f *Feeder) send(ctx context.Context, bucket string, keys []string) error {
+	p := f.plugin()
+	if p == nil {
+		return ErrNoPlugin
+	}
+	l := f.lock(bucket)
+	for len(keys) > 0 {
+		l.Lock()
+		req := plugin.IndexRequest{}
+		size := 0
+		for len(keys) > 0 && (size == 0 || size < batchBytes) {
+			it, err := f.item(ctx, bucket, keys[0])
+			if err != nil {
+				if ctx.Err() != nil || !f.readFailed(bucket, keys[0]) {
+					l.Unlock()
+					return err
+				}
+				it = plugin.IndexItem{Bucket: bucket, Key: keys[0], Skipped: SkipReadFailed}
+			}
+			req.Items = append(req.Items, it)
+			size += len(it.Body)
+			keys = keys[1:]
+		}
+		err := p.Index(ctx, req)
+		l.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resendSkipped sends again the objects the plugin lists as worth a retry.
+func (f *Feeder) resendSkipped(ctx context.Context, bucket string) error {
+	p := f.plugin()
+	if p == nil {
+		return ErrNoPlugin
+	}
+	after := ""
+	for {
+		r, err := p.ListSkipped(ctx, plugin.ListSkippedRequest{Bucket: bucket, RetryOnly: true, After: after, Limit: 100})
+		if err != nil {
+			return err
+		}
+		keys := make([]string, len(r.Objects))
+		for i, o := range r.Objects {
+			keys[i] = o.Key
+		}
+		if err := f.send(ctx, bucket, keys); err != nil {
+			return err
+		}
+		if !r.Truncated || len(keys) == 0 {
+			return nil
+		}
+		after = keys[len(keys)-1]
+	}
+}
+
+// Reindex rebuilds a bucket's index: the whole bucket (the index is
+// dropped and the backfill starts over; results are incomplete meanwhile)
+// or, with a prefix, the objects under it (sent again; nothing is
+// dropped).
+func (f *Feeder) Reindex(ctx context.Context, bucket, prefix string) error {
+	if !f.Enabled(bucket) {
+		return ErrNotEnabled
+	}
+	p := f.plugin()
+	if p == nil {
+		return ErrNoPlugin
+	}
+	if prefix != "" {
+		f.startJob(bucket, "reindex "+prefix, func(ctx context.Context) error {
+			after := ""
+			for {
+				page, err := f.Layer.ListObjects(ctx, bucket, prefix, "", after, 100)
+				if err != nil {
+					return err
+				}
+				keys := make([]string, len(page.Objects))
+				for i, oi := range page.Objects {
+					keys[i] = oi.Key
+				}
+				if err := f.send(ctx, bucket, keys); err != nil {
+					return err
+				}
+				if !page.IsTruncated || len(keys) == 0 {
+					return nil
+				}
+				after = keys[len(keys)-1]
+			}
+		})
+		return nil
+	}
+	f.stopBackfill(bucket)
+	f.stopJobs(bucket)
+	l := f.lock(bucket)
+	l.Lock()
+	err := p.DropIndex(ctx, bucket)
+	l.Unlock()
+	if err != nil {
+		return err
+	}
+	f.startBackfill(bucket)
+	return nil
+}
+
+// ErrNotEnabled reports a bucket without text search.
+var ErrNotEnabled = errors.New("text search is not enabled for the bucket")
+
+// Skipped lists the objects of a bucket that are not indexed.
+func (f *Feeder) Skipped(ctx context.Context, bucket, reason, after string, limit int) (plugin.ListSkippedResponse, error) {
+	p := f.plugin()
+	if p == nil {
+		return plugin.ListSkippedResponse{}, ErrNoPlugin
+	}
+	return p.ListSkipped(ctx, plugin.ListSkippedRequest{Bucket: bucket, Reason: reason, After: after, Limit: limit})
 }
 
 func (f *Feeder) startBackfill(bucket string) {
@@ -573,6 +744,7 @@ func (f *Feeder) Disable(ctx context.Context, bucket string) error {
 		return err
 	}
 	f.stopBackfill(bucket)
+	f.stopJobs(bucket)
 	l := f.lock(bucket)
 	l.Lock()
 	defer l.Unlock()
@@ -595,6 +767,12 @@ type BucketStatus struct {
 	BackfillDone bool             `json:"backfillDone"`
 	Updated      time.Time        `json:"updated,omitzero"`
 	DiskBytes    int64            `json:"diskBytes"`
+	// Progress is the share of the bucket's objects indexed or skipped
+	// (0 to 1; 1 once the backfill is done).
+	Progress float64 `json:"progress"`
+	// Retry counts objects to be sent again to newer extractors.
+	Retry     int64  `json:"retry,omitempty"`
+	MergeNote string `json:"mergeNote,omitempty"`
 }
 
 // Status returns the state of the buckets with text search (or of one).
@@ -639,6 +817,16 @@ func (f *Feeder) Status(ctx context.Context, bucket string) ([]BucketStatus, err
 		}
 		if s, ok := byName[n]; ok && st.Enabled {
 			st.Objects, st.Skipped, st.BackfillDone, st.DiskBytes = s.Objects, s.Skipped, s.BackfillDone, s.DiskBytes
+			st.Retry, st.MergeNote = s.Retry, s.MergeNote
+			st.Progress = 1
+			if !s.BackfillDone {
+				st.Progress = 0
+				if u, ok := f.Layer.(usageLayer); ok {
+					if cnt, _, err := u.BucketUsage(n); err == nil && cnt > 0 {
+						st.Progress = min(1, float64(s.Objects+s.Skipped)/float64(cnt))
+					}
+				}
+			}
 			if s.UpdatedUnixNano > 0 {
 				st.Updated = time.Unix(0, s.UpdatedUnixNano).UTC()
 			}

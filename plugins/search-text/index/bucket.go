@@ -124,7 +124,9 @@ type Bucket struct {
 	seq     uint64 // the next segment number
 	closed  bool
 	merging bool
-	mergeWG sync.WaitGroup
+	// mergeNote explains why a merge waits.
+	mergeNote string
+	mergeWG   sync.WaitGroup
 
 	cacheMu sync.Mutex
 	cache   map[string]cached
@@ -335,7 +337,7 @@ func build(items []Item, o ApplyOptions) ([]Doc, []Row) {
 	var rows []Row
 	for _, i := range idx {
 		it := items[i]
-		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size}
+		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size, Extractor: extract.Version}
 		switch {
 		case it.Removed:
 			d.Kind = KindRemoved
@@ -669,6 +671,11 @@ type Status struct {
 	Updated       int64
 	DiskBytes     int64
 	Segments      int
+	// Retry counts skipped objects the current extractors may handle
+	// (skipped by an older version for a retryable reason).
+	Retry int64
+	// MergeNote explains a merge that waits (for example for disk space).
+	MergeNote string
 }
 
 // Status returns the state of the index.
@@ -683,7 +690,47 @@ func (b *Bucket) Status() Status {
 	for _, s := range b.segs {
 		st.DiskBytes += s.size
 	}
+	for _, l := range b.live {
+		if d := &l.seg.docs[l.doc]; retry(d) {
+			st.Retry++
+		}
+	}
+	st.MergeNote = b.mergeNote
 	return st
+}
+
+// retry reports a skipped entry the current extractors may handle.
+func retry(d *Doc) bool {
+	return d.Kind == KindSkipped && d.Extractor < extract.Version && extract.Retryable(d.Reason)
+}
+
+// SkippedItem is an object that is not indexed.
+type SkippedItem struct {
+	Key, Reason string
+}
+
+// ListSkipped lists, in key order after the key after, the objects not
+// indexed (only for reason, when set; only those the current extractors
+// may handle, with retryOnly).
+func (b *Bucket) ListSkipped(reason string, retryOnly bool, after string, limit int) ([]SkippedItem, bool) {
+	b.mu.RLock()
+	var out []SkippedItem
+	for k, l := range b.live {
+		d := &l.seg.docs[l.doc]
+		if d.Kind != KindSkipped || k <= after || reason != "" && d.Reason != reason || retryOnly && !retry(d) {
+			continue
+		}
+		out = append(out, SkippedItem{k, d.Reason})
+	}
+	b.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if limit <= 0 {
+		limit = 1000
+	}
+	if len(out) > limit {
+		return out[:limit], true
+	}
+	return out, false
 }
 
 // close closes the segments; the bucket cannot be used afterwards. A
@@ -714,6 +761,14 @@ func (b *Bucket) close() {
 // more segments of the same day, when the day is over or there are
 // mergeAt of them (b.mu held), or nil.
 func (b *Bucket) mergeRun() []int {
+	r, _ := b.nextRun()
+	return r
+}
+
+// nextRun returns the next run to merge and the Day of its result: the
+// segments of a day (level 1), or the day segments of a month that is
+// over (level 2, Day "YYYY-MM").
+func (b *Bucket) nextRun() ([]int, string) {
 	today := b.day()
 	ss := b.man.Segments
 	for i := 0; i < len(ss); {
@@ -722,11 +777,23 @@ func (b *Bucket) mergeRun() []int {
 			j++
 		}
 		if n := j - i; n >= 2 && (ss[i].Day < today || n >= mergeAt) {
-			return []int{i, j}
+			return []int{i, j}, ss[i].Day
 		}
 		i = j
 	}
-	return nil
+	month := today[:7]
+	for i := 0; i < len(ss); {
+		m := ss[i].Day[:min(7, len(ss[i].Day))]
+		j := i + 1
+		for j < len(ss) && ss[j].Day[:min(7, len(ss[j].Day))] == m && ss[j].Level >= 1 {
+			j++
+		}
+		if j-i >= 2 && ss[i].Level >= 1 && m < month {
+			return []int{i, j}, m
+		}
+		i = j
+	}
+	return nil, ""
 }
 
 func (b *Bucket) mergeLoop() {
@@ -766,7 +833,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.mergeMu.Lock()
 	defer b.mergeMu.Unlock()
 	b.mu.Lock()
-	run := b.mergeRun()
+	run, day := b.nextRun()
 	if run == nil || b.closed {
 		b.mu.Unlock()
 		return false, nil
@@ -774,7 +841,20 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	i, j := run[0], run[1]
 	ins := append([]*segment(nil), b.segs[i:j]...)
 	first := i == 0 // nothing older: removals need not be kept
-	day := b.man.Segments[i].Day
+	level := 1
+	if len(day) == 7 {
+		level = 2 // a month
+	}
+	var need int64
+	for _, s := range ins {
+		need += s.size
+	}
+	if free, ok := freeSpace(b.dir); ok && free < need+need/4 {
+		b.mergeNote = fmt.Sprintf("a merge waits for disk space: %d bytes free, about %d needed", free, need+need/4)
+		b.mu.Unlock()
+		return false, nil
+	}
+	b.mergeNote = ""
 	seq := b.seq
 	b.seq++
 	// Keep, of the run's entries, the live ones.
@@ -830,7 +910,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		return false, err
 	}
 	m := b.man
-	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: 1, Day: day, Docs: len(docs)}), m.Segments[at+len(ins):]...)
+	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: level, Day: day, Docs: len(docs)}), m.Segments[at+len(ins):]...)
 	m.NextSeq = b.seq
 	if err := b.writeManifest(m); err != nil {
 		out.close()

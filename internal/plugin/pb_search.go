@@ -91,6 +91,95 @@ type BucketIndexStatus struct {
 	BackfillDone    bool
 	UpdatedUnixNano int64
 	DiskBytes       int64
+	// Retry counts skipped objects the plugin's current extractors may
+	// handle (Pinion sends them again); MergeNote explains a waiting merge.
+	Retry            int64
+	ExtractorVersion int
+	MergeNote        string
+}
+
+// ListSkippedRequest is ListSkipped's input.
+type ListSkippedRequest struct {
+	Bucket, Reason string
+	RetryOnly      bool
+	After          string
+	Limit          int
+}
+
+// SkippedObject is an object that is not indexed.
+type SkippedObject struct{ Key, Reason string }
+
+// ListSkippedResponse is ListSkipped's output.
+type ListSkippedResponse struct {
+	Objects   []SkippedObject
+	Truncated bool
+}
+
+// Marshal encodes the message.
+func (r *ListSkippedRequest) Marshal() []byte {
+	e := proto.NewEncoder(32)
+	e.String(1, r.Bucket)
+	e.String(2, r.Reason)
+	e.Bool(3, r.RetryOnly)
+	e.String(4, r.After)
+	e.Int64(5, int64(r.Limit))
+	return e.Bytes()
+}
+
+// Unmarshal decodes the message.
+func (r *ListSkippedRequest) Unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			r.Bucket = f.String()
+		case 2:
+			r.Reason = f.String()
+		case 3:
+			r.RetryOnly = f.Bool()
+		case 4:
+			r.After = f.String()
+		case 5:
+			r.Limit = int(int32(f.U))
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *ListSkippedResponse) Marshal() []byte {
+	e := proto.NewEncoder(32 * (len(r.Objects) + 1))
+	for _, o := range r.Objects {
+		e.Message(1, func(x *proto.Encoder) {
+			x.String(1, o.Key)
+			x.String(2, o.Reason)
+		})
+	}
+	e.Bool(2, r.Truncated)
+	return e.Bytes()
+}
+
+// Unmarshal decodes the message.
+func (r *ListSkippedResponse) Unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			var o SkippedObject
+			err := proto.Decode(f.B, func(g proto.Field) error {
+				switch g.Num {
+				case 1:
+					o.Key = g.String()
+				case 2:
+					o.Reason = g.String()
+				}
+				return nil
+			})
+			r.Objects = append(r.Objects, o)
+			return err
+		case 2:
+			r.Truncated = f.Bool()
+		}
+		return nil
+	})
 }
 
 // IndexStatusResponse is IndexStatus' output.
@@ -390,6 +479,9 @@ func (s *BucketIndexStatus) marshal(e *proto.Encoder) {
 	e.Bool(6, s.BackfillDone)
 	e.Int64(7, s.UpdatedUnixNano)
 	e.Int64(8, s.DiskBytes)
+	e.Int64(9, s.Retry)
+	e.Int64(10, int64(s.ExtractorVersion))
+	e.String(11, s.MergeNote)
 }
 
 func (s *BucketIndexStatus) unmarshal(b []byte) error {
@@ -422,6 +514,12 @@ func (s *BucketIndexStatus) unmarshal(b []byte) error {
 			s.UpdatedUnixNano = f.Int64()
 		case 8:
 			s.DiskBytes = f.Int64()
+		case 9:
+			s.Retry = f.Int64()
+		case 10:
+			s.ExtractorVersion = int(int32(f.U))
+		case 11:
+			s.MergeNote = f.String()
 		}
 		return nil
 	})

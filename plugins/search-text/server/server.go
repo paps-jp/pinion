@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sort"
 
+	"github.com/paps-jp/pinion/plugins/search-text/extract"
 	"github.com/paps-jp/pinion/plugins/search-text/index"
 	"github.com/paps-jp/pinion/sdk/go/plugin"
 )
@@ -163,7 +164,7 @@ func (h *Handler) IndexStatus(r *plugin.IndexStatusRequest) *plugin.IndexStatusR
 		}
 		st := b.Status()
 		s := plugin.BucketIndexStatus{Bucket: n, Objects: st.Objects, BackfillAfter: st.BackfillAfter, BackfillDone: st.BackfillDone,
-			UpdatedUnixNano: st.Updated, DiskBytes: st.DiskBytes}
+			UpdatedUnixNano: st.Updated, DiskBytes: st.DiskBytes, Retry: st.Retry, ExtractorVersion: int(extract.Version), MergeNote: st.MergeNote}
 		reasons := make([]string, 0, len(st.Skipped))
 		for reason, c := range st.Skipped {
 			s.Skipped += c
@@ -175,6 +176,21 @@ func (h *Handler) IndexStatus(r *plugin.IndexStatusRequest) *plugin.IndexStatusR
 		}
 		out.Buckets = append(out.Buckets, s)
 	}
+	return out
+}
+
+// ListSkipped lists the objects of a bucket that are not indexed.
+func (h *Handler) ListSkipped(r *plugin.ListSkippedRequest) *plugin.ListSkippedResponse {
+	out := &plugin.ListSkippedResponse{}
+	b, err := h.Store.Bucket(r.Bucket, false)
+	if err != nil || b == nil {
+		return out
+	}
+	items, more := b.ListSkipped(r.Reason, r.RetryOnly, r.After, r.Limit)
+	for _, it := range items {
+		out.Objects = append(out.Objects, plugin.SkippedObject{Key: it.Key, Reason: it.Reason})
+	}
+	out.Truncated = more
 	return out
 }
 

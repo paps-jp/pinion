@@ -3,6 +3,7 @@
 package index
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,5 +91,71 @@ func TestVerifyCutAndNoText(t *testing.T) {
 	}
 	if len(sn) != 1 || sn["ok.txt"].Field != extract.Body || len(sn["ok.txt"].Parts) != 2 || sn["ok.txt"].Parts[0].Text != "東京都庁舎" || !sn["ok.txt"].Parts[0].Hit {
 		t.Fatalf("snippets: %+v", sn)
+	}
+}
+
+// The day segments of a month that is over are merged into one.
+func TestMonthMerge(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)}
+	s := newStore(t, t.TempDir(), c)
+	defer s.Close()
+	b, _ := s.Bucket("bk", true)
+	for day := 0; day < 4; day++ {
+		for k := 0; k < 3; k++ {
+			key := fmt.Sprintf("d%d-%d.txt", day, k)
+			if err := b.Apply([]Item{{Key: key, ContentType: "text/plain", Body: []byte("請求書 " + key)}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.add(24 * time.Hour) // the last day is 2026-12-01
+		if err := b.MergeNow(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Days 11-28, 29 and 30 are merged into the month; 12-01 is its own.
+	var levels []string
+	for _, sm := range b.man.Segments {
+		levels = append(levels, fmt.Sprintf("%d:%s", sm.Level, sm.Day))
+	}
+	if strings.Join(levels, " ") != "2:2026-11 1:2026-12-01" {
+		t.Fatalf("segments: %v", levels)
+	}
+	ms, _ := b.Search("請求書")
+	if len(ms) != 12 {
+		t.Fatalf("after the month merge: %d matches", len(ms))
+	}
+}
+
+// Objects skipped by older extractors for a retryable reason are listed
+// to be sent again.
+func TestListSkipped(t *testing.T) {
+	s := newStore(t, t.TempDir(), &clock{t: time.Now()})
+	defer s.Close()
+	b, _ := s.Bucket("bk", true)
+	items := []Item{
+		{Key: "a.pdf", ContentType: "application/pdf", Body: []byte("%PDF")},
+		{Key: "b.bin", Skipped: "too-large"},
+		{Key: "c.txt", ContentType: "text/plain", Body: []byte("ok text")},
+		{Key: "d.sjis", ContentType: "text/plain; charset=shift_jis", Body: []byte("x")},
+	}
+	if err := b.Apply(items, nil); err != nil {
+		t.Fatal(err)
+	}
+	all, more := b.ListSkipped("", false, "", 0)
+	if len(all) != 3 || more || all[0].Key != "a.pdf" || all[0].Reason != extract.ReasonUnsupported {
+		t.Fatalf("skipped: %+v", all)
+	}
+	if r, _ := b.ListSkipped("", true, "", 0); len(r) != 0 || b.Status().Retry != 0 {
+		t.Fatalf("nothing to retry with the same extractors: %+v", r)
+	}
+	old := extract.Version
+	extract.Version++
+	defer func() { extract.Version = old }()
+	r, _ := b.ListSkipped("", true, "", 0)
+	if len(r) != 2 || r[0].Key != "a.pdf" || r[1].Key != "d.sjis" || b.Status().Retry != 2 {
+		t.Fatalf("to retry: %+v", r)
+	}
+	if r, more := b.ListSkipped("", true, "a.pdf", 1); len(r) != 1 || r[0].Key != "d.sjis" || more {
+		t.Fatalf("page: %+v %v", r, more)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/iam"
@@ -215,12 +216,56 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 			"text search is not available on this server")
 	}
 	ctx := r.Context()
+	bucket, sub, _ := strings.Cut(bucket, "/")
 	if bucket != "" {
 		if _, err := h.Layer.BucketInfo(ctx, bucket); err != nil {
 			return err
 		}
 	}
 	switch {
+	case sub == "skipped" && r.Method == http.MethodGet:
+		qv := r.URL.Query()
+		limit := 100
+		if v := qv.Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1000 {
+				return errf(http.StatusBadRequest, "InvalidRequest", "", "limit must be 1-1000")
+			}
+			limit = n
+		}
+		res, err := h.Text.Skipped(ctx, bucket, qv.Get("reason"), qv.Get("after"), limit)
+		if err != nil {
+			return textIndexErr(err)
+		}
+		type item struct {
+			Key    string `json:"key"`
+			Reason string `json:"reason"`
+		}
+		out := struct {
+			Objects   []item `json:"objects"`
+			Truncated bool   `json:"truncated"`
+			Next      string `json:"next,omitempty"`
+		}{Objects: []item{}, Truncated: res.Truncated}
+		for _, o := range res.Objects {
+			out.Objects = append(out.Objects, item{o.Key, o.Reason})
+		}
+		if res.Truncated && len(res.Objects) > 0 {
+			out.Next = res.Objects[len(res.Objects)-1].Key
+		}
+		writeJSON(w, http.StatusOK, out)
+		return nil
+	case sub == "reindex" && r.Method == http.MethodPost:
+		prefix := r.URL.Query().Get("prefix")
+		if err := h.Text.Reindex(ctx, bucket, prefix); err != nil {
+			if errors.Is(err, textindex.ErrNotEnabled) {
+				return errf(http.StatusBadRequest, "TextSearchNotEnabled", "Enable it with `pinion search-text enable ALIAS/BUCKET`.", "%v", err)
+			}
+			return textIndexErr(err)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"bucket": bucket, "prefix": prefix, "reindexing": true})
+		return nil
+	case sub != "":
+		return errf(http.StatusNotFound, "NotFound", "Use /text-index/BUCKET, /text-index/BUCKET/skipped or /text-index/BUCKET/reindex.", "no such text-index endpoint")
 	case r.Method == http.MethodGet:
 		st, err := h.Text.Status(ctx, bucket)
 		if err != nil {

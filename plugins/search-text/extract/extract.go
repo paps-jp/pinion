@@ -52,6 +52,21 @@ const (
 	ReasonEmpty       = "no-text"
 )
 
+// Version is the version of the extractors. It goes up when they learn a
+// format, so that objects skipped by an older version can be sent again
+// (Retryable).
+var Version uint32 = 1
+
+// Retryable reports whether an object skipped for reason may be extracted
+// by a newer version of the extractors.
+func Retryable(reason string) bool {
+	switch reason {
+	case ReasonUnsupported, ReasonCharset, "extract-failed":
+		return true
+	}
+	return false
+}
+
 // SkipError reports an object whose text cannot be taken out.
 type SkipError struct{ Reason string }
 
