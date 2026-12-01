@@ -78,7 +78,8 @@ type PlanOptions struct {
 	// counts being lower bounds. For a first look at very large buckets.
 	MaxObjects int64
 	// Progress, when set, is called while the buckets are scanned: at least
-	// every ProgressInterval (default 2s) and once when a bucket is done.
+	// every ProgressInterval (default 2s) and whenever the phase changes
+	// (including once when a bucket is done).
 	Progress         func(PlanProgress)
 	ProgressInterval time.Duration
 }
@@ -132,8 +133,9 @@ func (p *progress) report(force bool) {
 
 func (p *progress) phase(name string) {
 	if p != nil {
+		changed := p.cur.Phase != name
 		p.cur.Phase = name
-		p.report(name == PhaseDone)
+		p.report(changed || name == PhaseDone)
 	}
 }
 
