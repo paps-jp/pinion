@@ -87,7 +87,8 @@ type Bucket struct {
 	log       *slog.Logger
 	now       func() time.Time
 
-	write sync.Mutex // serializes changes: Apply, merge swaps, resets
+	write   sync.Mutex // serializes changes: Apply, merge swaps, resets
+	mergeMu sync.Mutex // one merge at a time (its inputs stay open until it swaps)
 
 	mu      sync.RWMutex
 	man     manifest
@@ -232,6 +233,50 @@ func (b *Bucket) writeManifest(m manifest) error {
 	return os.Rename(tmp, p)
 }
 
+// ReasonExtractFailed marks an object whose extraction failed (a bug in an
+// extractor, or content it cannot handle): it is skipped, never retried
+// until it changes, so it cannot hold up the objects behind it.
+const ReasonExtractFailed = "extract-failed"
+
+type tf struct {
+	field uint8
+	count uint16
+}
+
+// tokenize extracts an object's text and returns its tokens, or the reason
+// it is skipped. A panic while extracting skips the object.
+func tokenize(it Item) (toks map[ngram.Token]tf, reason string) {
+	defer func() {
+		if recover() != nil {
+			toks, reason = nil, ReasonExtractFailed
+		}
+	}()
+	texts, err := extract.Extract(it.ContentType, it.Key, it.Body)
+	var se *extract.SkipError
+	if errors.As(err, &se) {
+		return nil, se.Reason
+	}
+	if err != nil {
+		return nil, ReasonExtractFailed
+	}
+	toks = map[ngram.Token]tf{}
+	for _, t := range texts {
+		f := uint8(t.Field)
+		ngram.Tokens(t.S, func(tok ngram.Token) {
+			e := toks[tok]
+			e.field = max(e.field, f)
+			if e.count < 65535 {
+				e.count++
+			}
+			toks[tok] = e
+		})
+	}
+	if len(toks) == 0 {
+		return nil, extract.ReasonEmpty
+	}
+	return toks, ""
+}
+
 // build turns items into the documents and sorted rows of a segment.
 func build(items []Item) ([]Doc, []Row) {
 	last := map[string]int{}
@@ -245,10 +290,6 @@ func build(items []Item) ([]Doc, []Row) {
 	sort.Slice(idx, func(a, c int) bool { return items[idx[a]].Key < items[idx[c]].Key })
 	docs := make([]Doc, 0, len(idx))
 	var rows []Row
-	type tf struct {
-		field uint8
-		count uint16
-	}
 	for _, i := range idx {
 		it := items[i]
 		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size}
@@ -258,26 +299,9 @@ func build(items []Item) ([]Doc, []Row) {
 		case it.Skipped != "":
 			d.Kind, d.Reason = KindSkipped, it.Skipped
 		default:
-			texts, err := extract.Extract(it.ContentType, it.Key, it.Body)
-			var se *extract.SkipError
-			if errors.As(err, &se) {
-				d.Kind, d.Reason = KindSkipped, se.Reason
-				break
-			}
-			toks := map[ngram.Token]tf{}
-			for _, t := range texts {
-				f := uint8(t.Field)
-				ngram.Tokens(t.S, func(tok ngram.Token) {
-					e := toks[tok]
-					e.field = max(e.field, f)
-					if e.count < 65535 {
-						e.count++
-					}
-					toks[tok] = e
-				})
-			}
-			if len(toks) == 0 {
-				d.Kind, d.Reason = KindSkipped, extract.ReasonEmpty
+			toks, reason := tokenize(it)
+			if reason != "" {
+				d.Kind, d.Reason = KindSkipped, reason
 				break
 			}
 			doc := uint32(len(docs))
@@ -571,6 +595,8 @@ func (b *Bucket) MergeNow() error {
 
 // mergeOnce merges one run of segments; it reports whether it did.
 func (b *Bucket) mergeOnce() (bool, error) {
+	b.mergeMu.Lock()
+	defer b.mergeMu.Unlock()
 	b.mu.Lock()
 	run := b.mergeRun()
 	if run == nil || b.closed {

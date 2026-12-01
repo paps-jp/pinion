@@ -43,6 +43,11 @@ type Target struct {
 	// event of the buckets it returns true for, whatever their notification
 	// configuration says, and bucket configurations cannot name it.
 	Subscribe func(bucket string) bool `json:"-"`
+	// NoDeadLetter keeps retrying the head of the queue (backoff up to a
+	// minute) instead of moving it to the dead-letter queue: for targets
+	// that fail only while their destination is down, never because of
+	// one event.
+	NoDeadLetter bool `json:"-"`
 }
 
 func (t Target) kind() string {
@@ -494,7 +499,7 @@ func (w *worker) deliver(ctx context.Context, name string) bool {
 	w.st.Failures++
 	w.st.LastError = err.Error()
 	w.mu.Unlock()
-	if n >= w.n.o.MaxAttempts {
+	if n >= w.n.o.MaxAttempts && !w.t.NoDeadLetter {
 		os.Rename(path, filepath.Join(w.dir, "dlq", name))
 		w.mu.Lock()
 		delete(w.attempts, name)

@@ -15,6 +15,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
 )
@@ -382,6 +383,7 @@ type segment struct {
 	path   string
 	f      io.ReaderAt
 	closer io.Closer
+	closed atomic.Bool
 	size   int64
 	docs   []Doc
 	groups []groupMeta
@@ -571,6 +573,9 @@ const maxPart = 64 << 20
 func (s *segment) readPart(off int64, l, crc uint32) ([]byte, error) {
 	b := make([]byte, l)
 	if _, err := s.f.ReadAt(b, off); err != nil {
+		if s.closed.Load() {
+			return nil, errClosed // replaced by a merge or dropped: not damage
+		}
 		return nil, corrupt(s.path, "short read")
 	}
 	if crc32.Checksum(b, castagnoli) != crc {
@@ -585,7 +590,11 @@ func (s *segment) readPart(off int64, l, crc uint32) ([]byte, error) {
 	return out, nil
 }
 
+// errClosed reports a read of a segment that was closed meanwhile.
+var errClosed = errors.New("search-text: the index segment was closed")
+
 func (s *segment) close() error {
+	s.closed.Store(true)
 	if s.closer == nil {
 		return nil
 	}

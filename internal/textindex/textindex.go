@@ -33,8 +33,15 @@ import (
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
-// TargetID is the ID of the internal notification target.
-const TargetID = "text-index"
+// TargetID is the ID of the internal notification target. The dot keeps it
+// apart from the IDs of configured targets and plugins, which cannot hold
+// one.
+const TargetID = "pinion.text-index"
+
+// maxReadAttempts is how many times an object that cannot be read is
+// tried before it is sent as skipped (read-failed), so that one unreadable
+// object does not hold up the queue behind it.
+const maxReadAttempts = 8
 
 // DefaultMaxObject is the largest object whose contents are sent.
 const DefaultMaxObject = 50 << 20
@@ -44,8 +51,9 @@ const batchBytes = 16 << 20
 
 // Skip reasons sent for objects whose contents are not sent.
 const (
-	SkipTooLarge  = "too-large"
-	SkipEncrypted = "encrypted"
+	SkipTooLarge   = "too-large"
+	SkipEncrypted  = "encrypted"
+	SkipReadFailed = "read-failed"
 )
 
 // Layer is the storage the feeder reads (storage.ClusterLayer).
@@ -81,6 +89,7 @@ type Feeder struct {
 	Retry time.Duration
 
 	mu        sync.Mutex
+	readFails map[string]int                // bucket/key -> failed reads in a row
 	locks     map[string]*sync.Mutex        // bucket -> read-and-send lock
 	backfills map[string]context.CancelFunc // running backfills
 	ctx       context.Context
@@ -94,10 +103,35 @@ var (
 )
 
 // Target returns the internal notification target that queues the events
-// of the buckets with text search.
+// of the buckets with text search. Its events are never moved to the
+// dead-letter queue: a plugin that is down holds them until it is back
+// (an unreadable object is sent as skipped instead, see deliver).
 func (f *Feeder) Target() notify.Target {
-	return notify.Target{ID: TargetID, Type: notify.TypePlugin, Deliver: f.deliver,
+	return notify.Target{ID: TargetID, Type: notify.TypePlugin, Deliver: f.deliver, NoDeadLetter: true,
 		Subscribe: func(bucket string) bool { return f.Enabled(bucket) && f.plugin() != nil }}
+}
+
+// readFailed counts a failed read of an object; it reports whether the
+// object should now be sent as skipped.
+func (f *Feeder) readFailed(bucket, key string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readFails == nil {
+		f.readFails = map[string]int{}
+	}
+	k := bucket + "/" + key
+	f.readFails[k]++
+	if f.readFails[k] < maxReadAttempts {
+		return false
+	}
+	delete(f.readFails, k)
+	return true
+}
+
+func (f *Feeder) readOK(bucket, key string) {
+	f.mu.Lock()
+	delete(f.readFails, bucket+"/"+key)
+	f.mu.Unlock()
 }
 
 func (f *Feeder) plugin() Plugin {
@@ -178,6 +212,16 @@ func (f *Feeder) deliver(ctx context.Context, payload []byte) error {
 		l := f.lock(bucket)
 		l.Lock()
 		it, err := f.item(ctx, bucket, key)
+		if err != nil && ctx.Err() == nil {
+			if !f.readFailed(bucket, key) {
+				l.Unlock()
+				return err
+			}
+			f.log().Warn("text index: object unreadable; sent as skipped", "bucket", bucket, "key", key, "err", err)
+			it, err = plugin.IndexItem{Bucket: bucket, Key: key, Skipped: SkipReadFailed}, nil
+		} else if err == nil {
+			f.readOK(bucket, key)
+		}
 		if err == nil {
 			err = p.Index(ctx, plugin.IndexRequest{Items: []plugin.IndexItem{it}})
 		}
@@ -382,8 +426,14 @@ func (f *Feeder) Backfill(ctx context.Context, bucket string) error {
 			}
 			it, err := f.item(ctx, bucket, oi.Key)
 			if err != nil {
-				l.Unlock()
-				return err
+				if ctx.Err() != nil || !f.readFailed(bucket, oi.Key) {
+					l.Unlock()
+					return err
+				}
+				f.log().Warn("text index: object unreadable; sent as skipped", "bucket", bucket, "key", oi.Key, "err", err)
+				it = plugin.IndexItem{Bucket: bucket, Key: oi.Key, Skipped: SkipReadFailed}
+			} else {
+				f.readOK(bucket, oi.Key)
 			}
 			req.Items = append(req.Items, it)
 			size += len(it.Body)

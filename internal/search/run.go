@@ -289,8 +289,11 @@ func runText(ctx context.Context, l Lister, q *Query, o Options, buckets []strin
 						continue
 					}
 					oi, err := st.StatObject(ctx, b, m.Key, "")
-					if err != nil || oi.DeleteMarker {
+					if errors.Is(err, storage.ErrObjectNotFound) || err == nil && oi.DeleteMarker {
 						continue // removed since it was indexed
+					}
+					if err != nil {
+						return res, err // not a partial answer that looks complete
 					}
 					page = append(page, oi)
 					known[driver][m.Key] = m

@@ -205,3 +205,40 @@ func TestRunTextErrors(t *testing.T) {
 		t.Fatalf("metadata query: %v, %d calls", err, ft.calls)
 	}
 }
+
+// errLister fails to stat some keys (a drive or quorum failure) unless
+// onlyMissing, and reports x/0004 as removed.
+type errLister struct {
+	statLister
+	onlyMissing bool
+}
+
+func (e errLister) StatObject(ctx context.Context, bucket, key, v string) (storage.ObjectInfo, error) {
+	if key == "x/0002" && !e.onlyMissing {
+		return storage.ObjectInfo{}, errors.New("read quorum not reached")
+	}
+	if key == "x/0004" {
+		return storage.ObjectInfo{}, storage.ErrObjectNotFound
+	}
+	return e.statLister.StatObject(ctx, bucket, key, v)
+}
+
+// A storage failure while looking a candidate up fails the search instead
+// of returning a result that looks complete; a missing object is skipped.
+func TestRunTextStatErrors(t *testing.T) {
+	l := statLister{fakeLister{}}
+	ft := &fakeText{enabled: map[string]bool{"a": true}, contents: map[string]string{}, etags: map[string]string{}}
+	for i := 0; i < 6; i++ {
+		o := storage.ObjectInfo{Bucket: "a", Key: fmt.Sprintf("x/%04d", i), ETag: "e"}
+		l.fakeLister["a"] = append(l.fakeLister["a"], o)
+		ft.contents["a/"+o.Key], ft.etags["a/"+o.Key] = "invoice", "e"
+	}
+	q, _ := Parse("text:invoice")
+	if _, err := Run(context.Background(), errLister{l, false}, q, Options{Buckets: []string{"a"}, Text: ft}); err == nil || !strings.Contains(err.Error(), "quorum") {
+		t.Fatalf("stat failure: %v", err)
+	}
+	res, err := Run(context.Background(), errLister{l, true}, q, Options{Buckets: []string{"a"}, Text: ft})
+	if err != nil || len(res.Objects) != 5 {
+		t.Fatalf("a removed candidate: %d %v", len(res.Objects), err)
+	}
+}

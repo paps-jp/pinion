@@ -8,9 +8,9 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -63,12 +63,20 @@ type SearchResult struct {
 	Indexing  []string    `json:"indexing,omitempty"`
 }
 
+// textTermRe finds what may be a text term ("text:x", "TEXT :x", or a
+// wrong operator after text). A false positive only means a POST.
+var textTermRe = regexp.MustCompile(`(?i)text\s*[:=!<>~^]`)
+
+// MayHaveTextTerm reports whether a search query may hold a text: term,
+// whose words must not go in a URL.
+func MayHaveTextTerm(query string) bool { return textTermRe.MatchString(query) }
+
 // Search runs a search (bucket "" searches every bucket the key may list).
 // after resumes from SearchResult.Next. Queries that may hold text: terms
 // go in a POST body, so their words stay out of URLs and logs.
 func (c *Client) Search(ctx context.Context, bucket, query string, limit int, after string) (SearchResult, error) {
 	var out SearchResult
-	if strings.Contains(strings.ToLower(query), "text:") {
+	if MayHaveTextTerm(query) {
 		body := map[string]any{"q": query}
 		if bucket != "" {
 			body["bucket"] = bucket

@@ -100,4 +100,4 @@ Pinion gives every gRPC plugin a data directory, `PINION_PLUGIN_DATA_DIR` (`<dri
 | `transform/v1` | The GET fails with `TransformFailed` |
 | `event-target/v1` | The delivery is retried, then moved to the dead-letter queue (`pinion events retry`) |
 | `kms/v1` | Writes and reads of objects encrypted by the plugin fail |
-| `search/v1` | Searches with `text:` fail with `SearchUnavailable` (other searches are not affected); changes stay queued and are sent again (after repeated failures they go to the dead-letter queue: `pinion events retry ALIAS --target text-index`) |
+| `search/v1` | Searches with `text:` fail with `SearchUnavailable` (other searches are not affected); changes stay queued (target `pinion.text-index`) and are sent when the plugin is back; they never go to the dead-letter queue. An object Pinion cannot read is sent as skipped (`read-failed`) after 8 attempts, so it does not hold up the others |

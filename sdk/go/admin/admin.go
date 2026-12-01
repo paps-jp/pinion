@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -170,9 +171,13 @@ func (c *Client) Search(ctx context.Context, bucket, query string, limit int, af
 	return out, c.Do(ctx, http.MethodGet, "/search?"+q.Encode(), nil, &out)
 }
 
+// textTermRe finds what may be a text term ("text:x", "TEXT :x", or a
+// wrong operator after text). A false positive only means a POST.
+var textTermRe = regexp.MustCompile(`(?i)text\s*[:=!<>~^]`)
+
 // HasTextTerm reports whether a search query may contain a text: term
 // (such queries must not be put in a URL).
-func HasTextTerm(query string) bool { return strings.Contains(strings.ToLower(query), "text:") }
+func HasTextTerm(query string) bool { return textTermRe.MatchString(query) }
 
 // Approval is a planned agent write waiting for a person.
 type Approval struct {
