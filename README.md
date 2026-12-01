@@ -210,6 +210,7 @@ pinion chaos revive local d3
 ```
 
 - The drives are divided into sets of 2 to 16 drives (erasure sets) based on the drive count. Change the parity with `PINION_STORAGE_CLASS_STANDARD=EC:N` (`MINIO_STORAGE_CLASS_STANDARD` works too).
+- Grow by pools: add drives after the existing ones (`pinion server /data{1...4} /data{5...8}`) and the new group becomes a second pool on the next start; new keys go to the pool with more free space. `pinion admin pool decommission ALIAS 0` moves every key of a pool, with its versions unchanged, to the other pools while the server keeps serving, so old disks can be removed ([Distributed deployments](https://paps-jp.github.io/pinion/distributed/#grow-with-pools)).
 - Data is Reed–Solomon encoded in 1 MiB blocks, and each block is stored with a SHA-256. When a read finds a corrupt block, Pinion rebuilds it from the remaining drives, returns it, and adds it to the automatic healing queue.
 - When a drive goes down in the middle of a write, or a drive is replaced with an empty disk, automatic healing (Heal) restores the data. A full check runs every `PINION_HEAL_INTERVAL` (default 24 hours).
 - To run on several nodes, give every node the same list of endpoints in the same order (the same form as MinIO).

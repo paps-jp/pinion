@@ -48,6 +48,11 @@ type Config struct {
 	// Drives are local directories, or http(s)://host:port/path endpoints
 	// of a distributed pool (the same list, in the same order, on every node).
 	Drives []string
+	// DriveGroups are the sizes of the arguments that gave Drives (an
+	// argument with an ellipsis is one group, consecutive plain arguments
+	// another). Drives beyond the existing pools that form a group of their
+	// own become a new pool. Empty: one group.
+	DriveGroups []int
 	// Backend, when set, serves the objects instead of Drives; Drives[0] is
 	// then only the directory for the server's own state. Used to serve a
 	// read-only MinIO deployment to `pinion migrate import`.
@@ -165,6 +170,8 @@ type Instance struct {
 	// index in chaos.
 	localDrives map[int]int
 	kms         *kms.KMS
+	// pools manages a deployment of several pools (nil: one pool).
+	pools *poolManager
 }
 
 // ErasureInfo describes an erasure-coded pool.
@@ -174,6 +181,9 @@ type ErasureInfo struct {
 	Parity  int `json:"parity"`
 	// FreshDrives were empty at startup (replaced disks) and need healing.
 	FreshDrives []string `json:"freshDrives,omitempty"`
+	// Pools lists the pools of a deployment with several (Sets counts the
+	// sets of all of them; SetSize and Parity are those of the first).
+	Pools []PoolInfo `json:"pools,omitempty"`
 }
 
 // ProtectionLevel describes how well the deployment protects data
@@ -389,7 +399,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	in := &Instance{iamRepl: iamRepl, dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval, Takeover: lay.takeover,
-		cluster: cl, localDrives: lay.localDrives}
+		cluster: cl, localDrives: lay.localDrives, pools: lay.pools}
 	if cl != nil {
 		cl.attach(in)
 	}
@@ -456,6 +466,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		adm.Cluster = clusterAdmin{cl}
 	}
 	adm.KMS = kmsAdmin{keys}
+	if lay.pools != nil {
+		adm.Pools = poolsAdmin{lay.pools}
+	}
 	var apb approval.Backend
 	if cl != nil {
 		apb = raftApprovals{cl}
@@ -513,6 +526,8 @@ type layout struct {
 	localDrives map[int]int
 	// takeover is set when a MinIO deployment is served in place.
 	takeover *overlay.Set
+	// pools manages a deployment of several pools (nil: one pool).
+	pools *poolManager
 }
 
 func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
@@ -618,6 +633,22 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 				drives[i] = c
 			}
 			lay.localDrives[i] = i
+		}
+	}
+	if cl == nil {
+		runs, reg, err := planPools(ctx, cfg, drives)
+		if err != nil {
+			return nil, err
+		}
+		if runs != nil {
+			if err := openPools(ctx, cfg, lay, drives, runs, reg); err != nil {
+				return nil, err
+			}
+			return lay, nil
+		}
+	} else if len(cfg.DriveGroups) > 1 {
+		if reg, _ := erasure.ReadRegistry(ctx, drives); reg != nil {
+			return nil, errors.New("several pools are not supported in a distributed deployment yet")
 		}
 	}
 	setSize, err := erasure.SetSize(len(drives))
@@ -748,6 +779,9 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 	if in.cluster != nil {
 		m["nodes"] = in.cluster.status()
 	}
+	if in.pools != nil {
+		m["pools"] = in.pools.Status(ctx)
+	}
 	m["kms"] = kmsAdmin{in.kms}.Status()
 	return m
 }
@@ -844,18 +878,19 @@ func (in *Instance) Start(ctx context.Context) {
 		go in.cluster.watch(ctx, in)
 		go in.cluster.promote(ctx)
 	}
-	size := 0
-	if in.Erasure != nil {
-		size = in.Erasure.SetSize
-	}
-	for si, s := range in.sets {
+	at := 0
+	for _, s := range in.sets {
 		full := false
-		for i := range s.Drives() {
-			if fresh[in.Drives[si*size+i]] {
+		for range s.Drives() {
+			if at < len(in.Drives) && fresh[in.Drives[at]] {
 				full = true
 			}
+			at++
 		}
 		s.StartHealing(ctx, interval, full)
+	}
+	if in.pools != nil {
+		in.pools.start(ctx)
 	}
 	if in.Notifier != nil {
 		in.Notifier.Start(ctx)

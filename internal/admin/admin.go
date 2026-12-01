@@ -82,6 +82,14 @@ type Handler struct {
 		Remove(ctx context.Context, node string) error
 	}
 
+	// Pools reports the pools of a deployment with several and runs their
+	// decommissions (nil: one pool).
+	Pools interface {
+		Status(ctx context.Context) any
+		Decommission(ctx context.Context, index int) error
+		Cancel(ctx context.Context, index int) error
+	}
+
 	// Approvals gates the write tools of AI agents (optional), and
 	// PlanApproval validates and describes a tool call with the
 	// requester's rights.
@@ -333,6 +341,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.heal(w, r, id, "heal")
 	case res == "verify" && name == "" && m == http.MethodPost:
 		return h.heal(w, r, id, "verify")
+	case res == "pools":
+		return h.pools(w, r, id, name)
 	case res == "cluster":
 		if err := h.allow(id, "admin:Cluster"); err != nil {
 			return err

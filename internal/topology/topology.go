@@ -23,9 +23,10 @@ import (
 )
 
 // FormatVersion is the newest on-disk format version this build reads.
-// Single-drive deployments write v2; erasure-coded pools write v3. Readers
-// must refuse formats newer than this value.
-const FormatVersion = 3
+// Single-drive deployments write v2; erasure-coded pools write v3, and v4
+// once a deployment has more than one pool (pools.json). Readers must refuse
+// formats newer than this value.
+const FormatVersion = 4
 
 // Drive is one storage location.
 type Drive struct {
@@ -83,6 +84,31 @@ func NewErasure(endpoints []string, setSize, parity int, deploymentID string) *C
 	return &Cluster{DeploymentID: deploymentID, Pools: []Pool{p}}
 }
 
+// NewPools builds a topology of several erasure-coded pools; sizes gives
+// the set size and parity of each pool, endpoints all drives in pool order.
+func NewPools(endpoints []string, pools []PoolSpec, deploymentID string) *Cluster {
+	c := &Cluster{DeploymentID: deploymentID}
+	at := 0
+	for pi, ps := range pools {
+		p := Pool{Index: pi}
+		for s := 0; s < ps.Drives/ps.SetSize; s++ {
+			set := Set{Index: s, DataShards: ps.SetSize - ps.Parity, ParityShards: ps.Parity}
+			for i := 0; i < ps.SetSize; i++ {
+				set.Drives = append(set.Drives, Drive{Pool: pi, Set: s, Index: i, Endpoint: endpoints[at]})
+				at++
+			}
+			p.Sets = append(p.Sets, set)
+		}
+		c.Pools = append(c.Pools, p)
+	}
+	return c
+}
+
+// PoolSpec describes one pool for NewPools.
+type PoolSpec struct {
+	Drives, SetSize, Parity int
+}
+
 // SetCount returns the total number of sets across pools.
 func (c *Cluster) SetCount() int {
 	n := 0
@@ -92,23 +118,32 @@ func (c *Cluster) SetCount() int {
 	return n
 }
 
-// Locate returns the (pool, set) that owns bucket/key. Placement is
-// deterministic and needs no central metadata server.
-//
-// P0 has exactly one pool; weighted placement across pools and background
-// rebalancing are planned for P3.
+// Locate returns the set of pool 0 that owns bucket/key. Placement within
+// a pool is deterministic and needs no central metadata server.
 func (c *Cluster) Locate(bucket, key string) (pool, set int) {
-	p := c.Pools[0]
+	return 0, c.LocateIn(0, bucket, key)
+}
+
+// LocateIn returns the set of pool that owns bucket/key within the pool.
+// Which pool holds a key is decided by the cluster layer (the pool it was
+// first written to).
+func (c *Cluster) LocateIn(pool int, bucket, key string) int {
+	p := c.Pools[pool]
 	if len(p.Sets) == 1 {
-		return 0, 0
+		return 0
 	}
+	return int(KeyHash(c.DeploymentID, bucket, key) % uint64(len(p.Sets)))
+}
+
+// KeyHash is the placement hash of bucket/key in a deployment.
+func KeyHash(deploymentID, bucket, key string) uint64 {
 	h := fnv.New64a()
-	h.Write([]byte(c.DeploymentID))
+	h.Write([]byte(deploymentID))
 	h.Write([]byte{0})
 	h.Write([]byte(bucket))
 	h.Write([]byte{0})
 	h.Write([]byte(key))
-	return 0, int(h.Sum64() % uint64(len(p.Sets)))
+	return h.Sum64()
 }
 
 // NewID returns a random 128-bit hex identifier.

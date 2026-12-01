@@ -54,7 +54,40 @@ Below quorum the request fails with `ServiceUnavailable` ("Not enough drives are
 | `PINION_VOLUMES="/mnt/a /mnt/b"` | the environment instead of arguments (space or comma separated; `MINIO_VOLUMES` also works) |
 
 > [!WARNING]
-> Do not change the drive list (count or order) once it is formatted. A different count stops the server with "only N of M drives agree on the pool layout". Adding drives to grow an existing deployment is not supported yet; to grow, build a new deployment and move the data with `pinion migrate run`.
+> Do not change the drive list (count or order) of a pool once it is formatted. A different count stops the server with "only N of M drives agree on the pool layout". To grow, add a pool (below).
+
+## Grow with pools
+
+A deployment grows by **pools**. A pool is a group of erasure sets formatted together; a new pool adds capacity without touching the data already stored.
+
+```sh
+# today: one pool of 4 drives
+pinion server /mnt/disk{1...4}
+# later: add 4 drives as a second pool, and restart
+pinion server /mnt/disk{1...4} /mnt/disk{5...8}
+```
+
+- **Which drives form a new pool**: each argument with an ellipsis is a group, and consecutive plain arguments form one group. At startup, a group whose drives are all empty becomes a new pool (its set size and parity are chosen as for a new deployment, or `--parity`). The drives of the existing pools are recognized from their formats, so give the existing arguments exactly as before. A brand-new deployment is still one pool, however its arguments are written.
+- **Where data goes**: every key lives in one pool with all its versions. Existing keys stay where they are; a new key goes to a pool picked by free space (pools with more free space get more keys). Reads find the key in whichever pool holds it.
+- **The banner and `pinion admin pool ls ALIAS`** list the pools, their states, their objects and the progress of a decommission.
+- **On-disk format**: adding the first extra pool writes `.pinion.sys/pools.json` on every drive and raises the format to version 4. Builds older than this one refuse to start on these drives instead of misreading them, so upgrade every node before adding a pool, and do not downgrade afterwards.
+- Pools are supported on a single server with local drives. Adding a pool to a distributed deployment (`http://node{1...4}/...`, `pinion cluster`), to a single-drive server or to a MinIO takeover is not supported yet. Capacity is not rebalanced between pools.
+
+### Decommission a pool
+
+To retire old disks, move everything off their pool, then remove its drives:
+
+```sh
+pinion admin pool decommission local 0   # pool 0 takes no new data; its keys move to the other pools
+pinion admin pool ls local               # progress: keys and bytes moved, the current bucket
+pinion admin pool cancel local 0         # stop: the pool takes data again (moved keys stay moved)
+```
+
+- Keys move with every version unchanged: version IDs, dates, ETags, metadata, tags, Object Lock retention and legal holds, encryption. The data is erasure-coded again for the target pool. Objects under Object Lock move too (they are not deleted, only relocated).
+- The decommission runs in the background in passes and saves its progress in `pools.json`; after a restart it continues where it stopped. S3 traffic continues meanwhile: a write to a key that is still on the pool first moves the key, and new keys go to the other pools.
+- It finishes when a pass finds nothing left and no multipart upload is open on the pool (it waits for open uploads to complete or be aborted). The state then becomes `decommissioned`, and the server state kept on the first drive (IAM, configuration, event queues) is copied to the next pool when the first drive belongs to the decommissioned pool.
+- Then remove the pool's drives from the command line and restart. A pool that is not decommissioned cannot be left out: the server refuses to start without it. The last pool taking data cannot be decommissioned.
+- The admin API has `GET /pinion/admin/v1/pools` and `POST /pinion/admin/v1/pools/N/decommission` (and `/cancel`), with the permissions `admin:ServerInfo` and `admin:Decommission`.
 
 ## Choose the parity
 

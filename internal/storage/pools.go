@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package storage
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"sort"
+	"sync/atomic"
+	"time"
+
+	"github.com/paps-jp/pinion/internal/topology"
+)
+
+// A deployment can have several pools (sets of erasure sets). A key lives
+// in one pool with all its versions: the pool it was first written to. New
+// keys go to an active pool picked by free space; reads look the key up in
+// every pool. A pool being decommissioned takes no new data: a write to one
+// of its keys first moves the key to an active pool, and DrainPool moves
+// the rest.
+
+// poolState is one pool of the cluster layer.
+type poolState struct {
+	id       int // stable index (pools.json), shown to people
+	sets     []SetBackend
+	draining atomic.Bool
+}
+
+// keyMover is implemented by sets that can move a key to another set with
+// its versions unchanged (erasure sets).
+type keyMover interface {
+	MoveKey(ctx context.Context, bucket, key string, dst SetBackend) (int64, error)
+	DropKey(ctx context.Context, bucket, key string) error
+}
+
+// keyChecker answers cheaply whether a set holds a key (its index).
+type keyChecker interface {
+	Contains(bucket, key string) bool
+}
+
+// freeReporter reports the free space of a set.
+type freeReporter interface {
+	FreeBytes(ctx context.Context) uint64
+}
+
+// Locker serializes writers of a resource across nodes.
+type Locker interface {
+	Lock(ctx context.Context, resource string) (func(), error)
+}
+
+// PoolOptions configures the pools of a cluster layer.
+type PoolOptions struct {
+	// IDs are the stable pool indexes, one per topology pool (default
+	// 0, 1, ...).
+	IDs []int
+	// Draining marks pools that take no new data (by position).
+	Draining []bool
+}
+
+// ConfigurePools sets the pool IDs and states (before serving requests).
+func (c *ClusterLayer) ConfigurePools(o PoolOptions) {
+	for i, p := range c.pools {
+		if i < len(o.IDs) {
+			p.id = o.IDs[i]
+		}
+		if i < len(o.Draining) {
+			p.draining.Store(o.Draining[i])
+		}
+	}
+}
+
+// Pools returns the number of pools.
+func (c *ClusterLayer) Pools() int { return len(c.pools) }
+
+// PoolID returns the stable index of the pool at position i.
+func (c *ClusterLayer) PoolID(i int) int { return c.pools[i].id }
+
+// PoolSets returns the sets of the pool at position i.
+func (c *ClusterLayer) PoolSets(i int) []SetBackend { return c.pools[i].sets }
+
+// SetDraining starts (true) or stops taking new data on the pool at
+// position i.
+func (c *ClusterLayer) SetDraining(i int, on bool) { c.pools[i].draining.Store(on) }
+
+// Draining reports whether the pool at position i takes no new data.
+func (c *ClusterLayer) Draining(i int) bool { return c.pools[i].draining.Load() }
+
+func (c *ClusterLayer) multi() bool { return len(c.pools) > 1 }
+
+// setIn returns the set of pool p (position) that owns bucket/key.
+func (c *ClusterLayer) setIn(p int, bucket, key string) SetBackend {
+	return c.pools[p].sets[c.topo.LocateIn(p, bucket, key)]
+}
+
+func has(ctx context.Context, s SetBackend, bucket, key string) bool {
+	if kc, ok := s.(keyChecker); ok {
+		return kc.Contains(bucket, key)
+	}
+	_, err := s.StatObject(ctx, bucket, key, "")
+	var dm *DeleteMarkerError
+	return err == nil || errors.As(err, &dm)
+}
+
+// where returns the position of the pool that holds key, or -1. A key found
+// in two pools (an interrupted move) is read from the one taking data.
+func (c *ClusterLayer) where(ctx context.Context, bucket, key string) int {
+	if !c.multi() {
+		return 0
+	}
+	best := -1
+	for p := range c.pools {
+		if !has(ctx, c.setIn(p, bucket, key), bucket, key) {
+			continue
+		}
+		if best < 0 || c.pools[best].draining.Load() && !c.pools[p].draining.Load() {
+			best = p
+		}
+	}
+	return best
+}
+
+// readSet returns the set to read key from.
+func (c *ClusterLayer) readSet(ctx context.Context, bucket, key string) SetBackend {
+	p := c.where(ctx, bucket, key)
+	if p < 0 {
+		p = 0
+	}
+	return c.setIn(p, bucket, key)
+}
+
+// lockKey serializes the writers of a key across pools (moves included).
+// A single pool needs no lock here (its set has its own).
+func (c *ClusterLayer) lockKey(ctx context.Context, bucket, key string) (func(), error) {
+	if !c.multi() {
+		return func() {}, nil
+	}
+	if c.locker != nil {
+		unlock, err := c.locker.Lock(ctx, "pool/"+bucket+"/"+key)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrWriteQuorum, err)
+		}
+		return unlock, nil
+	}
+	h := fnv.New32a()
+	h.Write([]byte(bucket))
+	h.Write([]byte{0})
+	h.Write([]byte(key))
+	m := &c.keyLocks[h.Sum32()%uint32(len(c.keyLocks))]
+	m.Lock()
+	return m.Unlock, nil
+}
+
+// placement picks the active pool for a new key: weighted by free space,
+// deterministically from the key so that concurrent writers agree.
+func (c *ClusterLayer) placement(ctx context.Context, bucket, key string, exclude int) (int, error) {
+	free := c.poolFree(ctx)
+	var total uint64
+	var cand []int
+	for p, ps := range c.pools {
+		if p == exclude || ps.draining.Load() {
+			continue
+		}
+		cand = append(cand, p)
+		total += free[p]
+	}
+	if len(cand) == 0 {
+		return -1, ErrNoActivePool
+	}
+	if total == 0 {
+		return cand[0], nil
+	}
+	x := topology.KeyHash(c.topo.DeploymentID, bucket, key) % total
+	for _, p := range cand {
+		if x < free[p] {
+			return p, nil
+		}
+		x -= free[p]
+	}
+	return cand[len(cand)-1], nil
+}
+
+// ErrNoActivePool is returned when every pool is being decommissioned.
+var ErrNoActivePool = errors.New("no pool takes new data (all pools are being decommissioned)")
+
+// poolFree returns the free space per pool, cached for 10 seconds.
+func (c *ClusterLayer) poolFree(ctx context.Context) []uint64 {
+	c.freeMu.Lock()
+	defer c.freeMu.Unlock()
+	if c.free != nil && time.Since(c.freeAt) < 10*time.Second {
+		return c.free
+	}
+	out := make([]uint64, len(c.pools))
+	for p, ps := range c.pools {
+		for _, s := range ps.sets {
+			if fr, ok := s.(freeReporter); ok {
+				out[p] += fr.FreeBytes(ctx)
+			}
+		}
+	}
+	c.free, c.freeAt = out, time.Now()
+	return out
+}
+
+// writePool returns the pool a new version of key goes to. A key in a
+// draining pool is moved to an active pool first. The caller holds the key
+// lock.
+func (c *ClusterLayer) writePool(ctx context.Context, bucket, key string) (int, error) {
+	if !c.multi() {
+		return 0, nil
+	}
+	p := c.where(ctx, bucket, key)
+	if p >= 0 && !c.pools[p].draining.Load() {
+		return p, nil
+	}
+	t, err := c.placement(ctx, bucket, key, -1)
+	if err != nil {
+		return -1, err
+	}
+	if p >= 0 {
+		if _, err := c.moveKeyLocked(ctx, bucket, key, p, t); err != nil {
+			return -1, err
+		}
+	}
+	return t, nil
+}
+
+// moveKeyLocked moves key from pool from to pool to. The caller holds the
+// key lock.
+func (c *ClusterLayer) moveKeyLocked(ctx context.Context, bucket, key string, from, to int) (int64, error) {
+	src, dst := c.setIn(from, bucket, key), c.setIn(to, bucket, key)
+	mv, ok := src.(keyMover)
+	if !ok {
+		return 0, fmt.Errorf("move %s/%s: pool %d cannot move keys", bucket, key, c.pools[from].id)
+	}
+	if has(ctx, dst, bucket, key) {
+		// An earlier move copied the key but did not remove the source.
+		return 0, mv.DropKey(ctx, bucket, key)
+	}
+	return mv.MoveKey(ctx, bucket, key, dst)
+}
+
+// uploadPool returns the pool position holding a multipart upload.
+func (c *ClusterLayer) uploadPool(ctx context.Context, bucket, key, uploadID string) int {
+	if !c.multi() {
+		return 0
+	}
+	for p := range c.pools {
+		if _, err := c.setIn(p, bucket, key).GetUpload(ctx, bucket, key, uploadID); err == nil {
+			return p
+		}
+	}
+	return 0
+}
+
+// SyncBuckets creates the buckets of the first set, with their
+// configuration, on the sets that miss them (the sets of a new pool).
+func (c *ClusterLayer) SyncBuckets(ctx context.Context) (int, error) {
+	bs, err := c.sets[0].ListBuckets(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, b := range bs {
+		cfg, err := c.sets[0].GetBucketConfig(ctx, b.Name)
+		if err != nil {
+			return n, err
+		}
+		for _, s := range c.sets[1:] {
+			if _, err := s.BucketInfo(ctx, b.Name); err == nil {
+				continue
+			} else if !errors.Is(err, ErrBucketNotFound) {
+				return n, err
+			}
+			if err := s.MakeBucket(ctx, b.Name); err != nil && !errors.Is(err, ErrBucketExists) {
+				return n, err
+			}
+			if err := s.PutBucketConfig(ctx, b.Name, cfg); err != nil {
+				return n, err
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+// DrainProgress is the state of a pool drain.
+type DrainProgress struct {
+	Bucket  string // checkpoint: the bucket of the current pass
+	After   string // and the last key handled in it
+	Pass    int
+	Moved   int64
+	Bytes   int64
+	Failed  int64
+	Uploads int    // open multipart uploads left on the pool
+	Err     string // last error
+}
+
+// DrainPool moves every key of the pool at position p to the active pools,
+// starting at the checkpoint in from, in passes until a pass finds nothing
+// to move and no multipart upload is open on the pool. report is called
+// regularly (and at the end) to save the progress; an error from it stops
+// the drain. The pool must be draining (SetDraining) so that no new keys
+// arrive.
+func (c *ClusterLayer) DrainPool(ctx context.Context, p int, from DrainProgress, report func(DrainProgress) error) (DrainProgress, error) {
+	pr := from
+	if !c.pools[p].draining.Load() {
+		return pr, fmt.Errorf("pool %d is not being decommissioned", c.pools[p].id)
+	}
+	last := time.Now()
+	save := func(force bool) error {
+		if !force && time.Since(last) < 2*time.Second {
+			return nil
+		}
+		last = time.Now()
+		return report(pr)
+	}
+	for {
+		found, err := c.drainPass(ctx, p, &pr, save)
+		if err != nil {
+			return pr, err
+		}
+		pr.Uploads = 0
+		for _, s := range c.pools[p].sets {
+			bs, err := s.ListBuckets(ctx)
+			if err != nil {
+				return pr, err
+			}
+			for _, b := range bs {
+				ups, err := s.ListUploads(ctx, b.Name, "")
+				if err != nil {
+					return pr, err
+				}
+				pr.Uploads += len(ups)
+			}
+		}
+		if found == 0 && pr.Uploads == 0 {
+			return pr, report(pr)
+		}
+		pr.Pass++
+		pr.Bucket, pr.After = "", ""
+		if err := report(pr); err != nil {
+			return pr, err
+		}
+		if found == 0 || pr.Failed > 0 {
+			// Waiting for uploads, or retrying failed keys: not too often.
+			wait := time.Minute
+			if found > 0 {
+				wait = 10 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return pr, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		pr.Failed = 0
+	}
+}
+
+// drainPass moves the keys of pool p once, from the checkpoint, and returns
+// how many keys it found (moved or failed).
+func (c *ClusterLayer) drainPass(ctx context.Context, p int, pr *DrainProgress, save func(bool) error) (int, error) {
+	bs, err := c.sets[0].ListBuckets(ctx)
+	if err != nil {
+		return 0, err
+	}
+	sort.Slice(bs, func(i, j int) bool { return bs[i].Name < bs[j].Name })
+	found := 0
+	for _, b := range bs {
+		if b.Name < pr.Bucket {
+			continue
+		}
+		if b.Name != pr.Bucket {
+			pr.Bucket, pr.After = b.Name, ""
+		}
+		iters := make([]*setIter, len(c.pools[p].sets))
+		for i, s := range c.pools[p].sets {
+			iters[i] = &setIter{b: s, bucket: b.Name, after: pr.After, includeDeleted: true}
+		}
+		for {
+			if err := ctx.Err(); err != nil {
+				return found, err
+			}
+			var best *setIter
+			var bestObj *ObjectInfo
+			for _, it := range iters {
+				o, err := it.peek(ctx)
+				if err != nil {
+					return found, err
+				}
+				if o != nil && (bestObj == nil || o.Key < bestObj.Key) {
+					best, bestObj = it, o
+				}
+			}
+			if bestObj == nil {
+				break
+			}
+			key := bestObj.Key
+			best.pos++
+			found++
+			n, err := c.drainKey(ctx, p, b.Name, key)
+			if err != nil {
+				pr.Failed++
+				pr.Err = fmt.Sprintf("%s/%s: %v", b.Name, key, err)
+			} else if n >= 0 {
+				pr.Moved++
+				pr.Bytes += n
+			}
+			pr.After = key
+			if err := save(false); err != nil {
+				return found, err
+			}
+		}
+	}
+	return found, save(true)
+}
+
+// drainKey moves one key off pool p (n < 0: it was gone).
+func (c *ClusterLayer) drainKey(ctx context.Context, p int, bucket, key string) (int64, error) {
+	unlock, err := c.lockKey(ctx, bucket, key)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	if !has(ctx, c.setIn(p, bucket, key), bucket, key) {
+		return -1, nil
+	}
+	t, err := c.placement(ctx, bucket, key, p)
+	if err != nil {
+		return 0, err
+	}
+	return c.moveKeyLocked(ctx, bucket, key, p, t)
+}

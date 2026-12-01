@@ -1,0 +1,594 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/paps-jp/pinion/internal/admin"
+	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/drive"
+	"github.com/paps-jp/pinion/internal/storage/erasure"
+	"github.com/paps-jp/pinion/internal/topology"
+)
+
+// A deployment grows by pools: drives added to the command line after the
+// existing ones (pinion server /data{1...4} /data{5...8}) become a new pool
+// on the next start. Which drives belong to which pool is read from their
+// formats, so the existing arguments may be written as before.
+
+// poolRun is one pool of the drive list: drives[start : start+n].
+type poolRun struct {
+	start, n int
+	entry    *erasure.PoolEntry
+	fresh    bool
+}
+
+// groupSizes returns the argument groups of the drive list (each argument
+// with an ellipsis is a group, consecutive plain arguments form one), or
+// one group of every drive.
+func groupSizes(cfg Config, n int) []int {
+	sum := 0
+	for _, g := range cfg.DriveGroups {
+		sum += g
+	}
+	if len(cfg.DriveGroups) == 0 || sum != n {
+		return []int{n}
+	}
+	return cfg.DriveGroups
+}
+
+// planPools assigns the drives to pools. It returns nil runs for a
+// deployment of one pool without a pool registry (the usual layout).
+func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun, *erasure.Registry, error) {
+	fmts := erasure.ReadFormats(ctx, drives)
+	reg, err := erasure.ReadRegistry(ctx, drives)
+	if err != nil {
+		return nil, nil, err
+	}
+	dep := ""
+	for i, f := range fmts {
+		if !f.OK {
+			continue
+		}
+		if dep == "" {
+			dep = f.DeploymentID
+		} else if f.DeploymentID != dep {
+			return nil, nil, fmt.Errorf("%s belongs to deployment %s, other drives to %s; give the drives of one deployment", drives[i], f.DeploymentID, dep)
+		}
+	}
+	if dep == "" && reg == nil {
+		return nil, nil, nil // a fresh deployment: one pool of every drive
+	}
+	// Each group belongs to the pool its formatted drives name.
+	var runs []poolRun
+	at := 0
+	for gi, g := range groupSizes(cfg, len(drives)) {
+		anchor, seen := "", 0
+		for i := at; i < at+g; i++ {
+			f := fmts[i]
+			if !f.OK {
+				continue
+			}
+			seen++
+			if anchor == "" {
+				anchor = f.Anchor
+			} else if f.Anchor != anchor {
+				return nil, nil, fmt.Errorf("argument %d mixes drives of two pools (%s and %s); give each pool's drives together, in their original order",
+					gi+1, drives[at], drives[i])
+			}
+		}
+		switch {
+		case anchor != "" && len(runs) > 0 && !runs[len(runs)-1].fresh && runs[len(runs)-1].entry.Anchor == anchor:
+			runs[len(runs)-1].n += g // the same pool written as several arguments
+		case anchor != "":
+			var f erasure.DriveFormat
+			for i := at; i < at+g; i++ {
+				if fmts[i].OK {
+					f = fmts[i]
+					break
+				}
+			}
+			runs = append(runs, poolRun{start: at, n: g, entry: &erasure.PoolEntry{Index: f.Pool, Anchor: anchor,
+				Drives: f.Drives, SetSize: f.SetSize, Parity: f.Parity, State: erasure.PoolActive}})
+		default:
+			for i := at; i < at+g; i++ {
+				if fmts[i].Err != nil {
+					return nil, nil, fmt.Errorf("argument %d: %s is unreachable, so it cannot be told whether its drives form a new pool: %w", gi+1, drives[i], fmts[i].Err)
+				}
+			}
+			runs = append(runs, poolRun{start: at, n: g, fresh: true})
+		}
+		at += g
+	}
+	fresh := 0
+	for _, r := range runs {
+		if r.fresh {
+			fresh++
+		} else if r.n != r.entry.Drives {
+			return nil, nil, fmt.Errorf("the pool of %s was formatted with %d drives, but %d were given; give all its drives, in their original order",
+				drives[r.start], r.entry.Drives, r.n)
+		}
+	}
+	if fresh == len(runs) {
+		return nil, nil, errors.New("no drive of the existing deployment was given")
+	}
+	if reg == nil {
+		if len(runs)-fresh > 1 {
+			return nil, nil, errors.New("the drives hold several pools but no pools.json; give the drives of one deployment")
+		}
+		if fresh == 0 {
+			return nil, nil, nil // one pool, as usual
+		}
+		for _, r := range runs {
+			if !r.fresh {
+				e := *r.entry
+				e.Index, e.Added = 0, time.Now().UTC()
+				reg = &erasure.Registry{DeploymentID: dep, Pools: []erasure.PoolEntry{e}}
+			}
+		}
+	}
+	if reg.DeploymentID != dep {
+		return nil, nil, fmt.Errorf("pools.json belongs to deployment %s, the drives to %s", reg.DeploymentID, dep)
+	}
+	present := map[int]bool{}
+	for i := range runs {
+		if runs[i].fresh {
+			continue
+		}
+		e := regByAnchor(reg, runs[i].entry.Anchor)
+		if e == nil {
+			return nil, nil, fmt.Errorf("%s belongs to a pool that pools.json does not list", drives[runs[i].start])
+		}
+		runs[i].entry = e
+		present[e.Index] = true
+	}
+	for _, e := range reg.Pools {
+		if !present[e.Index] && e.State != erasure.PoolDecommissioned {
+			return nil, nil, fmt.Errorf("pool %d (%d drives) is missing from the drive list; give the drives of every pool (a pool can only be left out after `pinion admin pool decommission`)",
+				e.Index, e.Drives)
+		}
+	}
+	return runs, reg, nil
+}
+
+func regByAnchor(reg *erasure.Registry, anchor string) *erasure.PoolEntry {
+	for i := range reg.Pools {
+		if reg.Pools[i].Anchor == anchor {
+			return &reg.Pools[i]
+		}
+	}
+	return nil
+}
+
+// openPools opens a deployment of several pools (local drives).
+func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Drive, runs []poolRun, reg *erasure.Registry) error {
+	log := cfg.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	added := false
+	for i := range runs {
+		r := &runs[i]
+		if !r.fresh {
+			continue
+		}
+		setSize, err := erasure.SetSize(r.n)
+		if err != nil {
+			return fmt.Errorf("new pool of %s: %w", drives[r.start], err)
+		}
+		parity := cfg.Parity
+		if parity == 0 {
+			parity = erasure.DefaultParity(setSize)
+		}
+		next := 0
+		for _, e := range reg.Pools {
+			next = max(next, e.Index+1)
+		}
+		pf, err := erasure.LoadPoolOptions(ctx, drives[r.start:r.start+r.n], setSize, parity,
+			erasure.PoolOptions{CanFormat: true, Pool: next, DeploymentID: reg.DeploymentID, Version: erasure.FormatPools})
+		if err != nil {
+			return fmt.Errorf("format the new pool of %s: %w", drives[r.start], err)
+		}
+		reg.Pools = append(reg.Pools, erasure.PoolEntry{Index: next, Anchor: pf.Layout.Sets[0][0], Drives: r.n, SetSize: setSize,
+			Parity: parity, State: erasure.PoolActive, Added: time.Now().UTC()})
+		r.entry, r.fresh = &reg.Pools[len(reg.Pools)-1], false
+		// Appending may move the entries: point every run at them again.
+		for j := range runs {
+			if !runs[j].fresh && j != i {
+				runs[j].entry = regByAnchor(reg, runs[j].entry.Anchor)
+			}
+		}
+		added = true
+		log.Info("pool added", "pool", next, "drives", r.n, "sets", r.n/setSize, "setSize", setSize, "parity", parity, "first", drives[r.start].String())
+	}
+	if added {
+		if err := erasure.SetFormatVersion(ctx, drives, erasure.FormatPools); err != nil {
+			return err
+		}
+		if err := erasure.WriteRegistry(ctx, drives, reg); err != nil {
+			return err
+		}
+	}
+	info := &ErasureInfo{}
+	var specs []topology.PoolSpec
+	var backends []storage.SetBackend
+	var ids []int
+	var draining []bool
+	si := 0
+	for _, r := range runs {
+		e := r.entry
+		parity := e.Parity
+		if cfg.Parity != 0 {
+			parity = cfg.Parity
+		}
+		pd := drives[r.start : r.start+r.n]
+		pf, err := erasure.LoadPool(ctx, pd, e.SetSize, parity)
+		if err != nil {
+			return fmt.Errorf("pool %d: %w", e.Index, err)
+		}
+		if cfg.Parity == 0 {
+			parity = pf.Layout.Parity
+		}
+		for _, i := range pf.Fresh {
+			info.FreshDrives = append(info.FreshDrives, lay.endpoints[r.start+i])
+		}
+		for _, i := range pf.Offline {
+			log.Warn("drive offline at startup", "pool", e.Index, "drive", lay.endpoints[r.start+i])
+		}
+		for s := 0; s < r.n/e.SetSize; s++ {
+			set, err := erasure.Open(ctx, si, pd[s*e.SetSize:(s+1)*e.SetSize], erasure.Options{Parity: parity, Log: cfg.Log})
+			if err != nil {
+				return fmt.Errorf("open pool %d set %d: %w", e.Index, s+1, err)
+			}
+			lay.sets = append(lay.sets, set)
+			backends = append(backends, set)
+			si++
+		}
+		specs = append(specs, topology.PoolSpec{Drives: r.n, SetSize: e.SetSize, Parity: parity})
+		ids = append(ids, e.Index)
+		draining = append(draining, e.State != erasure.PoolActive)
+		info.Pools = append(info.Pools, PoolInfo{Index: e.Index, Drives: r.n, Sets: r.n / e.SetSize, SetSize: e.SetSize, Parity: parity, State: e.State})
+		if e.State == erasure.PoolDecommissioned {
+			log.Warn("pool is decommissioned; remove its drives from the command line", "pool", e.Index, "first", lay.endpoints[r.start])
+		}
+	}
+	info.Sets, info.SetSize, info.Parity = si, specs[0].SetSize, specs[0].Parity
+	topo := topology.NewPools(lay.endpoints, specs, reg.DeploymentID)
+	lay.layer = storage.NewClusterLayer(topo, backends)
+	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining})
+	if n, err := lay.layer.SyncBuckets(ctx); err != nil {
+		return fmt.Errorf("create the buckets on the new pool: %w", err)
+	} else if n > 0 {
+		log.Info("buckets created on new sets", "count", n)
+	}
+	lay.erasure = info
+	lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: log, roots: lay.roots, runs: runs, cancel: map[int]context.CancelFunc{}}
+	return nil
+}
+
+// PoolInfo describes one pool for /info and the banner.
+type PoolInfo struct {
+	Index   int    `json:"index"`
+	Drives  int    `json:"drives"`
+	Sets    int    `json:"sets"`
+	SetSize int    `json:"setSize"`
+	Parity  int    `json:"parity"`
+	State   string `json:"state"`
+}
+
+// poolManager runs decommissions and keeps pools.json up to date.
+type poolManager struct {
+	mu     sync.Mutex
+	reg    *erasure.Registry
+	drives []drive.Drive
+	layer  *storage.ClusterLayer
+	log    *slog.Logger
+	roots  []string
+	runs   []poolRun
+	cancel map[int]context.CancelFunc // running decommissions by pool index
+	base   context.Context
+	wg     sync.WaitGroup
+}
+
+// PoolStatus is one pool in the admin API.
+type PoolStatus struct {
+	Index        int                       `json:"index"`
+	State        string                    `json:"state"`
+	Present      bool                      `json:"present"`
+	Drives       int                       `json:"drives"`
+	SetSize      int                       `json:"setSize"`
+	Parity       int                       `json:"parity"`
+	First        string                    `json:"first,omitempty"` // first drive
+	Added        time.Time                 `json:"added"`
+	Objects      int64                     `json:"objects"`
+	Bytes        int64                     `json:"bytes"`
+	Decommission *erasure.DecommissionInfo `json:"decommission,omitempty"`
+}
+
+// position returns the layer position of pool index (-1: not present).
+func (m *poolManager) position(index int) int {
+	for i := 0; i < m.layer.Pools(); i++ {
+		if m.layer.PoolID(i) == index {
+			return i
+		}
+	}
+	return -1
+}
+
+// Status reports every pool.
+func (m *poolManager) Status(ctx context.Context) []PoolStatus {
+	m.mu.Lock()
+	reg := *m.reg
+	reg.Pools = append([]erasure.PoolEntry(nil), m.reg.Pools...)
+	m.mu.Unlock()
+	var out []PoolStatus
+	for _, e := range reg.Pools {
+		st := PoolStatus{Index: e.Index, State: e.State, Drives: e.Drives, SetSize: e.SetSize, Parity: e.Parity, Added: e.Added, Decommission: e.Decommission}
+		if p := m.position(e.Index); p >= 0 {
+			st.Present = true
+			for _, r := range m.runs {
+				if r.entry != nil && r.entry.Anchor == e.Anchor {
+					st.First = m.drives[r.start].String()
+				}
+			}
+			bs, _ := m.layer.ListBuckets(ctx)
+			for _, s := range m.layer.PoolSets(p) {
+				u, ok := s.(storage.UsageReporter)
+				if !ok {
+					continue
+				}
+				for _, b := range bs {
+					o, n, err := u.BucketUsage(b.Name)
+					if err == nil {
+						st.Objects += o
+						st.Bytes += n
+					}
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
+	return out
+}
+
+// save writes pools.json (m.mu held).
+func (m *poolManager) saveLocked(ctx context.Context) error {
+	return erasure.WriteRegistry(ctx, m.drives, m.reg)
+}
+
+// start resumes the decommissions recorded in pools.json.
+func (m *poolManager) start(ctx context.Context) {
+	m.mu.Lock()
+	m.base = ctx
+	var resume []int
+	for _, e := range m.reg.Pools {
+		if e.State == erasure.PoolDecommissioning && m.position(e.Index) >= 0 {
+			resume = append(resume, e.Index)
+		}
+	}
+	m.mu.Unlock()
+	for _, i := range resume {
+		m.log.Info("resuming the decommission of a pool", "pool", i)
+		m.run(i)
+	}
+}
+
+// Decommission starts draining pool index.
+func (m *poolManager) Decommission(ctx context.Context, index int) error {
+	m.mu.Lock()
+	e := m.reg.Entry(index)
+	if e == nil || m.position(index) < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: no pool %d is present", errPoolNotFound, index)
+	}
+	switch e.State {
+	case erasure.PoolDecommissioning:
+		m.mu.Unlock()
+		return nil
+	case erasure.PoolDecommissioned:
+		m.mu.Unlock()
+		return fmt.Errorf("%w: pool %d is already decommissioned; remove its drives from the command line", errPoolState, index)
+	}
+	active := 0
+	for _, o := range m.reg.Pools {
+		if o.State == erasure.PoolActive && m.position(o.Index) >= 0 {
+			active++
+		}
+	}
+	if active < 2 {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: pool %d is the last pool taking data; add a pool first", errPoolState, index)
+	}
+	e.State = erasure.PoolDecommissioning
+	e.Decommission = &erasure.DecommissionInfo{Started: time.Now().UTC()}
+	m.layer.SetDraining(m.position(index), true)
+	if err := m.saveLocked(ctx); err != nil {
+		e.State, e.Decommission = erasure.PoolActive, nil
+		m.layer.SetDraining(m.position(index), false)
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	m.log.Info("pool decommission started", "pool", index)
+	m.run(index)
+	return nil
+}
+
+// Cancel stops a decommission: the pool takes new data again (the keys
+// moved stay where they are).
+func (m *poolManager) Cancel(ctx context.Context, index int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.reg.Entry(index)
+	if e == nil || e.State != erasure.PoolDecommissioning {
+		return fmt.Errorf("%w: pool %d is not being decommissioned", errPoolState, index)
+	}
+	if c := m.cancel[index]; c != nil {
+		c()
+		delete(m.cancel, index)
+	}
+	e.State = erasure.PoolActive
+	if p := m.position(index); p >= 0 {
+		m.layer.SetDraining(p, false)
+	}
+	m.log.Info("pool decommission canceled", "pool", index)
+	return m.saveLocked(ctx)
+}
+
+var (
+	errPoolNotFound = admin.ErrNoSuchPool
+	errPoolState    = admin.ErrPoolConflict
+)
+
+// poolsAdmin adapts the pool manager to the admin API.
+type poolsAdmin struct{ m *poolManager }
+
+func (p poolsAdmin) Status(ctx context.Context) any { return p.m.Status(ctx) }
+func (p poolsAdmin) Decommission(ctx context.Context, index int) error {
+	return p.m.Decommission(ctx, index)
+}
+func (p poolsAdmin) Cancel(ctx context.Context, index int) error { return p.m.Cancel(ctx, index) }
+
+// run drains pool index in the background.
+func (m *poolManager) run(index int) {
+	m.mu.Lock()
+	base := m.base
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	m.cancel[index] = cancel
+	m.mu.Unlock()
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer cancel()
+		m.mu.Lock()
+		e := m.reg.Entry(index)
+		d := *e.Decommission
+		m.mu.Unlock()
+		from := storage.DrainProgress{Bucket: d.Bucket, After: d.After, Pass: d.Pass, Moved: d.Moved, Bytes: d.Bytes}
+		report := func(p storage.DrainProgress) error {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			e := m.reg.Entry(index)
+			if e.State != erasure.PoolDecommissioning {
+				return context.Canceled
+			}
+			e.Decommission.Bucket, e.Decommission.After, e.Decommission.Pass = p.Bucket, p.After, p.Pass
+			e.Decommission.Moved, e.Decommission.Bytes, e.Decommission.Failed = p.Moved, p.Bytes, p.Failed
+			e.Decommission.LastError, e.Decommission.Uploads = p.Err, p.Uploads
+			return m.saveLocked(ctx)
+		}
+		pos := m.position(index)
+		pr, err := m.layer.DrainPool(ctx, pos, from, report)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				m.log.Error("pool decommission stopped; it resumes at the next start", "pool", index, "err", err)
+			}
+			return
+		}
+		m.mu.Lock()
+		e = m.reg.Entry(index)
+		e.State = erasure.PoolDecommissioned
+		e.Decommission.Finished = time.Now().UTC()
+		e.Decommission.Bucket, e.Decommission.After = "", ""
+		err = m.saveLocked(ctx)
+		delete(m.cancel, index)
+		m.mu.Unlock()
+		if err != nil {
+			m.log.Error("save pools.json", "err", err)
+		}
+		m.handOverState(index)
+		m.log.Info("pool decommissioned: remove its drives from the command line and restart",
+			"pool", index, "moved", pr.Moved, "bytes", pr.Bytes)
+	}()
+}
+
+// handOverState copies the server state kept on the first drive
+// (.pinion.sys: IAM, configuration, event queues) to the first drive of the
+// next pool when the first drive belongs to the decommissioned pool, so
+// that the server finds it there once the pool's drives are removed.
+func (m *poolManager) handOverState(index int) {
+	if len(m.roots) == 0 {
+		return
+	}
+	var from, to string
+	for _, r := range m.runs {
+		if r.entry == nil || r.start >= len(m.roots) {
+			continue
+		}
+		if r.start == 0 && r.entry.Index == index {
+			from = m.roots[0]
+		} else if to == "" && r.entry.Index != index && r.entry.State == erasure.PoolActive {
+			to = m.roots[r.start]
+		}
+	}
+	if from == "" || to == "" {
+		return
+	}
+	src, dst := filepath.Join(from, ".pinion.sys"), filepath.Join(to, ".pinion.sys")
+	skip := map[string]bool{"format.json": true, "pools.json": true, "tmp": true}
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if rel == "." {
+			return nil
+		}
+		if top := filepath.ToSlash(rel); skip[top] {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		return copyFile(p, filepath.Join(dst, rel))
+	})
+	if err != nil {
+		m.log.Error("copy the server state to the next pool; copy .pinion.sys/config by hand before removing the drives", "from", src, "to", dst, "err", err)
+		return
+	}
+	m.log.Info("server state copied to the next pool", "from", src, "to", dst)
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(dst + ".tmp")
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(dst+".tmp", dst)
+}
+
+// stop waits for the decommission workers after the context ended.
+func (m *poolManager) stop() { m.wg.Wait() }

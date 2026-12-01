@@ -16,8 +16,17 @@ import (
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
-// FormatVersion is the format.json version of erasure-coded drives.
-const FormatVersion = 3
+// FormatVersion is the newest format.json version of erasure-coded drives
+// this build reads. A deployment with one pool writes v3; one with several
+// pools writes v4 on every drive (and pools.json), so that older builds,
+// which know one pool only, refuse to start instead of misplacing keys.
+const FormatVersion = 4
+
+// Format versions written.
+const (
+	formatOnePool = 3
+	formatPools   = 4
+)
 
 const formatPath = ".pinion.sys/format.json"
 
@@ -58,6 +67,8 @@ var ErrMinIOData = errors.New("a drive contains MinIO data (.minio.sys); Pinion 
 type PoolFormat struct {
 	DeploymentID string
 	Layout       Layout
+	Pool         int // index of the pool in the deployment
+	Version      int // format version of the drives
 	// Fresh lists drives (pool-wide index) that were formatted now because
 	// they were empty, e.g. replaced disks. They need healing.
 	Fresh []int
@@ -123,6 +134,14 @@ type PoolOptions struct {
 	// CanFormat allows formatting a fresh pool (in a distributed pool only
 	// the first node does, the others wait for its format).
 	CanFormat bool
+	// Pool is the index of the pool in the deployment, recorded in the
+	// formats of a fresh pool (0 for the first pool).
+	Pool int
+	// DeploymentID is the deployment a fresh pool joins (empty: a new
+	// deployment).
+	DeploymentID string
+	// Version is the format version of a fresh pool (0: v3, one pool).
+	Version int
 }
 
 // LoadPool reads or initializes the formats of a pool of drives split into
@@ -183,7 +202,7 @@ func LoadPoolOptions(ctx context.Context, drives []drive.Drive, setSize, parity 
 		if !o.CanFormat {
 			return nil, fmt.Errorf("%w: the drives are empty; waiting for the first node to format the pool", ErrWaitForDrives)
 		}
-		return freshPool(ctx, drives, setSize, parity)
+		return freshPool(ctx, drives, setSize, parity, o)
 	}
 	// At least half of the drives must agree (drives with another layout are
 	// rejected below, so half cannot be outvoted).
@@ -205,7 +224,7 @@ func LoadPoolOptions(ctx context.Context, drives []drive.Drive, setSize, parity 
 		return nil, fmt.Errorf("the drives were formatted as %d set(s) of %d drives, but %d drives in sets of %d were given",
 			len(lay.Sets), len(lay.Sets[0]), n, setSize)
 	}
-	pf.DeploymentID, pf.Layout = ref.DeploymentID, *lay
+	pf.DeploymentID, pf.Layout, pf.Pool, pf.Version = ref.DeploymentID, *lay, ref.Pool, ref.Version
 	where := map[string][2]int{}
 	for s, ids := range lay.Sets {
 		for p, id := range ids {
@@ -232,8 +251,8 @@ func LoadPoolOptions(ctx context.Context, drives []drive.Drive, setSize, parity 
 			}
 		default:
 			// An empty drive at a known position: a replaced disk.
-			f := Format{Format: "pinion", Version: FormatVersion, DeploymentID: ref.DeploymentID,
-				DriveID: lay.Sets[s][p], Set: s, Drive: p, Created: time.Now().UTC(), Erasure: lay}
+			f := Format{Format: "pinion", Version: ref.Version, DeploymentID: ref.DeploymentID,
+				DriveID: lay.Sets[s][p], Pool: ref.Pool, Set: s, Drive: p, Created: time.Now().UTC(), Erasure: lay}
 			if err := writeFormat(ctx, drives[i], f); err != nil {
 				return nil, fmt.Errorf("format replaced drive %s: %w", drives[i], err)
 			}
@@ -244,8 +263,12 @@ func LoadPoolOptions(ctx context.Context, drives []drive.Drive, setSize, parity 
 	return pf, nil
 }
 
-func freshPool(ctx context.Context, drives []drive.Drive, setSize, parity int) (*PoolFormat, error) {
+func freshPool(ctx context.Context, drives []drive.Drive, setSize, parity int, o PoolOptions) (*PoolFormat, error) {
 	n := len(drives)
+	version := o.Version
+	if version == 0 {
+		version = formatOnePool
+	}
 	lay := &Layout{Parity: parity}
 	for s := 0; s < n/setSize; s++ {
 		ids := make([]string, setSize)
@@ -254,18 +277,21 @@ func freshPool(ctx context.Context, drives []drive.Drive, setSize, parity int) (
 		}
 		lay.Sets = append(lay.Sets, ids)
 	}
-	dep := topology.NewID()
+	dep := o.DeploymentID
+	if dep == "" {
+		dep = topology.NewID()
+	}
 	now := time.Now().UTC()
 	for i, d := range drives {
 		s, p := i/setSize, i%setSize
-		f := Format{Format: "pinion", Version: FormatVersion, DeploymentID: dep, DriveID: lay.Sets[s][p],
-			Set: s, Drive: p, Created: now, Erasure: lay}
+		f := Format{Format: "pinion", Version: version, DeploymentID: dep, DriveID: lay.Sets[s][p],
+			Pool: o.Pool, Set: s, Drive: p, Created: now, Erasure: lay}
 		if err := writeFormat(ctx, d, f); err != nil {
 			return nil, fmt.Errorf("format %s: %w", d, err)
 		}
 	}
 	setIdentities(drives, lay, setSize)
-	return &PoolFormat{DeploymentID: dep, Layout: *lay}, nil
+	return &PoolFormat{DeploymentID: dep, Layout: *lay, Pool: o.Pool, Version: version}, nil
 }
 
 // identifier is implemented by drives that can verify their identity.

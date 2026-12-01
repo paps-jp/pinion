@@ -266,6 +266,10 @@ func runServer(a *App, args []string) error {
 	if len(drives) == 0 {
 		drives = splitList(a.env("PINION_VOLUMES", "MINIO_VOLUMES"))
 	}
+	groups, err := driveGroups(drives)
+	if err != nil {
+		return usagef("%v", err)
+	}
 	drives, err = topology.ExpandEllipses(drives)
 	if err != nil {
 		return usagef("%v", err)
@@ -376,7 +380,7 @@ func runServer(a *App, args []string) error {
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
 		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, KMSPlugin: a.env("PINION_KMS_PLUGIN"),
-		Drives: drives, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
+		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
@@ -494,7 +498,14 @@ func (a *App) printBanner(inst *server.Instance, url, consoleURL, user, pass, cr
 		fmt.Fprintf(w, "  Console    : %s\n", consoleURL)
 	}
 	if e := inst.Erasure; e != nil {
-		fmt.Fprintf(w, "  Data       : %d drives, %d set(s) of %d, EC:%d (%s ...)\n", len(inst.Drives), e.Sets, e.SetSize, e.Parity, inst.Drive)
+		if len(e.Pools) > 0 {
+			fmt.Fprintf(w, "  Data       : %d drives in %d pools, %d set(s) (%s ...)\n", len(inst.Drives), len(e.Pools), e.Sets, inst.Drive)
+			for _, p := range e.Pools {
+				fmt.Fprintf(w, "  Pool %-6d: %d drives, %d set(s) of %d, EC:%d, %s\n", p.Index, p.Drives, p.Sets, p.SetSize, p.Parity, p.State)
+			}
+		} else {
+			fmt.Fprintf(w, "  Data       : %d drives, %d set(s) of %d, EC:%d (%s ...)\n", len(inst.Drives), e.Sets, e.SetSize, e.Parity, inst.Drive)
+		}
 		for _, d := range e.FreshDrives {
 			fmt.Fprintf(w, "  New drive  : %s (empty; formatted as a replacement, needs healing)\n", d)
 		}
@@ -603,6 +614,32 @@ func metricsAuth(typ, token string) string {
 		return "bearer"
 	}
 	return ""
+}
+
+// driveGroups returns the number of drives of each argument group: an
+// argument with an ellipsis is a group, consecutive plain arguments form
+// one. Drives of a group beyond the existing pools become a new pool.
+func driveGroups(args []string) ([]int, error) {
+	var out []int
+	plain := false
+	for _, a := range args {
+		exp, err := topology.ExpandEllipses([]string{a})
+		if err != nil {
+			return nil, err
+		}
+		if len(exp) == 1 && exp[0] == a {
+			if plain {
+				out[len(out)-1]++
+				continue
+			}
+			plain = true
+			out = append(out, 1)
+			continue
+		}
+		plain = false
+		out = append(out, len(exp))
+	}
+	return out, nil
 }
 
 // notifyTargets reads webhook targets from PINION_NOTIFY_WEBHOOK_* (and the

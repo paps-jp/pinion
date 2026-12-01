@@ -112,6 +112,7 @@ MinIO から移るときに知っておくべき違いです。
 - **Signature Version 2**：使えません。2019 年以降の AWS でも使えない方式です。POST Object のポリシーの署名だけは、フォームを作る既存のライブラリのために V2 も受け付けます。
 - **Transition**：ストレージクラスの移行（別の階層やクラウドへの移動）はありません。ライフサイクルは Expiration 系のルールだけが効きます。
 - **`mc admin`**：MinIO の管理 API には対応していません。ユーザー・ポリシー・修復などの管理は `pinion admin` で行います（`mc` の S3 操作は、minio-go でテストしているので動くはずですが、CI では確かめていません）。
+- **プール**：プールの追加（`minio server /data{1...4} /data{5...8}` の形）と撤去（`pinion admin pool decommission`）は、1 台のサーバーで使えます。プール間の容量をならす機能はなく、分散構成にはまだ 2 つ目のプールを足せません（[分散構成](/distributed/#プールで容量を増やす)）。
 - **レプリケーション**：一方向・非同期のバケットレプリケーションだけです。MinIO のサイトレプリケーションと双方向のレプリケーションはありません。
 - **STS と認証**：AssumeRole と AssumeRoleWithWebIdentity に対応しています。LDAP と AssumeRoleWithClientGrants には対応していません。
 - **Web Console**：同じ `:9001` で開きますが、画面は MinIO とは別物です。

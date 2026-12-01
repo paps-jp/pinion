@@ -112,6 +112,7 @@ Differences to know about when coming from MinIO:
 - **Signature Version 2**: not accepted; AWS has not accepted it since 2019 either. Only POST Object policies may be signed with V2, for existing form-building libraries.
 - **Transition**: storage class transitions (moving data to another tier or a cloud) are not supported. Only the expiration rules of a lifecycle take effect.
 - **`mc admin`**: MinIO's admin API is not supported. Manage users, policies, healing and so on with `pinion admin`. (`mc`'s S3 operations should work, as Pinion is tested with minio-go, but they are not checked in CI.)
+- **Pools**: adding a pool (`minio server /data{1...4} /data{5...8}`) and decommissioning one (`pinion admin pool decommission`) work on a single server; rebalancing between pools is not available, and a distributed deployment cannot get a second pool yet ([Distributed deployments](/distributed/#grow-with-pools)).
 - **Replication**: one-way, asynchronous bucket replication only. MinIO's site replication and active-active (two-way) replication are not available.
 - **STS and identity**: AssumeRole and AssumeRoleWithWebIdentity are supported. LDAP and AssumeRoleWithClientGrants are not.
 - **Web console**: it opens on the same `:9001`, but it is Pinion's own console and looks different from MinIO's.
