@@ -89,12 +89,100 @@ message DecryptResponse {
   bytes plaintext = 1;
 }
 
+// search/v1 (gRPC plugins only): index the contents of objects and find
+// them (pinion search 'text:...'). Pinion reads the objects of the buckets
+// where text search is enabled and sends their contents; the plugin never
+// reads objects itself and holds no credentials. The plugin must not log
+// search terms.
+message IndexItem {
+  string bucket = 1;
+  string key = 2;
+  string version_id = 3;
+  string etag = 4;
+  string content_type = 5;
+  int64 size = 6;
+  int64 modified_unix_nano = 7;
+  bytes body = 8;                  // the whole object (unless removed or skipped)
+  bool removed = 9;                // the key has no current version any more
+  string skipped = 10;             // non-empty: the body is not sent (too-large, encrypted)
+}
+
+message IndexRequest {
+  repeated IndexItem items = 1;    // in the order Pinion read them; a later item wins
+  map<string, string> config = 2;
+  // Set when the items come from listing a bucket (backfill): the plugin
+  // stores the cursor with the items, so a backfill resumes after a restart
+  // and starts over when the index is lost.
+  string backfill_bucket = 3;
+  string backfill_after = 4;       // the last key listed
+  bool backfill_done = 5;
+}
+
+message IndexResponse {
+  string error = 1;                // non-empty: the items are sent again later
+}
+
+message SearchTextRequest {
+  string bucket = 1;
+  string term = 2;                 // one text: term as typed; the plugin normalizes it
+  int32 limit = 3;                 // at most this many candidates
+  string after = 4;                // only keys after this one
+  repeated string keys = 5;        // non-empty: only check these keys
+  map<string, string> config = 6;
+}
+
+message TextCandidate {
+  string key = 1;
+  string version_id = 2;
+  string etag = 3;                 // of the indexed version
+  repeated string fields = 4;      // where the term appears: title, heading, description, alt, body
+}
+
+message SearchTextResponse {
+  repeated TextCandidate candidates = 1; // in key order
+  bool truncated = 2;              // more candidates follow the last one
+  string error = 3;                // non-empty: the term cannot be searched (never echoes the term)
+  string hint = 4;
+}
+
+message IndexStatusRequest {
+  string bucket = 1;               // empty: every bucket the plugin has an index of
+}
+
+message SkipCount {
+  string reason = 1;
+  int64 count = 2;
+}
+
+message BucketIndexStatus {
+  string bucket = 1;
+  int64 objects = 2;               // objects whose contents are indexed
+  int64 skipped = 3;               // objects not indexed
+  repeated SkipCount skip_reasons = 4;
+  string backfill_after = 5;
+  bool backfill_done = 6;
+  int64 updated_unix_nano = 7;
+  int64 disk_bytes = 8;
+}
+
+message IndexStatusResponse {
+  repeated BucketIndexStatus buckets = 1;
+}
+
+message DropIndexRequest {
+  string bucket = 1;
+}
+
+message DropIndexResponse {
+  string error = 1;
+}
+
 message InfoRequest {}
 
 message InfoResponse {
   string name = 1;
   string version = 2;
-  repeated string apis = 3;        // hook/v1, transform/v1, event-target/v1, kms/v1
+  repeated string apis = 3;        // hook/v1, transform/v1, event-target/v1, kms/v1, search/v1
 }
 
 service Plugin {
@@ -104,4 +192,8 @@ service Plugin {
   rpc OnEvents(EventRequest) returns (EventResponse);
   rpc GenerateKey(GenerateKeyRequest) returns (GenerateKeyResponse);
   rpc Decrypt(DecryptRequest) returns (DecryptResponse);
+  rpc IndexObjects(IndexRequest) returns (IndexResponse);
+  rpc SearchText(SearchTextRequest) returns (SearchTextResponse);
+  rpc IndexStatus(IndexStatusRequest) returns (IndexStatusResponse);
+  rpc DropIndex(DropIndexRequest) returns (DropIndexResponse);
 }

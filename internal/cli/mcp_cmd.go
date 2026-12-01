@@ -208,10 +208,15 @@ func runSearch(a *App, args []string) error {
 	}
 	query := strings.Join(pos[1:], " ")
 	after, found, scanned := "", 0, 0
+	warned := false
 	for {
 		res, err := t.c.Search(a.Ctx, t.Bucket, query, n-found, after)
 		if err != nil {
 			return err
+		}
+		if len(res.Indexing) > 0 && !warned && !a.JSON {
+			warned = true
+			fmt.Fprintf(a.Stderr, "Still indexing the contents of %s: text: results may be incomplete (pinion search-text status).\n", strings.Join(res.Indexing, ", "))
 		}
 		scanned += res.Scanned
 		for _, o := range res.Objects {
@@ -220,7 +225,11 @@ func runSearch(a *App, args []string) error {
 				a.printJSON(a.Stdout, o)
 				continue
 			}
-			fmt.Fprintf(a.Stdout, "%s  %8s  %s/%s\n", o.Modified.Local().Format(time.DateTime), humanSize(o.Size), o.Bucket, o.Key)
+			in := ""
+			if len(o.TextFields) > 0 {
+				in = "  (" + strings.Join(o.TextFields, ", ") + ")"
+			}
+			fmt.Fprintf(a.Stdout, "%s  %8s  %s/%s%s\n", o.Modified.Local().Format(time.DateTime), humanSize(o.Size), o.Bucket, o.Key, in)
 		}
 		if !res.Truncated || res.Next == "" || (!*all && found >= n) {
 			if !a.JSON {

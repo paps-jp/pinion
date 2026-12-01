@@ -39,6 +39,10 @@ type Target struct {
 	Postgres      *PostgresTarget      `json:"postgresql,omitempty"`
 	// Deliver sends the S3 event JSON to an event-target/v1 plugin.
 	Deliver func(ctx context.Context, payload []byte) error `json:"-"`
+	// Subscribe, when set, makes the target internal: it receives every
+	// event of the buckets it returns true for, whatever their notification
+	// configuration says, and bucket configurations cannot name it.
+	Subscribe func(bucket string) bool `json:"-"`
 }
 
 func (t Target) kind() string {
@@ -246,8 +250,10 @@ func (n *Notifier) Known() map[string]bool {
 	}
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	for id := range n.targets {
-		out[id] = true
+	for id, w := range n.targets {
+		if w.t.Subscribe == nil {
+			out[id] = true
+		}
 	}
 	return out
 }
@@ -321,9 +327,23 @@ func (n *Notifier) Emit(ctx context.Context, e ext.Event) {
 	}
 	n.mu.RLock()
 	none := len(n.targets) == 0
+	var subs []*worker
+	for _, w := range n.targets {
+		if w.t.Subscribe != nil {
+			subs = append(subs, w)
+		}
+	}
 	n.mu.RUnlock()
 	if none {
 		return
+	}
+	for _, w := range subs {
+		if !w.t.Subscribe(e.Bucket) {
+			continue
+		}
+		if err := w.enqueue(n.message(e, "")); err != nil {
+			n.o.Log.Error("enqueue event", "target", w.t.ID, "err", err)
+		}
 	}
 	cfg, err := n.o.Layer.GetBucketConfig(ctx, e.Bucket)
 	if err != nil || len(cfg.Notification) == 0 {
@@ -335,7 +355,7 @@ func (n *Notifier) Emit(ctx context.Context, e ext.Event) {
 	}
 	for _, m := range c.Match(e.Name, e.Key) {
 		w, ok := n.target(m[1])
-		if !ok {
+		if !ok || w.t.Subscribe != nil {
 			continue
 		}
 		msg := n.message(e, m[0])

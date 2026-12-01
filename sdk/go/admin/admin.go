@@ -128,6 +128,7 @@ type SearchHit struct {
 	ContentType string            `json:"contentType"`
 	Tags        map[string]string `json:"tags"`
 	Meta        map[string]string `json:"meta"`
+	TextFields  []string          `json:"textFields"` // where text: terms appear
 }
 
 // SearchResult is one page of matches.
@@ -139,8 +140,23 @@ type SearchResult struct {
 }
 
 // Search finds objects by metadata (bucket "" for every bucket the key may
-// list), e.g. `tag.project=x AND size>1GB AND modified<7d`.
+// list), e.g. `tag.project=x AND size>1GB AND modified<7d`. Queries with
+// text: terms (object contents) are sent in a POST body, never in the URL.
 func (c *Client) Search(ctx context.Context, bucket, query string, limit int, after string) (SearchResult, error) {
+	var out SearchResult
+	if HasTextTerm(query) {
+		body := map[string]any{"q": query}
+		if bucket != "" {
+			body["bucket"] = bucket
+		}
+		if limit > 0 {
+			body["limit"] = limit
+		}
+		if after != "" {
+			body["after"] = after
+		}
+		return out, c.Do(ctx, http.MethodPost, "/search", body, &out)
+	}
 	q := url.Values{"q": {query}}
 	if bucket != "" {
 		q.Set("bucket", bucket)
@@ -151,9 +167,12 @@ func (c *Client) Search(ctx context.Context, bucket, query string, limit int, af
 	if after != "" {
 		q.Set("after", after)
 	}
-	var out SearchResult
 	return out, c.Do(ctx, http.MethodGet, "/search?"+q.Encode(), nil, &out)
 }
+
+// HasTextTerm reports whether a search query may contain a text: term
+// (such queries must not be put in a URL).
+func HasTextTerm(query string) bool { return strings.Contains(strings.ToLower(query), "text:") }
 
 // Approval is a planned agent write waiting for a person.
 type Approval struct {

@@ -75,7 +75,9 @@ Design rationale and roadmap: `docs/design-study.md`.
 | `internal/plugin` | plugin manifest validation |
 | `internal/mcp` | MCP server (stdio and Streamable HTTP at `/pinion/mcp`); the tools (`tools.go`) are shared by the CLI and the server. Write tools are `WriteOp`s: Plan with the agent's rights, Exec only after a person approves |
 | `internal/approval` | approval requests that gate agent writes (expiry, rate limits, audit); stored sealed in the drive roots or the Raft metadata |
-| `internal/search` | metadata search: query language (`tag.x=y size>1GB modified<7d key^p/`) and the runner over the in-memory listing index |
+| `internal/search` | metadata search: query language (`tag.x=y size>1GB modified<7d key^p/ text:WORD`) and the runner over the in-memory listing index; `text:` terms are answered by a `TextSource` |
+| `internal/textindex` | text search of contents: per-bucket enablement (bucket config `textIndex`), the queued feed of object contents to the search/v1 plugin, backfill, and the `TextSource` for `text:` |
+| `plugins/search-text` | `pinion-search-text`, the bundled search/v1 plugin (separate module, standard library only): extraction, N-gram index (`.ngp`), `pinion search-text` CLI; `cd plugins/search-text && go test ./...` |
 | `internal/ext` | extension points (backend registry, event sinks) — experimental |
 | `internal/s3err` | S3 error codes with machine-readable hints |
 | `internal/client` | minimal S3 client used by the CLI |
@@ -90,6 +92,7 @@ go test -race ./...        # needs cgo; on Windows run it in Docker (golang imag
 gofmt -l .                 # must print nothing
 docker build -t pinion:dev .
 (cd sdk/go && go test ./...)   # Go SDK (separate module); sdk/ts: npm test; sdk/rust: cargo test
+(cd plugins/search-text && go test ./...)   # bundled text search plugin (separate module)
 scripts/s3-tests.sh        # ceph/s3-tests in Docker; update docs/compat.md with the result
 go test -run '^$' -bench . -benchmem -count 6 ./internal/erasure/ ./internal/auth/ ./internal/storage/disk/ ./internal/storage/erasure/ ./internal/s3/
 scripts/bench.sh           # warp load test in Docker (DRIVES=4 for an erasure set); see docs/performance.md

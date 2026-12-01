@@ -9,6 +9,11 @@
 // Terms are FIELD OP VALUE; terms next to each other are joined with AND;
 // OR, NOT (or a leading -) and parentheses combine them. A bare word
 // matches keys that contain it.
+//
+// text:WORD (or text:"two words") matches objects whose contents hold the
+// words. It needs a text search plugin (search/v1) and a bucket where text
+// search is enabled; the runner asks the plugin for every text term and
+// combines the answers with the other conditions.
 package search
 
 import (
@@ -31,9 +36,65 @@ type Query struct {
 // String returns the source text.
 func (q *Query) String() string { return q.src }
 
-// Match reports whether an object matches at time now.
+// Match reports whether an object matches at time now. Text terms do not
+// match (Match is for queries without text terms; see HasText).
 func (q *Query) Match(oi storage.ObjectInfo, now time.Time) bool {
-	return q.root == nil || q.root.match(oi, now)
+	return q.root == nil || q.root.match(oi, &env{now: now})
+}
+
+// HasText reports whether the query has text: terms.
+func (q *Query) HasText() bool { return len(q.texts()) > 0 }
+
+// texts returns the text conditions in source order.
+func (q *Query) texts() []*cond {
+	var out []*cond
+	var walk func(n node)
+	walk = func(n node) {
+		switch x := n.(type) {
+		case *cond:
+			if x.field == fText {
+				out = append(out, x)
+			}
+		case andNode:
+			for _, m := range x {
+				walk(m)
+			}
+		case orNode:
+			for _, m := range x {
+				walk(m)
+			}
+		case notNode:
+			walk(x.n)
+		}
+	}
+	walk(q.root)
+	return out
+}
+
+// driver returns a text condition every match satisfies (the query is it,
+// or an AND that has it directly), so a search can walk its candidates
+// instead of the whole bucket; nil if there is none.
+func (q *Query) driver() *cond {
+	switch x := q.root.(type) {
+	case *cond:
+		if x.field == fText {
+			return x
+		}
+	case andNode:
+		for _, m := range x {
+			if c, ok := m.(*cond); ok && c.field == fText {
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+// env is what conditions are evaluated against besides the object.
+type env struct {
+	now time.Time
+	// text reports whether the object's contents hold a text term.
+	text func(c *cond) bool
 }
 
 // Prefix returns a key prefix every match has ("" if none), so a search
@@ -55,32 +116,32 @@ func (e *Error) Error() string {
 }
 
 type node interface {
-	match(oi storage.ObjectInfo, now time.Time) bool
+	match(oi storage.ObjectInfo, e *env) bool
 }
 
 type andNode []node
 type orNode []node
 type notNode struct{ n node }
 
-func (a andNode) match(oi storage.ObjectInfo, now time.Time) bool {
+func (a andNode) match(oi storage.ObjectInfo, e *env) bool {
 	for _, n := range a {
-		if !n.match(oi, now) {
+		if !n.match(oi, e) {
 			return false
 		}
 	}
 	return true
 }
 
-func (o orNode) match(oi storage.ObjectInfo, now time.Time) bool {
+func (o orNode) match(oi storage.ObjectInfo, e *env) bool {
 	for _, n := range o {
-		if n.match(oi, now) {
+		if n.match(oi, e) {
 			return true
 		}
 	}
 	return false
 }
 
-func (n notNode) match(oi storage.ObjectInfo, now time.Time) bool { return !n.n.match(oi, now) }
+func (n notNode) match(oi storage.ObjectInfo, e *env) bool { return !n.n.match(oi, e) }
 
 // ---------------------------------------------------------------- parser
 
@@ -326,6 +387,7 @@ const (
 	fTag
 	fMeta
 	fBucket
+	fText
 )
 
 type cond struct {
@@ -369,12 +431,20 @@ func newCond(fieldName, op, val string, pos int) (node, error) {
 		c.val = strings.Trim(val, `"`)
 	case lf == "bucket":
 		c.field = fBucket
+	case lf == "text":
+		c.field = fText
+		if op != ":" {
+			return nil, &Error{Pos: pos, Msg: "text supports : only (text:WORD or text:\"two words\")"}
+		}
+		if textLength(val) < 2 {
+			return nil, &Error{Pos: pos, Msg: "a text: term needs at least 2 letters or digits"}
+		}
 	case strings.HasPrefix(lf, "tag."):
 		c.field, c.name = fTag, fieldName[4:]
 	case strings.HasPrefix(lf, "meta."):
 		c.field, c.name = fMeta, strings.ToLower(fieldName[5:])
 	default:
-		return nil, &Error{Pos: pos, Msg: fmt.Sprintf("unknown field %q; use key, size, modified, type, etag, bucket, tag.NAME or meta.NAME", fieldName)}
+		return nil, &Error{Pos: pos, Msg: fmt.Sprintf("unknown field %q; use key, size, modified, type, etag, bucket, text, tag.NAME or meta.NAME", fieldName)}
 	}
 	if (c.field == fTag || c.field == fMeta) && c.name == "" {
 		return nil, &Error{Pos: pos, Msg: "a tag or metadata name is missing (tag.NAME, meta.NAME)"}
@@ -390,8 +460,11 @@ func newCond(fieldName, op, val string, pos int) (node, error) {
 	return c, nil
 }
 
-func (c *cond) match(oi storage.ObjectInfo, now time.Time) bool {
+func (c *cond) match(oi storage.ObjectInfo, e *env) bool {
+	now := e.now
 	switch c.field {
+	case fText:
+		return e.text != nil && e.text(c)
 	case fKey:
 		return cmpString(oi.Key, c.op, c.val, false)
 	case fBucket:
@@ -600,6 +673,18 @@ func parseTime(s string) (time.Time, bool, error) {
 		return t, false, nil
 	}
 	return time.Time{}, false, fmt.Errorf("bad time")
+}
+
+// textLength counts the letters, digits and marks of a text term (what a
+// text search plugin indexes; spaces and punctuation are not).
+func textLength(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
+			n++
+		}
+	}
+	return n
 }
 
 // ---------------------------------------------------------------- planning

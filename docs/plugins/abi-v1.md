@@ -8,6 +8,7 @@ Pinion runs plugins in two runtimes: **WASM** (in its own interpreter, sandboxed
 | `transform/v1` | Rewrites an object while it is downloaded (`GET ...?x-pinion-transform=NAME`) | `pinion_transform` | `Transform` |
 | `event-target/v1` | Receives bucket notifications (`arn:pinion:sqs::NAME:plugin`) | `pinion_event` | `OnEvents` |
 | `kms/v1` | Issues and opens the keys of encrypted objects (`PINION_KMS_PLUGIN=NAME`) | — | `GenerateKey`, `Decrypt` |
+| `search/v1` | Indexes the contents of objects and answers `text:` searches (`pinion search ... 'text:WORD'`); Pinion ships one, `pinion-search-text` | — | `IndexObjects`, `SearchText`, `IndexStatus`, `DropIndex` |
 
 ## SDKs and tools
 
@@ -80,6 +81,17 @@ Pinion starts `entry` with the environment variables `PINION_PLUGIN_TOKEN`, `PIN
 
 Methods a plugin does not implement answer `UNIMPLEMENTED`. `grpc.health.v1.Health/Check` is called every 15 seconds; a plugin that exits or stays unhealthy is restarted (backoff 1–30 s). After 5 failed calls in a row, Pinion stops calling the plugin for 30 seconds (circuit breaker); writes are then denied (`fail-closed`) or allowed (`fail-open`).
 
+## search/v1
+
+A text search plugin keeps an index of the buckets where text search is enabled (`pinion search-text enable ALIAS/BUCKET`, or `PUT /pinion/admin/v1/text-index/BUCKET`). It never reads objects and receives no credentials: Pinion reads the objects and sends their contents.
+
+- `IndexObjects` carries objects (key, version, ETag, content type, size, time and the whole body), removals (`removed`) and objects whose body is not sent (`skipped`: `too-large` above 50 MiB, `encrypted`). A later item for the same key wins. Pinion sends every change of an enabled bucket through its event queue (so changes made while the plugin is down are sent later), and the objects that existed before with a *backfill*: listing pages with `backfill_bucket`, `backfill_after` (the last key) and `backfill_done`. The plugin stores the cursor with the items; when `IndexStatus` reports an unfinished backfill (a lost or rebuilt index), Pinion continues it, so an index can always be rebuilt from the objects.
+- `SearchText` gets one `text:` term as typed (the plugin normalizes it) and returns candidates in key order after `after` (or among `keys`). Pinion combines the terms with the other conditions, drops candidates whose ETag is not the current one, and returns only objects the caller may read (`s3:GetObject`).
+- A term the plugin cannot search is answered with `error` and `hint` (shown to the caller); `error` must not repeat the term. **A plugin must never log search terms.**
+- `DropIndex` discards a bucket's index (text search disabled).
+
+Pinion gives every gRPC plugin a data directory, `PINION_PLUGIN_DATA_DIR` (`<drive>/.pinion.sys/plugin-data/<name>`). Plugins shipped with Pinion are loaded from `plugins/` next to the `pinion` executable (`PINION_BUNDLED_PLUGINS_DIR`; `PINION_BUNDLED_PLUGINS=off` loads none; a plugin of the same name in `PINION_PLUGINS_DIR` replaces the bundled one); their executables may sit next to `pinion`.
+
 ## Behaviour on errors
 
 | Extension point | The plugin fails or times out |
@@ -88,3 +100,4 @@ Methods a plugin does not implement answer `UNIMPLEMENTED`. `grpc.health.v1.Heal
 | `transform/v1` | The GET fails with `TransformFailed` |
 | `event-target/v1` | The delivery is retried, then moved to the dead-letter queue (`pinion events retry`) |
 | `kms/v1` | Writes and reads of objects encrypted by the plugin fail |
+| `search/v1` | Searches with `text:` fail with `SearchUnavailable` (other searches are not affected); changes stay queued and are sent again (after repeated failures they go to the dead-letter queue: `pinion events retry ALIAS --target text-index`) |

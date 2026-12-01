@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package ngram
+
+import (
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNormalize(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Ｈｅｌｌｏ　Ｗｏｒｌｄ", "hello world"},
+		{"ｶﾞｷﾞｸﾞ ﾊﾟﾋﾟ", "がぎぐ ぱぴ"},
+		{"カタカナ", "かたかな"},
+		{"が", "が"},
+		{"ヴ", "ゔ"},
+		{"請求書、2026年！", "請求書 2026年 "},
+		{"a\nb", "a\nb"},
+		{"a \n b", "a\nb"},
+		{"  lead", "lead"},
+	} {
+		if got := string(Normalize(c.in)); got != c.want {
+			t.Errorf("Normalize(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestQueryShort(t *testing.T) {
+	for _, term := range []string{"", "東", "a", "東 京", "!!"} {
+		if q := Query(term); len(q) != 0 {
+			t.Errorf("Query(%q) = %v, want none", term, q)
+		}
+	}
+	for _, term := range []string{"東京", "ab", "a b", "請求書", "invoice total", "2026年"} {
+		if q := Query(term); len(q) == 0 {
+			t.Errorf("Query(%q) is empty", term)
+		}
+	}
+}
+
+func TestQueryReduces(t *testing.T) {
+	// A 3-character CJK run needs only its 3-window, a word pair only the
+	// pair.
+	if n := len(Query("請求書")); n != 1 {
+		t.Errorf("請求書: %d tokens, want 1", n)
+	}
+	if n := len(QueryAll("請求書")); n != 3 {
+		t.Errorf("請求書: %d tokens in all, want 3", n)
+	}
+	if n := len(Query("red apple")); n != 1 {
+		t.Errorf("red apple: %d tokens, want 1", n)
+	}
+	if n := len(Query("東京都庁舎")); n != 3 {
+		t.Errorf("東京都庁舎: %d tokens, want 3", n)
+	}
+}
+
+// has reports whether tokens of a document hold every token of ts.
+func has(doc map[Token]bool, ts []Token) bool {
+	for _, t := range ts {
+		if !doc[t] {
+			return false
+		}
+	}
+	return true
+}
+
+var alphabet = []string{"東", "京", "都", "庁", "請", "求", "書", "あ", "い", "カ", "ガ", "a", "b", "c", "1", " ", " ", "、", "\n", "Ａ"}
+
+func randText(r *rand.Rand, n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		b.WriteString(alphabet[r.IntN(len(alphabet))])
+	}
+	return b.String()
+}
+
+// The reduced query finds exactly the documents the whole token set finds.
+func TestQueryEquivalent(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	docs := make([]map[Token]bool, 300)
+	for i := range docs {
+		docs[i] = All(randText(r, 40))
+	}
+	for k := 0; k < 2000; k++ {
+		term := randText(r, 2+r.IntN(5))
+		q, all := Query(term), QueryAll(term)
+		if len(q) == 0 {
+			continue
+		}
+		for _, x := range q {
+			if !slices.Contains(all, x) {
+				t.Fatalf("Query(%q) has a token QueryAll lacks", term)
+			}
+		}
+		for i, d := range docs {
+			if has(d, q) != has(d, all) {
+				t.Fatalf("term %q, doc %d: reduced %v, all %v", term, i, has(d, q), has(d, all))
+			}
+		}
+	}
+}
+
+// A document that holds a term as it is is always found (no false
+// negatives).
+func TestNoFalseNegatives(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	for k := 0; k < 3000; k++ {
+		doc := randText(r, 30)
+		rs := []rune(doc)
+		i := r.IntN(len(rs))
+		j := min(len(rs), i+2+r.IntN(5))
+		term := string(rs[i:j])
+		q := Query(term)
+		if len(q) == 0 {
+			continue
+		}
+		// The term must stand on its own: whole words at its edges.
+		if !wholeWords(rs, i, j) {
+			continue
+		}
+		if !has(All(doc), q) {
+			t.Fatalf("doc %q holds %q but is not found", doc, term)
+		}
+	}
+}
+
+// wholeWords reports whether rs[i:j] does not cut a word in two.
+func wholeWords(rs []rune, i, j int) bool {
+	n := Normalize(string(rs))
+	if len(n) != len(rs) {
+		return false // normalization merged characters; skip the case
+	}
+	w := func(k int) bool { return k >= 0 && k < len(n) && isWordRune(n[k]) }
+	return !(w(i) && w(i-1)) && !(w(j-1) && w(j))
+}
+
+func FuzzQuery(f *testing.F) {
+	for _, s := range []string{"請求書", "red apple", "ｶﾞ", "a゙b", "\xff\xfe", "東京 都"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		all := All(s)
+		for _, tok := range Query(s) {
+			if !all[tok] {
+				t.Fatalf("Query(%q) has a token the text does not", s)
+			}
+		}
+	})
+}

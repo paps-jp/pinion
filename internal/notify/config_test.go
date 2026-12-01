@@ -2,7 +2,10 @@
 
 package notify
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestParseAndMatch(t *testing.T) {
 	raw := `<NotificationConfiguration>
@@ -34,5 +37,24 @@ func TestParseAndMatch(t *testing.T) {
 	bad := `<NotificationConfiguration><QueueConfiguration><Queue>arn:pinion:sqs::a:webhook</Queue><Event>s3:Bogus</Event></QueueConfiguration></NotificationConfiguration>`
 	if _, err := Parse([]byte(bad), map[string]bool{"a": true}); err == nil {
 		t.Fatal("unknown event accepted")
+	}
+}
+
+// An internal (subscribed) target cannot be named by a bucket's
+// notification configuration.
+func TestSubscribedTargetIsInternal(t *testing.T) {
+	n, err := New(Options{Dir: t.TempDir(), Targets: []Target{
+		{ID: "hook", Endpoint: "http://127.0.0.1:1/x"},
+		{ID: "text-index", Type: TypePlugin, Deliver: func(context.Context, []byte) error { return nil }, Subscribe: func(string) bool { return true }},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := n.Known()
+	if !known["hook"] || known["text-index"] {
+		t.Fatalf("known targets: %v", known)
+	}
+	if _, err := Parse([]byte(`<NotificationConfiguration><QueueConfiguration><Queue>arn:pinion:sqs::text-index:plugin</Queue><Event>s3:ObjectCreated:*</Event></QueueConfiguration></NotificationConfiguration>`), known); err == nil {
+		t.Fatal("a configuration named the internal target")
 	}
 }

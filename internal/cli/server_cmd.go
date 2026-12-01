@@ -54,6 +54,30 @@ func (a *App) env(names ...string) string {
 	return ""
 }
 
+// bundledPluginsDir returns the directory of the plugins shipped with
+// Pinion: PINION_BUNDLED_PLUGINS_DIR, or plugins/ next to the executable;
+// "" when PINION_BUNDLED_PLUGINS=off or there is none.
+func (a *App) bundledPluginsDir() string {
+	if v := strings.ToLower(a.env("PINION_BUNDLED_PLUGINS")); v == "off" || v == "0" || v == "false" {
+		return ""
+	}
+	if d := a.env("PINION_BUNDLED_PLUGINS_DIR"); d != "" {
+		return d
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if r, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = r
+	}
+	d := filepath.Join(filepath.Dir(exe), "plugins")
+	if st, err := os.Stat(d); err != nil || !st.IsDir() {
+		return ""
+	}
+	return d
+}
+
 // openID returns the OpenID Connect provider configured by
 // PINION_IDENTITY_OPENID_* (or MINIO_IDENTITY_OPENID_*), or nil.
 func (a *App) openID() *oidc.Provider {
@@ -379,7 +403,7 @@ func runServer(a *App, args []string) error {
 	}()
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
-		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, KMSPlugin: a.env("PINION_KMS_PLUGIN"),
+		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, BundledPluginsDir: a.bundledPluginsDir(), KMSPlugin: a.env("PINION_KMS_PLUGIN"),
 		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",

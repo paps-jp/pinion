@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package s3_test
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/server"
+)
+
+// buildSearchText builds the bundled text search plugin into a plugins
+// directory laid out like a release (plugins/search-text/).
+func buildSearchText(t *testing.T) string {
+	t.Helper()
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go toolchain not found")
+	}
+	if testing.Short() {
+		t.Skip("builds the text search plugin")
+	}
+	bundled := filepath.Join(t.TempDir(), "plugins")
+	dir := filepath.Join(bundled, "search-text")
+	os.MkdirAll(dir, 0o755)
+	src := filepath.Join("..", "..", "plugins", "search-text")
+	exe := "pinion-search-text"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	cmd := exec.Command(gobin, "build", "-o", filepath.Join(dir, exe), ".")
+	cmd.Dir = src
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build search-text: %v\n%s", err, b)
+	}
+	man, err := os.ReadFile(filepath.Join(src, "pinion-plugin.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "pinion-plugin.yaml"), man, 0o644)
+	return bundled
+}
+
+type textHit struct {
+	Bucket     string   `json:"bucket"`
+	Key        string   `json:"key"`
+	TextFields []string `json:"textFields"`
+}
+
+type textResult struct {
+	Objects  []textHit `json:"objects"`
+	Scanned  int       `json:"scanned"`
+	Indexing []string  `json:"indexing"`
+}
+
+func hitKeys(r textResult) string {
+	var ks []string
+	for _, o := range r.Objects {
+		ks = append(ks, o.Key)
+	}
+	sort.Strings(ks)
+	return strings.Join(ks, ",")
+}
+
+func TestTextSearch(t *testing.T) {
+	bundled := buildSearchText(t)
+	logs := &logSink{}
+	inst, err := server.New(context.Background(), server.Config{
+		Drives: testDrives(t), RootUser: testAK, RootPassword: testSK, Region: "us-east-1",
+		Log:               slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		BundledPluginsDir: bundled, NotifyBackoff: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	inst.Start(ctx)
+	defer inst.Close()
+	ts := httptest.NewServer(inst.Handler)
+	defer ts.Close()
+	c := awsClient(t, ts.URL)
+	adm := rootAdmin(t, ts.URL)
+	put := func(bucket, key, ct, body string) {
+		t.Helper()
+		in := &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: strings.NewReader(body)}
+		if ct != "" {
+			in.ContentType = aws.String(ct)
+		}
+		if _, err := c.PutObject(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, b := range []string{"docs", "plain"} {
+		if _, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(b)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Written before text search is enabled: indexed by the backfill.
+	put("docs", "public/a.txt", "text/plain", "今月の請求書です。invoice total 2026年")
+	put("docs", "secret/b.txt", "text/plain", "社外秘の請求書")
+	put("docs", "public/c.html", "text/html", "<html><head><title>見積書</title></head><body><p>請求書は別に送ります</p></body></html>")
+	put("docs", "public/d.png", "image/png", "\x89PNG\r\n\x1a\n\x00\x00")
+	put("docs", "public/name with space.md", "", "# 議事録\n\n検索の話")
+	put("plain", "x.txt", "text/plain", "請求書")
+
+	// Enabling: an estimate first, then the change.
+	var en struct {
+		Enabled  bool `json:"enabled"`
+		DryRun   bool `json:"dryRun"`
+		Estimate struct {
+			Objects int64 `json:"objects"`
+		} `json:"estimate"`
+	}
+	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs?dryRun=true", nil, nil, &en); err != nil {
+		t.Fatal(err)
+	}
+	if en.Enabled || !en.DryRun || en.Estimate.Objects != 5 {
+		t.Fatalf("dry run: %+v", en)
+	}
+	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, &en); err != nil {
+		t.Fatal(err)
+	}
+	type status struct {
+		Bucket       string           `json:"bucket"`
+		Enabled      bool             `json:"enabled"`
+		Objects      int64            `json:"objects"`
+		Skipped      int64            `json:"skipped"`
+		SkipReasons  map[string]int64 `json:"skipReasons"`
+		BackfillDone bool             `json:"backfillDone"`
+	}
+	waitStatus := func(ok func(status) bool) status {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			var out struct {
+				Buckets []status `json:"buckets"`
+			}
+			if err := adm.Admin(ctx, http.MethodGet, "/text-index/docs", nil, nil, &out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Buckets) == 1 && ok(out.Buckets[0]) {
+				return out.Buckets[0]
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("text index status: %+v\n%s", out.Buckets, logs.String())
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 4 })
+	if st.SkipReasons["unsupported-format"] != 1 {
+		t.Fatalf("skipped: %+v", st)
+	}
+
+	search := func(cl *client.Client, body map[string]any) (textResult, error) {
+		var out textResult
+		err := cl.Admin(ctx, http.MethodPost, "/search", nil, body, &out)
+		return out, err
+	}
+	res, err := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hitKeys(res); got != "public/a.txt,public/c.html,secret/b.txt" {
+		t.Fatalf("text:請求書: %s", got)
+	}
+	res, _ = search(adm, map[string]any{"q": `text:見積書`, "bucket": "docs"})
+	if hitKeys(res) != "public/c.html" || strings.Join(res.Objects[0].TextFields, ",") != "title" {
+		t.Fatalf("title: %+v", res)
+	}
+	res, _ = search(adm, map[string]any{"q": `text:請求書 AND key^secret/`})
+	if hitKeys(res) != "secret/b.txt" {
+		t.Fatalf("with a key condition: %s", hitKeys(res))
+	}
+	res, _ = search(adm, map[string]any{"q": `key^public/ AND NOT text:請求書`, "bucket": "docs"})
+	if hitKeys(res) != "public/d.png,public/name with space.md" {
+		t.Fatalf("NOT text: %s", hitKeys(res))
+	}
+	res, _ = search(adm, map[string]any{"q": `text:"INVOICE  total"`, "bucket": "docs"})
+	if hitKeys(res) != "public/a.txt" {
+		t.Fatalf("words: %s", hitKeys(res))
+	}
+	// Without a bucket, only buckets with text search are searched.
+	res, _ = search(adm, map[string]any{"q": "text:請求書"})
+	if hitKeys(res) != "public/a.txt,public/c.html,secret/b.txt" {
+		t.Fatalf("all buckets: %s", hitKeys(res))
+	}
+	// The CLI's client sends text: queries in a body.
+	cr, err := adm.Search(ctx, "docs", "text:議事録", 10, "")
+	if err != nil || len(cr.Objects) != 1 || cr.Objects[0].Key != "public/name with space.md" {
+		t.Fatalf("client search: %+v %v", cr, err)
+	}
+
+	// New objects and removals arrive through the event queue.
+	put("docs", "public/e.txt", "text/plain", "追加の請求書")
+	if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String("docs"), Key: aws.String("public/a.txt")}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		res, _ = search(adm, map[string]any{"q": "text:請求書", "bucket": "docs"})
+		if hitKeys(res) == "public/c.html,public/e.txt,secret/b.txt" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after put and delete: %s\n%s", hitKeys(res), logs.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Errors.
+	expectCode := func(err error, code string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), code) {
+			t.Fatalf("want %s, got %v", code, err)
+		}
+	}
+	_, err = search(adm, map[string]any{"q": "text:請求書", "bucket": "plain"})
+	expectCode(err, "TextSearchNotEnabled")
+	_, err = search(adm, map[string]any{"q": "text:請", "bucket": "docs"})
+	expectCode(err, "InvalidQuery")
+	// A text: query in a URL is refused, and the URL is not logged.
+	err = adm.Admin(ctx, http.MethodGet, "/search?q="+url.QueryEscape("text:機密語")+"&bucket=docs", nil, nil, nil)
+	expectCode(err, "TextSearchNeedsPost")
+	// Metadata searches still work with GET.
+	var mr textResult
+	if err := adm.Admin(ctx, http.MethodGet, "/search?q="+url.QueryEscape("key^public/")+"&bucket=docs", nil, nil, &mr); err != nil || len(mr.Objects) != 4 {
+		t.Fatalf("GET metadata search: %d %v", len(mr.Objects), err)
+	}
+
+	// A user who may list the bucket but read only public/ sees only those.
+	pol := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::docs"]},` +
+		`{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::docs/public/*"]}]}`
+	if err := adm.Admin(ctx, http.MethodPut, "/policies/docs-public", nil, []byte(pol), nil); err != nil {
+		t.Fatal(err)
+	}
+	u := addUser(t, adm, "alice", "docs-public")
+	alice, err := client.New(ts.URL, u.AccessKey, u.SecretKey, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = search(alice, map[string]any{"q": "text:請求書", "bucket": "docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hitKeys(res) != "public/c.html,public/e.txt" || res.Scanned != 2 {
+		t.Fatalf("alice: %s (scanned %d)", hitKeys(res), res.Scanned)
+	}
+	// Only administrators enable text search.
+	expectCode(alice.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, nil), "AccessDenied")
+
+	// Disabling drops the index.
+	if err := adm.Admin(ctx, http.MethodDelete, "/text-index/docs", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err = search(adm, map[string]any{"q": "text:請求書", "bucket": "docs"})
+	expectCode(err, "TextSearchNotEnabled")
+
+	// No search term reached a log (request log at debug level included).
+	l := logs.String()
+	for _, w := range []string{"請求書", "機密語", "見積書", "議事録", "INVOICE"} {
+		if strings.Contains(l, w) || strings.Contains(l, url.QueryEscape(w)) {
+			t.Fatalf("the log holds the search term %q:\n%s", w, l)
+		}
+	}
+	if !strings.Contains(l, "q=REDACTED") {
+		t.Fatalf("the refused GET search was not logged with a redacted query:\n%s", l)
+	}
+}

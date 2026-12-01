@@ -76,6 +76,15 @@ type BucketConfig struct {
 	Encryption   []byte            `json:"encryption,omitempty"`  // ServerSideEncryptionConfiguration XML
 	Replication  []byte            `json:"replication,omitempty"` // ReplicationConfiguration XML
 	Quota        *BucketQuota      `json:"quota,omitempty"`
+	// TextIndex is set when the contents of the bucket's objects are
+	// indexed for text search (pinion search-text enable).
+	TextIndex *BucketTextIndex `json:"textIndex,omitempty"`
+}
+
+// BucketTextIndex records that text search is enabled for a bucket. The
+// index itself is derived data kept by the search/v1 plugin.
+type BucketTextIndex struct {
+	Since time.Time `json:"since"`
 }
 
 // BucketQuota limits the size of a bucket: a write that would take the
