@@ -33,7 +33,7 @@ description: Pinion は、Amazon S3 および MinIO と互換性のあるオブ�
 
 <section class="section" id="install">
   <h2>インストール</h2>
-  <p class="sub">Linux・macOS・Windows（amd64・arm64）向けのバイナリと、Docker イメージを用意しています。詳しくは<a href="/install/">インストール</a>を見てください。</p>
+  <p class="sub">Linux・macOS・Windows（amd64・arm64）向けのバイナリと、Docker イメージ（GitHub Container Registry と <a href="https://hub.docker.com/r/papsjp/pinion">Docker Hub</a>）を用意しています。詳しくは<a href="/install/">インストール</a>を見てください。</p>
   <div class="tabs">
     <div role="tablist" aria-label="インストール方法">
       <button role="tab" id="t-docker" aria-controls="p-docker" aria-selected="true">Docker</button>
@@ -46,7 +46,7 @@ description: Pinion は、Amazon S3 および MinIO と互換性のあるオブ�
 <pre data-lang="sh"><code>docker run -d --name pinion -p 9000:9000 -p 9001:9001 \
   -e PINION_ROOT_USER=admin -e PINION_ROOT_PASSWORD=change-me-please \
   -v pinion-data:/data ghcr.io/paps-jp/pinion:{{version}} server /data</code></pre>
-      <p>MinIO のイメージと同じ書き方です。<code>MINIO_ROOT_USER</code> / <code>MINIO_ROOT_PASSWORD</code> もそのまま使えます。</p>
+      <p>MinIO のイメージと同じ書き方です。<code>MINIO_ROOT_USER</code> / <code>MINIO_ROOT_PASSWORD</code> もそのまま使えます。Docker Hub からも取得できます：<code>docker pull papsjp/pinion:{{version}}</code></p>
     </div>
     <div role="tabpanel" id="p-linux" aria-labelledby="t-linux" hidden>
 <pre data-lang="sh"><code>curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_linux_amd64.tar.gz

@@ -33,7 +33,7 @@ description: Pinion is S3- and MinIO-compatible object storage in a single binar
 
 <section class="section" id="install">
   <h2>Install</h2>
-  <p class="sub">Binaries for Linux, macOS and Windows (amd64 and arm64) and a Docker image. See <a href="/install/">Install</a> for details.</p>
+  <p class="sub">Binaries for Linux, macOS and Windows (amd64 and arm64) and a Docker image on GitHub Container Registry and <a href="https://hub.docker.com/r/papsjp/pinion">Docker Hub</a>. See <a href="/install/">Install</a> for details.</p>
   <div class="tabs">
     <div role="tablist" aria-label="Install methods">
       <button role="tab" id="t-docker" aria-controls="p-docker" aria-selected="true">Docker</button>
@@ -46,7 +46,7 @@ description: Pinion is S3- and MinIO-compatible object storage in a single binar
 <pre data-lang="sh"><code>docker run -d --name pinion -p 9000:9000 -p 9001:9001 \
   -e PINION_ROOT_USER=admin -e PINION_ROOT_PASSWORD=change-me-please \
   -v pinion-data:/data ghcr.io/paps-jp/pinion:{{version}} server /data</code></pre>
-      <p>The same command line as the MinIO image. <code>MINIO_ROOT_USER</code> / <code>MINIO_ROOT_PASSWORD</code> work too.</p>
+      <p>The same command line as the MinIO image. <code>MINIO_ROOT_USER</code> / <code>MINIO_ROOT_PASSWORD</code> work too. The image is also on Docker Hub: <code>docker pull papsjp/pinion:{{version}}</code>.</p>
     </div>
     <div role="tabpanel" id="p-linux" aria-labelledby="t-linux" hidden>
 <pre data-lang="sh"><code>curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_linux_amd64.tar.gz
