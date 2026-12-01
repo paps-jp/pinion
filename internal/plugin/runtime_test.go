@@ -196,11 +196,20 @@ on_error: fail-open
 	if len(targets) != 1 || targets[0].ID != "events" {
 		t.Fatalf("event targets: %+v", targets)
 	}
-	payload := `{"Records":[{"eventName":"ObjectCreated:Put","s3":{"bucket":{"name":"b"},"object":{"key":"photo.jpg","size":3}}}]}`
+	// Records carry keys URL-escaped, S3 style; the plugin gets the object
+	// key itself. A key that does not unescape is passed through as is.
+	payload := `{"Records":[{"eventName":"ObjectCreated:Put","s3":{"bucket":{"name":"b"},"object":{"key":"photo.jpg","size":3}}},` +
+		`{"eventName":"ObjectCreated:Put","s3":{"bucket":{"name":"b"},"object":{"key":"dir/name+with+space+%E8%AB%8B%E6%B1%82.txt","size":3}}},` +
+		`{"eventName":"ObjectCreated:Put","s3":{"bucket":{"name":"b"},"object":{"key":"bad%zz.txt","size":3}}}]}`
 	if err := targets[0].Deliver(ctx, []byte(payload)); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), "event photo.jpg") || !strings.Contains(logs.String(), "hook a.txt") {
+	for _, want := range []string{"event photo.jpg", "event dir/name with space 請求.txt", "event bad%zz.txt", "hook a.txt"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("plugin logs lack %q: %s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "name+with") {
 		t.Fatalf("plugin logs: %s", logs.String())
 	}
 }

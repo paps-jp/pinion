@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -360,7 +361,13 @@ func (m *Manager) deliver(ctx context.Context, name string, payload []byte) erro
 	}
 	req := EventRequest{Config: p.Manifest().Config}
 	for _, r := range doc.Records {
-		ev := Event{Name: "s3:" + r.EventName, Bucket: r.S3.Bucket.Name, Key: r.S3.Object.Key, Size: r.S3.Object.Size,
+		// The record carries the key URL-escaped, S3 style ("+" for a
+		// space); plugins get the object key itself.
+		key, err := url.QueryUnescape(r.S3.Object.Key)
+		if err != nil {
+			key = r.S3.Object.Key
+		}
+		ev := Event{Name: "s3:" + r.EventName, Bucket: r.S3.Bucket.Name, Key: key, Size: r.S3.Object.Size,
 			ETag: r.S3.Object.ETag, RequestID: r.Response.RequestID, Principal: r.User.PrincipalID,
 			VersionID: r.S3.Object.VersionID, SourceIP: r.Request.SourceIP}
 		if t, err := time.Parse(time.RFC3339Nano, r.EventTime); err == nil {
