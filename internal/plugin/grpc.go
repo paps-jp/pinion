@@ -36,12 +36,15 @@ import (
 // (circuit breaker), so a broken plugin cannot take the server down.
 
 const (
-	handshakePrefix   = "pinion-plugin|1|"
-	breakerThreshold  = 5
-	breakerOpenFor    = 30 * time.Second
-	healthEvery       = 15 * time.Second
-	handshakeDeadline = 15 * time.Second
+	handshakePrefix  = "pinion-plugin|1|"
+	breakerThreshold = 5
+	breakerOpenFor   = 30 * time.Second
+	healthEvery      = 15 * time.Second
 )
+
+// handshakeDeadline bounds a plugin's start; a variable so that tests on
+// slow machines can lengthen it.
+var handshakeDeadline = 15 * time.Second
 
 // ErrCircuitOpen reports a plugin that failed repeatedly.
 var ErrCircuitOpen = errors.New("the plugin failed repeatedly; calls are paused (circuit open)")

@@ -98,6 +98,10 @@ func TestTSSDKExamples(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node not found")
 	}
+	// The first Node.js start on a cold CI runner (Windows in particular)
+	// can take longer than the production deadline.
+	defer func(d time.Duration) { handshakeDeadline = d }(handshakeDeadline)
+	handshakeDeadline = 90 * time.Second
 	root := filepath.Join("..", "..", "sdk", "ts", "examples")
 	ents, _ := os.ReadDir(root)
 	for _, e := range ents {
