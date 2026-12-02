@@ -133,7 +133,7 @@ func TestListSkipped(t *testing.T) {
 	defer s.Close()
 	b, _ := s.Bucket("bk", true)
 	items := []Item{
-		{Key: "a.pdf", ContentType: "application/pdf", Body: []byte("%PDF")},
+		{Key: "a.rtf", ContentType: "application/rtf", Body: []byte("{\rtf1 x}")},
 		{Key: "b.bin", Skipped: "too-large"},
 		{Key: "c.txt", ContentType: "text/plain", Body: []byte("ok text")},
 		{Key: "d.sjis", ContentType: "text/plain; charset=shift_jis", Body: []byte("x")},
@@ -142,7 +142,7 @@ func TestListSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	all, more := b.ListSkipped("", false, "", 0)
-	if len(all) != 3 || more || all[0].Key != "a.pdf" || all[0].Reason != extract.ReasonUnsupported {
+	if len(all) != 3 || more || all[0].Key != "a.rtf" || all[0].Reason != extract.ReasonUnsupported {
 		t.Fatalf("skipped: %+v", all)
 	}
 	if r, _ := b.ListSkipped("", true, "", 0); len(r) != 0 || b.Status().Retry != 0 {
@@ -152,10 +152,10 @@ func TestListSkipped(t *testing.T) {
 	extract.Version++
 	defer func() { extract.Version = old }()
 	r, _ := b.ListSkipped("", true, "", 0)
-	if len(r) != 2 || r[0].Key != "a.pdf" || r[1].Key != "d.sjis" || b.Status().Retry != 2 {
+	if len(r) != 2 || r[0].Key != "a.rtf" || r[1].Key != "d.sjis" || b.Status().Retry != 2 {
 		t.Fatalf("to retry: %+v", r)
 	}
-	if r, more := b.ListSkipped("", true, "a.pdf", 1); len(r) != 1 || r[0].Key != "d.sjis" || more {
+	if r, more := b.ListSkipped("", true, "a.rtf", 1); len(r) != 1 || r[0].Key != "d.sjis" || more {
 		t.Fatalf("page: %+v %v", r, more)
 	}
 }
