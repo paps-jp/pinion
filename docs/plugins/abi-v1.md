@@ -8,7 +8,7 @@ Pinion runs plugins in two runtimes: **WASM** (in its own interpreter, sandboxed
 | `transform/v1` | Rewrites an object while it is downloaded (`GET ...?x-pinion-transform=NAME`) | `pinion_transform` | `Transform` |
 | `event-target/v1` | Receives bucket notifications (`arn:pinion:sqs::NAME:plugin`) | `pinion_event` | `OnEvents` |
 | `kms/v1` | Issues and opens the keys of encrypted objects (`PINION_KMS_PLUGIN=NAME`) | — | `GenerateKey`, `Decrypt` |
-| `search/v1` | Indexes the contents of objects and answers `text:` searches (`pinion search ... 'text:WORD'`); Pinion ships one, `pinion-search-text` | — | `IndexObjects`, `SearchText`, `IndexStatus`, `DropIndex` |
+| `search/v1` | Indexes the contents of objects and answers `text:` searches (`pinion search ... 'text:WORD'`); Pinion ships one, `pinion-search-text` | — | `IndexObjects`, `SearchText`, `IndexStatus`, `DropIndex`, `ListSkipped` |
 
 ## SDKs and tools
 
@@ -86,9 +86,10 @@ Methods a plugin does not implement answer `UNIMPLEMENTED`. `grpc.health.v1.Heal
 A text search plugin keeps an index of the buckets where text search is enabled (`pinion search-text enable ALIAS/BUCKET`, or `PUT /pinion/admin/v1/text-index/BUCKET`). It never reads objects and receives no credentials: Pinion reads the objects and sends their contents.
 
 - `IndexObjects` carries objects (key, version, ETag, content type, size, time and the whole body), removals (`removed`) and objects whose body is not sent (`skipped`: `too-large` above 50 MiB, `encrypted`). A later item for the same key wins. Pinion sends every change of an enabled bucket through its event queue (so changes made while the plugin is down are sent later), and the objects that existed before with a *backfill*: listing pages with `backfill_bucket`, `backfill_after` (the last key) and `backfill_done`. The plugin stores the cursor with the items; when `IndexStatus` reports an unfinished backfill (a lost or rebuilt index), Pinion continues it, so an index can always be rebuilt from the objects.
-- `SearchText` gets one `text:` term as typed (the plugin normalizes it) and returns candidates in key order after `after` (or among `keys`). Pinion combines the terms with the other conditions, drops candidates whose ETag is not the current one, and returns only objects the caller may read (`s3:GetObject`).
+- `SearchText` gets one `text:` term as typed (the plugin normalizes it) and returns candidates in key order after `after` (or among `keys`); with `sort: "relevance"`, in the plugin's order of relevance (`rank` of the field, `boundary`, newer first) and paged by `offset`. With `verify` the plugin drops candidates whose stored text does not hold the term; with `snippets` it returns the text around it (pieces, the term marked). Pinion combines the terms with the other conditions, drops candidates whose ETag is not the current one, merges the rankings of several buckets, and returns only objects the caller may read (`s3:GetObject`). Snippets are object contents: neither side logs them.
 - A term the plugin cannot search is answered with `error` and `hint` (shown to the caller); `error` must not repeat the term. **A plugin must never log search terms.**
-- `DropIndex` discards a bucket's index (text search disabled).
+- `DropIndex` discards a bucket's index (text search disabled, or rebuilt: `POST /pinion/admin/v1/text-index/BUCKET/reindex`).
+- `ListSkipped` lists the objects not indexed and why (`too-large`, `unsupported-format`, ...). `IndexStatus` reports `retry`: objects skipped by an older version of the plugin's extractors that the current version may read (`extractor_version`); Pinion lists them with `retry_only` and sends them again, so a plugin that learns a format (PDF, Office) indexes the old objects without a rebuild.
 
 Pinion gives every gRPC plugin a data directory, `PINION_PLUGIN_DATA_DIR` (`<drive>/.pinion.sys/plugin-data/<name>`). Plugins shipped with Pinion are loaded from `plugins/` next to the `pinion` executable (`PINION_BUNDLED_PLUGINS_DIR`; `PINION_BUNDLED_PLUGINS=off` loads none; a plugin of the same name in `PINION_PLUGINS_DIR` replaces the bundled one); their executables may sit next to `pinion`.
 
