@@ -255,7 +255,7 @@
         "properties": {"match": {"type": "string", "description": "Key pattern (* any run, ? one character), e.g. crawl/*.jsonl"},
           "key": {"type": "string", "description": "The document's key: of documents with the same key only the newest is returned"},
           "group": {"type": "string", "description": "A group, such as a site (perGroup, counts)"}, "time": {"type": "string", "description": "RFC 3339, or Unix seconds or milliseconds"},
-          "fields": {"type": "object", "additionalProperties": {"type": "string"}, "description": "title, heading, description, alt or body, to the member holding its text"},
+          "fields": {"type": "object", "additionalProperties": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]}, "description": "title, heading, description, alt or body, to the member holding its text, or a list of members whose texts follow each other"},
           "attrs": {"type": "array", "maxItems": 32, "items": {"type": "string"}, "description": "Members returned with a document, not indexed"}}},
       "Approval": {"type": "object", "properties": {"id": {"type": "string"}, "tool": {"type": "string"}, "args": {"type": "object"}, "summary": {"type": "string"},
         "requester": {"type": "string"}, "requesterName": {"type": "string"}, "session": {"type": "string"}, "created": {"type": "string", "format": "date-time"},

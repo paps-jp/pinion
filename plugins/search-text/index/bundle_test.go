@@ -17,7 +17,7 @@ import (
 )
 
 var pages = extract.Bundle{Match: "crawl/*.jsonl", Key: "url", Group: "site", Time: "at",
-	Fields: map[string]string{"title": "title", "body": "text"}, Attrs: []string{"lang"}}
+	Fields: map[string]extract.Members{"title": {"title"}, "body": {"text"}}, Attrs: []string{"lang"}}
 
 type page struct {
 	URL   string `json:"url"`
@@ -232,7 +232,7 @@ func TestCountRange(t *testing.T) {
 {"url":"b","site":"x","at":"2026-12-01T00:30:00Z","text":"請求書"}
 {"url":"c","site":"y","at":"2026-12-01T10:00:00Z","text":"見積書"}`
 	bd := pages
-	bd.Fields = map[string]string{"body": "text"}
+	bd.Fields = map[string]extract.Members{"body": {"text"}}
 	if err := b.ApplyWith([]Item{{Key: "crawl/1.jsonl", ContentType: "application/x-ndjson", Body: []byte(body)}}, nil, ApplyOptions{Bundles: []extract.Bundle{bd}}); err != nil {
 		t.Fatal(err)
 	}

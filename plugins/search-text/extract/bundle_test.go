@@ -9,7 +9,7 @@ import (
 )
 
 var crawl = Bundle{Match: "crawl/*.jsonl", Key: "url", Group: "site", Time: "fetched_at",
-	Fields: map[string]string{"title": "title", "body": "page.text", "alt": "alts"}, Attrs: []string{"lang", "status"}}
+	Fields: map[string]Members{"title": {"title"}, "body": {"page.text"}, "alt": {"alts"}}, Attrs: []string{"lang", "status"}}
 
 func TestReadBundle(t *testing.T) {
 	body := `{"url": "https://a.example/1", "site": "a.example", "fetched_at": "2026-12-01T09:00:00+09:00", "title": "請求書の書き方", "page": {"text": "本文です"}, "alts": ["図1", "図2"], "lang": "ja", "status": 200}
@@ -49,13 +49,13 @@ func TestBundleConfig(t *testing.T) {
 	if err := crawl.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, b := range []Bundle{{Key: "k", Fields: map[string]string{"body": "x"}}, {Match: "*", Fields: map[string]string{"body": "x"}},
-		{Match: "*", Key: "k"}, {Match: "*", Key: "k", Fields: map[string]string{"text": "x"}}} {
+	for _, b := range []Bundle{{Key: "k", Fields: map[string]Members{"body": {"x"}}}, {Match: "*", Fields: map[string]Members{"body": {"x"}}},
+		{Match: "*", Key: "k"}, {Match: "*", Key: "k", Fields: map[string]Members{"text": {"x"}}}} {
 		if b.Validate() == nil {
 			t.Errorf("%+v accepted", b)
 		}
 	}
-	bs := []Bundle{crawl, {Match: "logs/2026-??.jsonl", Key: "id", Fields: map[string]string{"body": "msg"}}}
+	bs := []Bundle{crawl, {Match: "logs/2026-??.jsonl", Key: "id", Fields: map[string]Members{"body": {"msg"}}}}
 	for key, want := range map[string]string{"crawl/2026/12/01.jsonl": "url", "logs/2026-12.jsonl": "id", "logs/2026-1.jsonl": "", "other.jsonl": ""} {
 		got := ""
 		if b := MatchBundle(bs, key); b != nil {

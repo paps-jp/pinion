@@ -8,7 +8,9 @@
 // case, katakana to hiragana. Letters, digits and marks are kept; any other
 // character separates.
 //
-// Tokens of a run of kept characters:
+// Tokens of a run of kept characters (a separator is crossed unless it is
+// between two word characters: "山田 花子" is one run, as for the check
+// against the text):
 //   - windows of 2 and 3 characters that hold at least one character that
 //     is not a word character (CJK, kana, Hangul, ...); a window's token is
 //     its code points side by side (42 or 63 bits, top bit clear);
@@ -125,13 +127,20 @@ func scan(rs []rune, emit emitter) {
 		}
 	}
 	sep := func(i int) bool { return rs[i] == softSep || rs[i] == hardSep }
-	// Windows, within each run between separators.
-	start := 0
+	// Windows, within each run between separators. A separator that is not
+	// between two word characters is crossed ("山田 花子" gives 田花), as
+	// the check against the text drops it too (Analyze): only the space
+	// between two words keeps the runs apart.
+	var seg []rune
+	var w []bool
 	for i := 0; i <= len(rs); i++ {
 		if i < len(rs) && !sep(i) {
+			seg, w = append(seg, rs[i]), append(w, isWord[i])
 			continue
 		}
-		seg, w := rs[start:i], isWord[start:i]
+		if i < len(rs) && i > 0 && i+1 < len(rs) && !sep(i-1) && !sep(i+1) && !(isWord[i-1] && isWord[i+1]) {
+			continue // crossed
+		}
 		for j := 0; j+1 < len(seg); j++ {
 			var t2 Token
 			if !(w[j] && w[j+1]) {
@@ -150,7 +159,7 @@ func scan(rs []rune, emit emitter) {
 				emit(t2, 0, 0)
 			}
 		}
-		start = i + 1
+		seg, w = seg[:0], w[:0]
 	}
 	// Words and pairs.
 	var prev []rune

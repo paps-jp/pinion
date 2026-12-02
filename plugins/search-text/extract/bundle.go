@@ -31,10 +31,38 @@ type Bundle struct {
 	Group string `json:"group,omitempty"`
 	Time  string `json:"time,omitempty"`
 	// Fields maps a field (title, heading, description, alt, body) to the
-	// member that holds its text (a string or an array of strings).
-	Fields map[string]string `json:"fields"`
+	// members that hold its text (each a string or an array of strings),
+	// in order: "body" or ["h1", "ld"].
+	Fields map[string]Members `json:"fields"`
 	// Attrs are members returned with the document, not indexed.
 	Attrs []string `json:"attrs,omitempty"`
+}
+
+// Members names the JSON members of a field: one name, or a list of names
+// whose texts follow each other.
+type Members []string
+
+// UnmarshalJSON reads "name" or ["name", ...].
+func (m *Members) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*m = Members{one}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		return errors.New(`a field names a member ("text") or a list of members (["h1", "ld"])`)
+	}
+	*m = list
+	return nil
+}
+
+// MarshalJSON writes one name as a string, several as a list.
+func (m Members) MarshalJSON() ([]byte, error) {
+	if len(m) == 1 {
+		return json.Marshal(m[0])
+	}
+	return json.Marshal([]string(m))
 }
 
 // MaxDocuments bounds the documents read from one bundle.
@@ -70,12 +98,17 @@ func (b *Bundle) Validate() error {
 	if len(b.Fields) == 0 {
 		return errors.New("a bundle needs fields (for example {\"body\": \"text\"})")
 	}
-	for f, m := range b.Fields {
+	for f, ms := range b.Fields {
 		if _, ok := FieldByName(f); !ok {
 			return fmt.Errorf("unknown field %q (use title, heading, description, alt, body)", f)
 		}
-		if m == "" {
+		if len(ms) == 0 {
 			return fmt.Errorf("field %q names no member", f)
+		}
+		for _, m := range ms {
+			if m == "" {
+				return fmt.Errorf("field %q names an empty member", f)
+			}
 		}
 	}
 	return nil
@@ -257,10 +290,16 @@ func ReadBundle(b *Bundle, body []byte) ([]Document, int, error) {
 		sortStrings(names)
 		for _, f := range names {
 			field, _ := FieldByName(f)
-			if v, ok := member(obj, b.Fields[f]); ok {
-				if s := text(v); strings.TrimSpace(s) != "" {
-					d.Texts = append(d.Texts, Text{field, s})
+			var parts []string
+			for _, m := range b.Fields[f] {
+				if v, ok := member(obj, m); ok {
+					if s := text(v); strings.TrimSpace(s) != "" {
+						parts = append(parts, s)
+					}
 				}
+			}
+			if len(parts) > 0 {
+				d.Texts = append(d.Texts, Text{field, strings.Join(parts, "\n")})
 			}
 		}
 		if len(b.Attrs) > 0 {

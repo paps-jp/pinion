@@ -3,6 +3,7 @@
 package ngram
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -28,7 +29,7 @@ func TestNormalize(t *testing.T) {
 }
 
 func TestQueryShort(t *testing.T) {
-	for _, term := range []string{"", "東", "a", "東 京", "!!"} {
+	for _, term := range []string{"", "東", "a", "!!"} {
 		if q := Query(term); len(q) != 0 {
 			t.Errorf("Query(%q) = %v, want none", term, q)
 		}
@@ -37,6 +38,29 @@ func TestQueryShort(t *testing.T) {
 		if q := Query(term); len(q) == 0 {
 			t.Errorf("Query(%q) is empty", term)
 		}
+	}
+	// A separator between CJK characters is crossed, as the check against
+	// the text drops it: "東 京" is 東京, and "山田 花子" in a text is found
+	// by 山田花子 (and the other way round).
+	if fmt.Sprint(Query("東 京")) != fmt.Sprint(Query("東京")) {
+		t.Errorf("Query(東 京) = %v, Query(東京) = %v", Query("東 京"), Query("東京"))
+	}
+	for _, c := range []struct{ text, term string }{
+		{"山田 花子の写真", "山田花子"}, {"山田花子の写真", "山田 花子"}, {"品番、AB-1", "品番ab"}, {"東京\n大阪", "京大"},
+	} {
+		toks := All(c.text)
+		for _, tk := range Query(c.term) {
+			if !toks[tk] {
+				t.Errorf("%q lacks a token of %q", c.text, c.term)
+			}
+		}
+		if len(Analyze(c.text).Find(Squeeze(c.term), 0)) == 0 {
+			t.Errorf("the check does not find %q in %q", c.term, c.text)
+		}
+	}
+	// Between two words the space stays: "a b" is not "ab".
+	if toks := All("invoice total"); toks[Query("invoicetotal")[0]] {
+		t.Error(`"invoice total" holds "invoicetotal"`)
 	}
 }
 

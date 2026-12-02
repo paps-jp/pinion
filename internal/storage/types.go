@@ -10,6 +10,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -90,6 +91,33 @@ type BucketTextIndex struct {
 	Bundles []TextBundle `json:"bundles,omitempty"`
 }
 
+// TextMembers names the JSON members of a field of a bundle: one name
+// (written as a string) or several (a list).
+type TextMembers []string
+
+// UnmarshalJSON reads "name" or ["name", ...].
+func (m *TextMembers) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*m = TextMembers{one}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		return errors.New(`a field names a member ("text") or a list of members (["h1", "ld"])`)
+	}
+	*m = list
+	return nil
+}
+
+// MarshalJSON writes one name as a string, several as a list.
+func (m TextMembers) MarshalJSON() ([]byte, error) {
+	if len(m) == 1 {
+		return json.Marshal(m[0])
+	}
+	return json.Marshal([]string(m))
+}
+
 // TextBundle describes bundle objects: JSON Lines, one document a line.
 // The names are JSON members of a line (a.b for nested objects).
 type TextBundle struct {
@@ -102,8 +130,8 @@ type TextBundle struct {
 	Group string `json:"group,omitempty"`
 	Time  string `json:"time,omitempty"`
 	// Fields maps a field (title, heading, description, alt, body) to the
-	// member holding its text.
-	Fields map[string]string `json:"fields"`
+	// members holding its text, in order ("text", or ["h1", "ld"]).
+	Fields map[string]TextMembers `json:"fields"`
 	// Attrs are members returned with a document, not indexed.
 	Attrs []string `json:"attrs,omitempty"`
 }

@@ -778,14 +778,19 @@ func ValidateBundles(bs []storage.TextBundle) error {
 			return badBundle(i, "at most %d attrs", maxAttrs)
 		}
 		names := append([]string{b.Match, b.Key, b.Group, b.Time}, b.Attrs...)
-		for f, m := range b.Fields {
+		for f, ms := range b.Fields {
 			if !slices.Contains(bundleFields, f) {
 				return badBundle(i, "unknown field %q (use %s)", f, strings.Join(bundleFields, ", "))
 			}
-			if m == "" {
-				return badBundle(i, "field %q names no member", f)
+			if len(ms) == 0 || len(ms) > maxAttrs {
+				return badBundle(i, "field %q names no member, or more than %d", f, maxAttrs)
 			}
-			names = append(names, m)
+			for _, m := range ms {
+				if m == "" {
+					return badBundle(i, "field %q names an empty member", f)
+				}
+			}
+			names = append(names, ms...)
 		}
 		for _, n := range names {
 			if len(n) > maxName {
