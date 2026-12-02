@@ -162,6 +162,11 @@ func TestTextSearch(t *testing.T) {
 	// An Office document, read by the plugin's extraction worker.
 	put("docs", "office/report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", string(docxFile(t,
 		"<dc:title>売上報告書</dc:title>", "<w:p><w:r><w:t>四半期の数字をまとめました</w:t></w:r></w:p>")))
+	put("docs", "office/spec.pdf", "application/pdf", "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"+
+		"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"+
+		"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"+
+		"4 0 obj << /Length 44 >>\nstream\nBT /F1 12 Tf (Specification draft) Tj ET\nendstream endobj\n"+
+		"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
 
 	// Enabling: an estimate first, then the change.
 	var en struct {
@@ -174,7 +179,7 @@ func TestTextSearch(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs?dryRun=true", nil, nil, &en); err != nil {
 		t.Fatal(err)
 	}
-	if en.Enabled || !en.DryRun || en.Estimate.Objects != 6 {
+	if en.Enabled || !en.DryRun || en.Estimate.Objects != 7 {
 		t.Fatalf("dry run: %+v", en)
 	}
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, &en); err != nil {
@@ -208,7 +213,7 @@ func TestTextSearch(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 5 })
+	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 6 })
 	if st.SkipReasons["unsupported-format"] != 1 || st.Progress != 1 {
 		t.Fatalf("skipped: %+v", st)
 	}
@@ -226,7 +231,7 @@ func TestTextSearch(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPost, "/text-index/docs/reindex", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 5 && s.Skipped == 1 })
+	waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 6 && s.Skipped == 1 })
 	if err := adm.Admin(ctx, http.MethodPost, "/text-index/plain/reindex", nil, nil, nil); err == nil || !strings.Contains(err.Error(), "TextSearchNotEnabled") {
 		t.Fatalf("reindex of a bucket without text search: %v", err)
 	}
@@ -269,6 +274,10 @@ func TestTextSearch(t *testing.T) {
 	}
 	if inOrder(res) != "office/report.docx" || strings.Join(res.Objects[0].TextFields, ",") != "title" {
 		t.Fatalf("docx: %+v", res)
+	}
+	res, _ = search(adm, map[string]any{"q": `text:"specification draft"`, "bucket": "docs"})
+	if inOrder(res) != "office/spec.pdf" {
+		t.Fatalf("pdf: %+v", res)
 	}
 	res, _ = search(adm, map[string]any{"q": `text:見積書`, "bucket": "docs"})
 	if hitKeys(res) != "public/c.html" || strings.Join(res.Objects[0].TextFields, ",") != "title" {

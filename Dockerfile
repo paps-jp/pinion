@@ -18,7 +18,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
  && cd plugins/search-text \
  && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/pinion-search-text . \
  && mkdir -p /out/plugins/search-text /out/data /out/config \
- && cp pinion-plugin.yaml /out/plugins/search-text/
+ && cp pinion-plugin.yaml extract/cid/LICENSE-Adobe-cmap-resources.md /out/plugins/search-text/
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/pinion /usr/bin/pinion
