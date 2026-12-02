@@ -27,6 +27,13 @@ type SearchHandler interface {
 	ListSkipped(*ListSkippedRequest) *ListSkippedResponse
 }
 
+// SearchCounter is implemented by a SearchHandler that counts documents
+// (the optional Count RPC). Without it, Count answers Unimplemented and
+// Pinion reports that the plugin cannot count.
+type SearchCounter interface {
+	Count(*CountRequest) *CountResponse
+}
+
 var searchHandler SearchHandler
 
 // HandleSearch registers the search/v1 handler (gRPC plugins only).
@@ -52,6 +59,9 @@ type IndexRequest struct {
 	BackfillBucket string
 	BackfillAfter  string
 	BackfillDone   bool
+	// Settings is the bucket's text search settings (JSON): {"bundles":
+	// [...]} names the objects that are bundles of documents.
+	Settings string
 }
 
 // IndexResponse: a non-empty Error makes Pinion send the items again later.
@@ -71,6 +81,44 @@ type SearchTextRequest struct {
 	Verify, Snippets bool
 	Sort             string
 	Offset           int
+	PerObject        int  // documents of a bundle per object (0: 10)
+	Dedupe           bool // keep the newest bundle document of a key
+	PerGroup         int  // bundle documents kept per group, best first (0: no limit)
+}
+
+// DocumentHit is a document of a bundle that holds the term.
+type DocumentHit struct {
+	Key, Group   string
+	TimeUnixNano int64
+	Line, Rank   int
+	Boundary     bool
+	Fields       []string
+	Snippets     []Snippet
+	Attrs        string // a JSON object
+}
+
+// CountRequest asks for counts of documents by day and group (every
+// document without Term).
+type CountRequest struct {
+	Bucket, Term             string
+	Verify                   bool
+	FromUnixNano, ToUnixNano int64
+	By                       []string // "day", "group"
+	TZ                       string   // IANA time zone of the days ("": UTC)
+	Limit                    int
+}
+
+// CountRow is a count of documents.
+type CountRow struct {
+	Day, Group string
+	Count      int64
+}
+
+// CountResponse lists counts, the largest first.
+type CountResponse struct {
+	Rows        []CountRow
+	Truncated   bool
+	Error, Hint string
 }
 
 // SnippetPart is a piece of a snippet; Hit marks the term.
@@ -93,6 +141,8 @@ type TextCandidate struct {
 	ModifiedUnixNano     int64
 	Rank                 int // of the field: body 0, alt 1, description 2, heading 3, title 4
 	Snippets             []Snippet
+	Documents            []DocumentHit // a bundle: its documents that hold the term
+	DocumentsMatched     int
 }
 
 // SearchTextResponse lists candidates in key order. Error (which must not
@@ -127,6 +177,7 @@ type BucketIndexStatus struct {
 	Retry            int64
 	ExtractorVersion int
 	MergeNote        string // why a merge waits
+	Documents        int64  // documents of bundles
 }
 
 // ListSkippedRequest lists objects not indexed, in key order after After.
@@ -279,6 +330,7 @@ func (r *IndexRequest) Marshal() []byte {
 	e.str(3, r.BackfillBucket)
 	e.str(4, r.BackfillAfter)
 	e.bool(5, r.BackfillDone)
+	e.str(6, r.Settings)
 	return e.b
 }
 
@@ -300,6 +352,8 @@ func (r *IndexRequest) Unmarshal(b []byte) error {
 			r.BackfillAfter = string(f.b)
 		case 5:
 			r.BackfillDone = f.u != 0
+		case 6:
+			r.Settings = string(f.b)
 		}
 		return nil
 	})
@@ -337,6 +391,9 @@ func (r *SearchTextRequest) Marshal() []byte {
 	e.bool(8, r.Snippets)
 	e.str(9, r.Sort)
 	e.int(10, int64(r.Offset))
+	e.int(11, int64(r.PerObject))
+	e.bool(12, r.Dedupe)
+	e.int(13, int64(r.PerGroup))
 	return e.b
 }
 
@@ -364,6 +421,12 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.Sort = string(f.b)
 		case 10:
 			r.Offset = int(int32(f.u))
+		case 11:
+			r.PerObject = int(int32(f.u))
+		case 12:
+			r.Dedupe = f.u != 0
+		case 13:
+			r.PerGroup = int(int32(f.u))
 		}
 		return nil
 	})
@@ -416,6 +479,143 @@ func (c *TextCandidate) marshal(e *encoder) {
 	for i := range c.Snippets {
 		e.msg(9, c.Snippets[i].marshal)
 	}
+	for i := range c.Documents {
+		e.msg(10, c.Documents[i].marshal)
+	}
+	e.int(11, int64(c.DocumentsMatched))
+}
+
+func (d *DocumentHit) marshal(e *encoder) {
+	e.str(1, d.Key)
+	e.str(2, d.Group)
+	e.int(3, d.TimeUnixNano)
+	e.int(4, int64(d.Line))
+	e.int(5, int64(d.Rank))
+	e.bool(6, d.Boundary)
+	for _, f := range d.Fields {
+		e.strAlways(7, f)
+	}
+	for i := range d.Snippets {
+		e.msg(8, d.Snippets[i].marshal)
+	}
+	e.str(9, d.Attrs)
+}
+
+func (d *DocumentHit) unmarshal(b []byte) error {
+	return decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			d.Key = string(f.b)
+		case 2:
+			d.Group = string(f.b)
+		case 3:
+			d.TimeUnixNano = int64(f.u)
+		case 4:
+			d.Line = int(int32(f.u))
+		case 5:
+			d.Rank = int(int32(f.u))
+		case 6:
+			d.Boundary = f.u != 0
+		case 7:
+			d.Fields = append(d.Fields, string(f.b))
+		case 8:
+			var sn Snippet
+			if err := sn.unmarshal(f.b); err != nil {
+				return err
+			}
+			d.Snippets = append(d.Snippets, sn)
+		case 9:
+			d.Attrs = string(f.b)
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *CountRequest) Marshal() []byte {
+	e := &encoder{}
+	e.str(1, r.Bucket)
+	e.str(2, r.Term)
+	e.bool(3, r.Verify)
+	e.int(4, r.FromUnixNano)
+	e.int(5, r.ToUnixNano)
+	for _, b := range r.By {
+		e.strAlways(6, b)
+	}
+	e.str(7, r.TZ)
+	e.int(8, int64(r.Limit))
+	return e.b
+}
+
+// Unmarshal decodes the message.
+func (r *CountRequest) Unmarshal(b []byte) error {
+	return decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			r.Bucket = string(f.b)
+		case 2:
+			r.Term = string(f.b)
+		case 3:
+			r.Verify = f.u != 0
+		case 4:
+			r.FromUnixNano = int64(f.u)
+		case 5:
+			r.ToUnixNano = int64(f.u)
+		case 6:
+			r.By = append(r.By, string(f.b))
+		case 7:
+			r.TZ = string(f.b)
+		case 8:
+			r.Limit = int(int32(f.u))
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *CountResponse) Marshal() []byte {
+	e := &encoder{}
+	for _, row := range r.Rows {
+		e.msg(1, func(x *encoder) {
+			x.str(1, row.Day)
+			x.str(2, row.Group)
+			x.int(3, row.Count)
+		})
+	}
+	e.bool(2, r.Truncated)
+	e.str(3, r.Error)
+	e.str(4, r.Hint)
+	return e.b
+}
+
+// Unmarshal decodes the message.
+func (r *CountResponse) Unmarshal(b []byte) error {
+	return decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			var row CountRow
+			err := decode(f.b, func(g field) error {
+				switch g.num {
+				case 1:
+					row.Day = string(g.b)
+				case 2:
+					row.Group = string(g.b)
+				case 3:
+					row.Count = int64(g.u)
+				}
+				return nil
+			})
+			r.Rows = append(r.Rows, row)
+			return err
+		case 2:
+			r.Truncated = f.u != 0
+		case 3:
+			r.Error = string(f.b)
+		case 4:
+			r.Hint = string(f.b)
+		}
+		return nil
+	})
 }
 
 func (c *TextCandidate) unmarshal(b []byte) error {
@@ -443,6 +643,14 @@ func (c *TextCandidate) unmarshal(b []byte) error {
 				return err
 			}
 			c.Snippets = append(c.Snippets, sn)
+		case 10:
+			var d DocumentHit
+			if err := d.unmarshal(f.b); err != nil {
+				return err
+			}
+			c.Documents = append(c.Documents, d)
+		case 11:
+			c.DocumentsMatched = int(int32(f.u))
 		}
 		return nil
 	})
@@ -515,6 +723,7 @@ func (s *BucketIndexStatus) marshal(e *encoder) {
 	e.int(9, s.Retry)
 	e.int(10, int64(s.ExtractorVersion))
 	e.str(11, s.MergeNote)
+	e.int(12, s.Documents)
 }
 
 func (s *BucketIndexStatus) unmarshal(b []byte) error {
@@ -553,6 +762,8 @@ func (s *BucketIndexStatus) unmarshal(b []byte) error {
 			s.ExtractorVersion = int(int32(f.u))
 		case 11:
 			s.MergeNote = string(f.b)
+		case 12:
+			s.Documents = int64(f.u)
 		}
 		return nil
 	})
@@ -659,6 +870,24 @@ func callSearch(method string, req []byte) (res []byte, ok bool, err error) {
 		}
 		out := safely(func() *ListSkippedResponse { return searchHandler.ListSkipped(&in) },
 			func(string) *ListSkippedResponse { return &ListSkippedResponse{} })
+		return out.Marshal(), true, nil
+	case "Count":
+		counter, ok := searchHandler.(SearchCounter)
+		if !ok {
+			return nil, false, nil
+		}
+		var in CountRequest
+		if err := in.Unmarshal(req); err != nil {
+			return nil, true, err
+		}
+		var herr error
+		out := safely(func() *CountResponse { return counter.Count(&in) }, func(string) *CountResponse {
+			herr = errSearchPanic
+			return nil
+		})
+		if herr != nil {
+			return nil, true, herr
+		}
 		return out.Marshal(), true, nil
 	case "DropIndex":
 		var in DropIndexRequest

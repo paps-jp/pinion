@@ -22,6 +22,8 @@ type IndexRequest struct {
 	BackfillBucket string
 	BackfillAfter  string
 	BackfillDone   bool
+	// Settings is the bucket's text search settings (JSON).
+	Settings string
 }
 
 // IndexResponse is IndexObjects' output.
@@ -40,6 +42,47 @@ type SearchTextRequest struct {
 	Verify, Snippets bool
 	Sort             string
 	Offset           int
+	// PerObject bounds the documents of a bundle returned per object;
+	// Dedupe keeps the newest of bundle documents with the same key.
+	PerObject int
+	Dedupe    bool
+	// PerGroup bounds the bundle documents kept per group, best first
+	// (0: no limit).
+	PerGroup int
+}
+
+// DocumentHit is a document of a bundle that holds the term.
+type DocumentHit struct {
+	Key, Group   string
+	TimeUnixNano int64
+	Line, Rank   int
+	Boundary     bool
+	Fields       []string
+	Snippets     []Snippet
+	Attrs        string
+}
+
+// CountRequest asks for counts of documents.
+type CountRequest struct {
+	Bucket, Term             string
+	Verify                   bool
+	FromUnixNano, ToUnixNano int64
+	By                       []string
+	TZ                       string
+	Limit                    int
+}
+
+// CountRow is a count of documents.
+type CountRow struct {
+	Day, Group string
+	Count      int64
+}
+
+// CountResponse is Count's output.
+type CountResponse struct {
+	Rows        []CountRow
+	Truncated   bool
+	Error, Hint string
 }
 
 // SnippetPart is a piece of a snippet; Hit marks the term.
@@ -63,6 +106,10 @@ type TextCandidate struct {
 	// Rank is the weight of the field (body 0 ... title 4).
 	Rank     int
 	Snippets []Snippet
+	// Documents of a bundle that hold the term (best first) and how many
+	// there are.
+	Documents        []DocumentHit
+	DocumentsMatched int
 }
 
 // SearchTextResponse is SearchText's output.
@@ -96,6 +143,7 @@ type BucketIndexStatus struct {
 	Retry            int64
 	ExtractorVersion int
 	MergeNote        string
+	Documents        int64
 }
 
 // ListSkippedRequest is ListSkipped's input.
@@ -246,6 +294,7 @@ func (r *IndexRequest) Marshal() []byte {
 	e.String(3, r.BackfillBucket)
 	e.String(4, r.BackfillAfter)
 	e.Bool(5, r.BackfillDone)
+	e.String(6, r.Settings)
 	return e.Bytes()
 }
 
@@ -267,6 +316,8 @@ func (r *IndexRequest) Unmarshal(b []byte) error {
 			r.BackfillAfter = f.String()
 		case 5:
 			r.BackfillDone = f.Bool()
+		case 6:
+			r.Settings = f.String()
 		}
 		return nil
 	})
@@ -304,6 +355,9 @@ func (r *SearchTextRequest) Marshal() []byte {
 	e.Bool(8, r.Snippets)
 	e.String(9, r.Sort)
 	e.Int64(10, int64(r.Offset))
+	e.Int64(11, int64(r.PerObject))
+	e.Bool(12, r.Dedupe)
+	e.Int64(13, int64(r.PerGroup))
 	return e.Bytes()
 }
 
@@ -331,6 +385,12 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.Sort = f.String()
 		case 10:
 			r.Offset = int(int32(f.U))
+		case 11:
+			r.PerObject = int(int32(f.U))
+		case 12:
+			r.Dedupe = f.Bool()
+		case 13:
+			r.PerGroup = int(int32(f.U))
 		}
 		return nil
 	})
@@ -383,6 +443,143 @@ func (c *TextCandidate) marshal(e *proto.Encoder) {
 	for i := range c.Snippets {
 		e.Message(9, c.Snippets[i].marshal)
 	}
+	for i := range c.Documents {
+		e.Message(10, c.Documents[i].marshal)
+	}
+	e.Int64(11, int64(c.DocumentsMatched))
+}
+
+func (d *DocumentHit) marshal(e *proto.Encoder) {
+	e.String(1, d.Key)
+	e.String(2, d.Group)
+	e.Int64(3, d.TimeUnixNano)
+	e.Int64(4, int64(d.Line))
+	e.Int64(5, int64(d.Rank))
+	e.Bool(6, d.Boundary)
+	for _, f := range d.Fields {
+		e.BytesAlways(7, []byte(f))
+	}
+	for i := range d.Snippets {
+		e.Message(8, d.Snippets[i].marshal)
+	}
+	e.String(9, d.Attrs)
+}
+
+func (d *DocumentHit) unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			d.Key = f.String()
+		case 2:
+			d.Group = f.String()
+		case 3:
+			d.TimeUnixNano = f.Int64()
+		case 4:
+			d.Line = int(int32(f.U))
+		case 5:
+			d.Rank = int(int32(f.U))
+		case 6:
+			d.Boundary = f.Bool()
+		case 7:
+			d.Fields = append(d.Fields, f.String())
+		case 8:
+			var sn Snippet
+			if err := sn.unmarshal(f.B); err != nil {
+				return err
+			}
+			d.Snippets = append(d.Snippets, sn)
+		case 9:
+			d.Attrs = f.String()
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *CountRequest) Marshal() []byte {
+	e := proto.NewEncoder(64)
+	e.String(1, r.Bucket)
+	e.String(2, r.Term)
+	e.Bool(3, r.Verify)
+	e.Int64(4, r.FromUnixNano)
+	e.Int64(5, r.ToUnixNano)
+	for _, b := range r.By {
+		e.BytesAlways(6, []byte(b))
+	}
+	e.String(7, r.TZ)
+	e.Int64(8, int64(r.Limit))
+	return e.Bytes()
+}
+
+// Unmarshal decodes the message.
+func (r *CountRequest) Unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			r.Bucket = f.String()
+		case 2:
+			r.Term = f.String()
+		case 3:
+			r.Verify = f.Bool()
+		case 4:
+			r.FromUnixNano = f.Int64()
+		case 5:
+			r.ToUnixNano = f.Int64()
+		case 6:
+			r.By = append(r.By, f.String())
+		case 7:
+			r.TZ = f.String()
+		case 8:
+			r.Limit = int(int32(f.U))
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *CountResponse) Marshal() []byte {
+	e := proto.NewEncoder(32 * (len(r.Rows) + 1))
+	for _, row := range r.Rows {
+		e.Message(1, func(x *proto.Encoder) {
+			x.String(1, row.Day)
+			x.String(2, row.Group)
+			x.Int64(3, row.Count)
+		})
+	}
+	e.Bool(2, r.Truncated)
+	e.String(3, r.Error)
+	e.String(4, r.Hint)
+	return e.Bytes()
+}
+
+// Unmarshal decodes the message.
+func (r *CountResponse) Unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			var row CountRow
+			err := proto.Decode(f.B, func(g proto.Field) error {
+				switch g.Num {
+				case 1:
+					row.Day = g.String()
+				case 2:
+					row.Group = g.String()
+				case 3:
+					row.Count = g.Int64()
+				}
+				return nil
+			})
+			r.Rows = append(r.Rows, row)
+			return err
+		case 2:
+			r.Truncated = f.Bool()
+		case 3:
+			r.Error = f.String()
+		case 4:
+			r.Hint = f.String()
+		}
+		return nil
+	})
 }
 
 func (c *TextCandidate) unmarshal(b []byte) error {
@@ -410,6 +607,14 @@ func (c *TextCandidate) unmarshal(b []byte) error {
 				return err
 			}
 			c.Snippets = append(c.Snippets, sn)
+		case 10:
+			var d DocumentHit
+			if err := d.unmarshal(f.B); err != nil {
+				return err
+			}
+			c.Documents = append(c.Documents, d)
+		case 11:
+			c.DocumentsMatched = int(int32(f.U))
 		}
 		return nil
 	})
@@ -482,6 +687,7 @@ func (s *BucketIndexStatus) marshal(e *proto.Encoder) {
 	e.Int64(9, s.Retry)
 	e.Int64(10, int64(s.ExtractorVersion))
 	e.String(11, s.MergeNote)
+	e.Int64(12, s.Documents)
 }
 
 func (s *BucketIndexStatus) unmarshal(b []byte) error {
@@ -520,6 +726,8 @@ func (s *BucketIndexStatus) unmarshal(b []byte) error {
 			s.ExtractorVersion = int(int32(f.U))
 		case 11:
 			s.MergeNote = f.String()
+		case 12:
+			s.Documents = f.Int64()
 		}
 		return nil
 	})

@@ -49,6 +49,9 @@ type Options struct {
 	// Snippets returns, for queries with text: terms, the text around the
 	// term of each match.
 	Snippets bool
+	// Bundle shapes the documents of bundles listed under their objects
+	// (queries with text: terms).
+	Bundle BundleOptions
 }
 
 // Result is one page of matches.
@@ -64,6 +67,9 @@ type Result struct {
 	// Snippets maps bucket + "/" + key of a match to the text around its
 	// text term (Options.Snippets).
 	Snippets map[string][]Snippet `json:"-"`
+	// Documents maps bucket + "/" + key of a matching bundle to its
+	// matching documents.
+	Documents map[string]Documents `json:"-"`
 	// Relevance reports matches in relevance order (else key order).
 	Relevance bool `json:"-"`
 }

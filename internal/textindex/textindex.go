@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -74,6 +75,7 @@ type Plugin interface {
 	IndexStatus(ctx context.Context, bucket string) ([]plugin.BucketIndexStatus, error)
 	DropIndex(ctx context.Context, bucket string) error
 	ListSkipped(ctx context.Context, req plugin.ListSkippedRequest) (plugin.ListSkippedResponse, error)
+	Count(ctx context.Context, req plugin.CountRequest) (plugin.CountResponse, error)
 }
 
 // usageLayer reports the number of objects of a bucket
@@ -169,6 +171,19 @@ func (f *Feeder) Enabled(bucket string) bool {
 	return err == nil && cfg.TextIndex != nil
 }
 
+// settings returns the bucket's settings for the plugin, as JSON ("" when
+// there are none).
+func (f *Feeder) settings(ctx context.Context, bucket string) (string, error) {
+	cfg, err := f.Layer.GetBucketConfig(ctx, bucket)
+	if err != nil || cfg.TextIndex == nil || len(cfg.TextIndex.Bundles) == 0 {
+		return "", nil //nolint:nilerr // a bucket gone or disabled has none
+	}
+	raw, err := json.Marshal(struct {
+		Bundles []storage.TextBundle `json:"bundles"`
+	}{cfg.TextIndex.Bundles})
+	return string(raw), err
+}
+
 func (f *Feeder) lock(bucket string) *sync.Mutex {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -231,7 +246,10 @@ func (f *Feeder) deliver(ctx context.Context, payload []byte) error {
 			f.readOK(bucket, key)
 		}
 		if err == nil {
-			err = p.Index(ctx, plugin.IndexRequest{Items: []plugin.IndexItem{it}})
+			var settings string
+			if settings, err = f.settings(ctx, bucket); err == nil {
+				err = p.Index(ctx, plugin.IndexRequest{Items: []plugin.IndexItem{it}, Settings: settings})
+			}
 		}
 		l.Unlock()
 		if err != nil {
@@ -393,10 +411,14 @@ func (f *Feeder) send(ctx context.Context, bucket string, keys []string) error {
 	if p == nil {
 		return ErrNoPlugin
 	}
+	settings, err := f.settings(ctx, bucket)
+	if err != nil {
+		return err
+	}
 	l := f.lock(bucket)
 	for len(keys) > 0 {
 		l.Lock()
-		req := plugin.IndexRequest{}
+		req := plugin.IndexRequest{Settings: settings}
 		size := 0
 		for len(keys) > 0 && (size == 0 || size < batchBytes) {
 			it, err := f.item(ctx, bucket, keys[0])
@@ -585,9 +607,13 @@ func (f *Feeder) Backfill(ctx context.Context, bucket string) error {
 		if err != nil {
 			return err
 		}
+		settings, err := f.settings(ctx, bucket)
+		if err != nil {
+			return err
+		}
 		l := f.lock(bucket)
 		l.Lock()
-		req := plugin.IndexRequest{BackfillBucket: bucket}
+		req := plugin.IndexRequest{BackfillBucket: bucket, Settings: settings}
 		size := 0
 		cut := false
 		for _, oi := range page.Objects {
@@ -709,22 +735,106 @@ func (f *Feeder) Check(ctx context.Context, bucket string) error {
 	return nil
 }
 
+// EnableOptions are the settings of Enable.
+type EnableOptions struct {
+	// SetBundles replaces the bucket's bundles with Bundles (otherwise a
+	// bucket already enabled keeps its own, and a new one has none).
+	SetBundles bool
+	Bundles    []storage.TextBundle
+}
+
+// Limits of the bundle settings.
+const (
+	MaxBundles = 32
+	maxAttrs   = 32
+	maxName    = 256
+)
+
+var bundleFields = []string{"title", "heading", "description", "alt", "body"}
+
+// ErrBadBundle reports invalid bundle settings.
+type ErrBadBundle struct{ Msg string }
+
+func (e *ErrBadBundle) Error() string { return e.Msg }
+
+func badBundle(i int, format string, a ...any) error {
+	return &ErrBadBundle{Msg: fmt.Sprintf("bundle %d: ", i+1) + fmt.Sprintf(format, a...)}
+}
+
+// ValidateBundles checks bundle settings.
+func ValidateBundles(bs []storage.TextBundle) error {
+	if len(bs) > MaxBundles {
+		return &ErrBadBundle{Msg: fmt.Sprintf("at most %d bundles", MaxBundles)}
+	}
+	for i, b := range bs {
+		switch {
+		case b.Match == "":
+			return badBundle(i, "match (a key pattern such as crawl/*.jsonl) is missing")
+		case b.Key == "":
+			return badBundle(i, "key (the member holding the document's key) is missing")
+		case len(b.Fields) == 0:
+			return badBundle(i, `fields (for example {"body": "text"}) are missing`)
+		case len(b.Attrs) > maxAttrs:
+			return badBundle(i, "at most %d attrs", maxAttrs)
+		}
+		names := append([]string{b.Match, b.Key, b.Group, b.Time}, b.Attrs...)
+		for f, m := range b.Fields {
+			if !slices.Contains(bundleFields, f) {
+				return badBundle(i, "unknown field %q (use %s)", f, strings.Join(bundleFields, ", "))
+			}
+			if m == "" {
+				return badBundle(i, "field %q names no member", f)
+			}
+			names = append(names, m)
+		}
+		for _, n := range names {
+			if len(n) > maxName {
+				return badBundle(i, "a name is longer than %d bytes", maxName)
+			}
+		}
+	}
+	return nil
+}
+
 // Enable enables text search for a bucket and starts its backfill. A
-// bucket already enabled is left as it is.
-func (f *Feeder) Enable(ctx context.Context, bucket string) error {
+// bucket already enabled keeps its index, unless its bundles change: the
+// index is then dropped and built again.
+func (f *Feeder) Enable(ctx context.Context, bucket string, o EnableOptions) error {
 	if err := f.Check(ctx, bucket); err != nil {
 		return err
 	}
-	if f.Enabled(bucket) {
-		f.startBackfill(bucket)
-		return nil
+	if o.SetBundles {
+		if err := ValidateBundles(o.Bundles); err != nil {
+			return err
+		}
+	}
+	cfg, err := f.Layer.GetBucketConfig(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	if cfg.TextIndex != nil {
+		if !o.SetBundles || bundlesEqual(cfg.TextIndex.Bundles, o.Bundles) {
+			f.startBackfill(bucket)
+			return nil
+		}
+		err := f.Layer.UpdateBucketConfig(ctx, bucket, func(c *storage.BucketConfig) error {
+			if c.TextIndex == nil {
+				c.TextIndex = &storage.BucketTextIndex{Since: time.Now().UTC()}
+			}
+			c.TextIndex.Bundles = o.Bundles
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		return f.Reindex(ctx, bucket, "")
 	}
 	// A leftover index (a bucket deleted and created again) starts over.
 	if err := f.plugin().DropIndex(ctx, bucket); err != nil {
 		return err
 	}
-	err := f.Layer.UpdateBucketConfig(ctx, bucket, func(c *storage.BucketConfig) error {
-		c.TextIndex = &storage.BucketTextIndex{Since: time.Now().UTC()}
+	err = f.Layer.UpdateBucketConfig(ctx, bucket, func(c *storage.BucketConfig) error {
+		c.TextIndex = &storage.BucketTextIndex{Since: time.Now().UTC(), Bundles: o.Bundles}
 		return nil
 	})
 	if err != nil {
@@ -732,6 +842,12 @@ func (f *Feeder) Enable(ctx context.Context, bucket string) error {
 	}
 	f.startBackfill(bucket)
 	return nil
+}
+
+func bundlesEqual(a, b []storage.TextBundle) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y) || len(a) == 0 && len(b) == 0
 }
 
 // Disable stops indexing a bucket and drops its index.
@@ -773,6 +889,11 @@ type BucketStatus struct {
 	// Retry counts objects to be sent again to newer extractors.
 	Retry     int64  `json:"retry,omitempty"`
 	MergeNote string `json:"mergeNote,omitempty"`
+	// Documents counts the documents indexed: one per object, and one per
+	// line of a bundle.
+	Documents int64 `json:"documents,omitempty"`
+	// Bundles are the bucket's bundle settings.
+	Bundles []storage.TextBundle `json:"bundles,omitempty"`
 }
 
 // Status returns the state of the buckets with text search (or of one).
@@ -813,11 +934,11 @@ func (f *Feeder) Status(ctx context.Context, bucket string) ([]BucketStatus, err
 		}
 		st := BucketStatus{Bucket: n, Enabled: cfg.TextIndex != nil}
 		if cfg.TextIndex != nil {
-			st.Since = cfg.TextIndex.Since
+			st.Since, st.Bundles = cfg.TextIndex.Since, cfg.TextIndex.Bundles
 		}
 		if s, ok := byName[n]; ok && st.Enabled {
 			st.Objects, st.Skipped, st.BackfillDone, st.DiskBytes = s.Objects, s.Skipped, s.BackfillDone, s.DiskBytes
-			st.Retry, st.MergeNote = s.Retry, s.MergeNote
+			st.Retry, st.MergeNote, st.Documents = s.Retry, s.MergeNote, s.Documents
 			st.Progress = 1
 			if !s.BackfillDone {
 				st.Progress = 0
@@ -874,6 +995,10 @@ type TermError struct{ Msg, Hint string }
 
 func (e *TermError) Error() string { return e.Msg }
 
+// ErrNoCount reports a text search plugin without Count (older than
+// Pinion's counts).
+var ErrNoCount = errors.New("the text search plugin cannot count documents; update it")
+
 // ErrUnavailable wraps a failing plugin.
 var ErrUnavailable = errors.New("text search is unavailable")
 
@@ -897,22 +1022,39 @@ func (f *Feeder) ask(ctx context.Context, req plugin.SearchTextRequest) (plugin.
 func matches(cs []plugin.TextCandidate) []search.TextMatch {
 	out := make([]search.TextMatch, len(cs))
 	for i, c := range cs {
-		m := search.TextMatch{Key: c.Key, ETag: c.ETag, Fields: c.Fields, Rank: c.Rank, Boundary: c.Boundary, Modified: c.ModifiedUnixNano}
-		for _, sn := range c.Snippets {
-			parts := make([]search.SnippetPart, len(sn.Parts))
-			for k, p := range sn.Parts {
-				parts[k] = search.SnippetPart{Text: p.Text, Hit: p.Hit}
+		m := search.TextMatch{Key: c.Key, ETag: c.ETag, Fields: c.Fields, Rank: c.Rank, Boundary: c.Boundary, Modified: c.ModifiedUnixNano,
+			Snippets: snippets(c.Snippets), DocumentsMatched: c.DocumentsMatched}
+		for _, d := range c.Documents {
+			doc := search.Document{Key: d.Key, Group: d.Group, Line: d.Line, Fields: d.Fields, Snippets: snippets(d.Snippets)}
+			if d.TimeUnixNano != 0 {
+				doc.Time = time.Unix(0, d.TimeUnixNano).UTC()
 			}
-			m.Snippets = append(m.Snippets, search.Snippet{Field: sn.Field, Parts: parts})
+			if d.Attrs != "" && json.Valid([]byte(d.Attrs)) {
+				doc.Attrs = json.RawMessage(d.Attrs)
+			}
+			m.Documents = append(m.Documents, doc)
 		}
 		out[i] = m
 	}
 	return out
 }
 
+func snippets(sns []plugin.Snippet) []search.Snippet {
+	var out []search.Snippet
+	for _, sn := range sns {
+		parts := make([]search.SnippetPart, len(sn.Parts))
+		for k, p := range sn.Parts {
+			parts[k] = search.SnippetPart{Text: p.Text, Hit: p.Hit}
+		}
+		out = append(out, search.Snippet{Field: sn.Field, Parts: parts})
+	}
+	return out
+}
+
 func request(q search.TextQuery) plugin.SearchTextRequest {
 	r := plugin.SearchTextRequest{Bucket: q.Bucket, Term: q.Term, After: q.After, Offset: q.Offset, Limit: q.Limit,
-		Keys: q.Keys, Snippets: q.Snippets, Verify: true}
+		Keys: q.Keys, Snippets: q.Snippets, Verify: true,
+		PerObject: q.Bundle.PerObject, PerGroup: q.Bundle.PerGroup, Dedupe: q.Bundle.Dedupe}
 	if q.Relevance {
 		r.Sort = "relevance"
 	}
@@ -940,6 +1082,60 @@ func (f *Feeder) Contains(ctx context.Context, q search.TextQuery) (map[string]s
 		out[m.Key] = m
 	}
 	return out, nil
+}
+
+// CountQuery asks for the number of documents of a bucket.
+type CountQuery struct {
+	Bucket string
+	// Term, when set, counts the documents holding it; Verify checks each
+	// against its text (slower; otherwise N-grams alone decide).
+	Term     string
+	Verify   bool
+	From, To time.Time // documents with From <= time < To (zero: open)
+	By       []string  // "day" and/or "group"
+	TZ       string    // the time zone of days (IANA; "" is UTC)
+	Limit    int
+}
+
+// CountRow is one row of a count.
+type CountRow struct {
+	Day   string `json:"day,omitempty"`
+	Group string `json:"group,omitempty"`
+	Count int64  `json:"count"`
+}
+
+// Count counts a bucket's documents (bundle documents, and one per other
+// object), split by day and group, the largest counts first.
+func (f *Feeder) Count(ctx context.Context, q CountQuery) ([]CountRow, bool, error) {
+	p := f.plugin()
+	if p == nil {
+		return nil, false, ErrNoPlugin
+	}
+	if !f.Enabled(q.Bucket) {
+		return nil, false, ErrNotEnabled
+	}
+	req := plugin.CountRequest{Bucket: q.Bucket, Term: q.Term, Verify: q.Verify, By: q.By, TZ: q.TZ, Limit: q.Limit}
+	if !q.From.IsZero() {
+		req.FromUnixNano = q.From.UnixNano()
+	}
+	if !q.To.IsZero() {
+		req.ToUnixNano = q.To.UnixNano()
+	}
+	r, err := p.Count(ctx, req)
+	if errors.Is(err, plugin.ErrNotProvided) {
+		return nil, false, ErrNoCount
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if r.Error != "" {
+		return nil, false, &TermError{Msg: r.Error, Hint: r.Hint}
+	}
+	rows := make([]CountRow, len(r.Rows))
+	for i, row := range r.Rows {
+		rows[i] = CountRow{Day: row.Day, Group: row.Group, Count: row.Count}
+	}
+	return rows, r.Truncated, nil
 }
 
 // Available reports whether the text search plugin is loaded.

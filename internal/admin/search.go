@@ -33,6 +33,11 @@ type SearchHit struct {
 	// Snippets is the text around the text: term (object contents: only
 	// returned to callers who may read the object).
 	Snippets []search.Snippet `json:"snippets,omitempty"`
+	// Documents are the matching documents of a bundle (an object holding
+	// many documents, such as JSON Lines), best first, at most perObject;
+	// DocumentsMatched counts them all.
+	Documents        []search.Document `json:"documents,omitempty"`
+	DocumentsMatched int               `json:"documentsMatched,omitempty"`
 }
 
 // SearchResult is the answer of GET and POST /search.
@@ -58,7 +63,20 @@ type searchRequest struct {
 	// Sort is "relevance" (the default when every match must hold one
 	// text: term) or "key".
 	Sort string `json:"sort,omitempty"`
+	// PerObject bounds the documents of a bundle listed under it (default
+	// 10); PerGroup keeps at most this many documents of a group, best
+	// first (default: no limit); Dedupe keeps only the newest document of
+	// each document key (default true).
+	PerObject int   `json:"perObject,omitempty"`
+	PerGroup  int   `json:"perGroup,omitempty"`
+	Dedupe    *bool `json:"dedupe,omitempty"`
 }
+
+// Limits of the bundle options of a search.
+const (
+	maxPerObject = 1000
+	maxPerGroup  = 100000
+)
 
 // canList reports whether id may list a bucket (IAM policies).
 func (h *Handler) canList(id iam.Identity, bucket string) bool {
@@ -100,7 +118,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request, id iam.Identity
 		}
 		limit = n
 	}
-	return h.runSearch(w, r, id, q, qv.Get("bucket"), limit, qv.Get("after"), "")
+	return h.runSearch(w, r, id, q, qv.Get("bucket"), limit, qv.Get("after"), "", search.BundleOptions{Dedupe: true})
 }
 
 // searchPost serves POST /search with a JSON body (any query, including
@@ -125,10 +143,18 @@ func (h *Handler) searchPost(w http.ResponseWriter, r *http.Request, id iam.Iden
 	default:
 		return errf(http.StatusBadRequest, "InvalidRequest", `Use "relevance" or "key".`, "unknown sort %q", req.Sort)
 	}
-	return h.runSearch(w, r, id, q, req.Bucket, req.Limit, req.After, req.Sort)
+	if req.PerObject < 0 || req.PerObject > maxPerObject {
+		return errf(http.StatusBadRequest, "InvalidRequest", "", "perObject must be 1-%d", maxPerObject)
+	}
+	if req.PerGroup < 0 || req.PerGroup > maxPerGroup {
+		return errf(http.StatusBadRequest, "InvalidRequest", "", "perGroup must be 1-%d", maxPerGroup)
+	}
+	bo := search.BundleOptions{PerObject: req.PerObject, PerGroup: req.PerGroup, Dedupe: req.Dedupe == nil || *req.Dedupe}
+	return h.runSearch(w, r, id, q, req.Bucket, req.Limit, req.After, req.Sort, bo)
 }
 
-func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Identity, q *search.Query, bucket string, limit int, after, sortBy string) error {
+func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Identity, q *search.Query, bucket string, limit int, after, sortBy string,
+	bo search.BundleOptions) error {
 	var buckets []string
 	if bucket != "" {
 		if _, err := h.Layer.BucketInfo(r.Context(), bucket); err != nil {
@@ -149,7 +175,7 @@ func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Ident
 			}
 		}
 	}
-	o := search.Options{Buckets: buckets, Limit: limit, After: after, Sort: sortBy, Snippets: true}
+	o := search.Options{Buckets: buckets, Limit: limit, After: after, Sort: sortBy, Snippets: true, Bundle: bo}
 	if q.HasText() {
 		if h.Text != nil {
 			o.Text = h.Text
@@ -169,8 +195,10 @@ func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Ident
 	}
 	for _, o := range res.Objects {
 		k := o.Bucket + "/" + o.Key
+		docs := res.Documents[k]
 		out.Objects = append(out.Objects, SearchHit{Bucket: o.Bucket, Key: o.Key, Size: o.Size, ETag: o.ETag, Modified: o.ModTime.UTC(),
-			ContentType: o.ContentType, VersionID: o.VersionID, Tags: o.Tags, Meta: o.UserMeta, TextFields: res.TextFields[k], Snippets: res.Snippets[k]})
+			ContentType: o.ContentType, VersionID: o.VersionID, Tags: o.Tags, Meta: o.UserMeta, TextFields: res.TextFields[k], Snippets: res.Snippets[k],
+			Documents: docs.Docs, DocumentsMatched: docs.Matched})
 	}
 	if q.HasText() && h.Text != nil {
 		out.Indexing = h.Text.Indexing(r.Context(), buckets)
@@ -204,9 +232,97 @@ func searchErr(err error, oneBucket bool) error {
 	return errf(http.StatusBadRequest, "InvalidRequest", "", "%v", err)
 }
 
+// countRequest is the body of POST /search/count.
+type countRequest struct {
+	Bucket string `json:"bucket"`
+	// Q is empty (count every document) or one text: term.
+	Q      string    `json:"q,omitempty"`
+	Verify bool      `json:"verify,omitempty"`
+	From   time.Time `json:"from,omitzero"`
+	To     time.Time `json:"to,omitzero"`
+	By     []string  `json:"by,omitempty"`
+	TZ     string    `json:"tz,omitempty"`
+	Limit  int       `json:"limit,omitempty"`
+}
+
+// countRows is the most rows a count returns.
+const countRows = 1000
+
+// searchCount serves POST /search/count: the number of documents of a
+// bucket (bundle documents, one per other object), optionally holding a
+// text: term, split by day and group. It needs s3:ListBucket on the
+// bucket and s3:GetObject on all of its objects (counts tell about
+// contents). The term is never logged or returned.
+func (h *Handler) searchCount(w http.ResponseWriter, r *http.Request, id iam.Identity, body io.Reader) error {
+	var req countRequest
+	if err := decode(body, &req); err != nil {
+		return err
+	}
+	if req.Bucket == "" {
+		return errf(http.StatusBadRequest, "InvalidRequest", `Send {"bucket": "NAME", "q": "text:WORD", "by": ["day"]}.`, "bucket is missing")
+	}
+	term := ""
+	if req.Q != "" {
+		q, err := search.Parse(req.Q)
+		if err != nil {
+			return errf(http.StatusBadRequest, "InvalidQuery", "Use one text: term, such as text:invoice.", "%v", err)
+		}
+		t, ok := q.TextTerm()
+		if !ok {
+			return errf(http.StatusBadRequest, "InvalidQuery", "Use one text: term, such as text:invoice, or none to count every document.",
+				"a count takes one text: term only")
+		}
+		term = t
+	}
+	for _, by := range req.By {
+		if by != "day" && by != "group" {
+			return errf(http.StatusBadRequest, "InvalidRequest", `Split by "day" and/or "group".`, "unknown split %q", by)
+		}
+	}
+	if req.Limit == 0 {
+		req.Limit = countRows
+	}
+	if req.Limit < 1 || req.Limit > countRows {
+		return errf(http.StatusBadRequest, "InvalidRequest", "", "limit must be 1-%d", countRows)
+	}
+	if !req.From.IsZero() && !req.To.IsZero() && !req.From.Before(req.To) {
+		return errf(http.StatusBadRequest, "InvalidRequest", "", "from must be before to")
+	}
+	if _, err := h.Layer.BucketInfo(r.Context(), req.Bucket); err != nil {
+		return err
+	}
+	if !h.canList(id, req.Bucket) || !h.canRead(id, req.Bucket, "*") {
+		return errf(http.StatusForbidden, "AccessDenied", "Counting needs s3:ListBucket on the bucket and s3:GetObject on all of its objects (BUCKET/*).",
+			"%s may not count %s", id.Username, req.Bucket)
+	}
+	if h.Text == nil {
+		return searchErr(search.ErrNoTextSearch, true)
+	}
+	rows, more, err := h.Text.Count(r.Context(), textindex.CountQuery{Bucket: req.Bucket, Term: term, Verify: req.Verify,
+		From: req.From, To: req.To, By: req.By, TZ: req.TZ, Limit: req.Limit})
+	if err != nil {
+		if r.Context().Err() != nil {
+			return r.Context().Err()
+		}
+		if errors.Is(err, textindex.ErrNotEnabled) {
+			return searchErr(search.ErrTextNotEnabled, true)
+		}
+		if errors.Is(err, textindex.ErrNoCount) {
+			return errf(http.StatusNotImplemented, "NotImplemented", "Update the text search plugin (pinion-search-text).", "%v", err)
+		}
+		return searchErr(err, true)
+	}
+	if rows == nil {
+		rows = []textindex.CountRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bucket": req.Bucket, "rows": rows, "truncated": more})
+	return nil
+}
+
 // textIndex serves /text-index (GET: status), /text-index/BUCKET (GET:
-// status, PUT: enable, ?dryRun=true for an estimate only; DELETE: disable).
-func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Identity, bucket string) error {
+// status, PUT: enable, ?dryRun=true for an estimate only, with an optional
+// body {"bundles": [...]}; DELETE: disable).
+func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Identity, bucket string, body io.Reader) error {
 	if err := h.allow(id, "admin:TextIndex"); err != nil {
 		return err
 	}
@@ -274,6 +390,19 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 		writeJSON(w, http.StatusOK, map[string]any{"buckets": st})
 		return nil
 	case r.Method == http.MethodPut && bucket != "":
+		var req struct {
+			Bundles *[]storage.TextBundle `json:"bundles"`
+		}
+		if err := decode(body, &req); err != nil {
+			return err
+		}
+		var eo textindex.EnableOptions
+		if req.Bundles != nil {
+			eo.SetBundles, eo.Bundles = true, *req.Bundles
+			if err := textindex.ValidateBundles(eo.Bundles); err != nil {
+				return textIndexErr(err)
+			}
+		}
 		if err := h.Text.Check(ctx, bucket); err != nil {
 			return textIndexErr(err)
 		}
@@ -283,7 +412,7 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 		}
 		dry := r.URL.Query().Get("dryRun") == "true"
 		if !dry {
-			if err := h.Text.Enable(ctx, bucket); err != nil {
+			if err := h.Text.Enable(ctx, bucket, eo); err != nil {
 				return textIndexErr(err)
 			}
 		}
@@ -300,7 +429,11 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 }
 
 func textIndexErr(err error) error {
+	var bb *textindex.ErrBadBundle
 	switch {
+	case errors.As(err, &bb):
+		return errf(http.StatusBadRequest, "InvalidRequest",
+			`A bundle is {"match": "crawl/*.jsonl", "key": "url", "fields": {"title": "title", "body": "text"}}, with optional group, time and attrs.`, "%v", err)
 	case errors.Is(err, textindex.ErrNoPlugin):
 		return errf(http.StatusServiceUnavailable, "SearchUnavailable",
 			"Text search needs the bundled plugin pinion-search-text: check `pinion plugin status` and that PINION_BUNDLED_PLUGINS is not off.", "%v", err)

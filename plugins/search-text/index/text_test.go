@@ -85,11 +85,11 @@ func TestVerifyCutAndNoText(t *testing.T) {
 	if strings.Join(keys, ",") != "cut.txt,notext.txt,ok.txt" || ms[0].Verified || ms[1].Verified || !ms[2].Verified {
 		t.Fatalf("verified search: %+v", ms)
 	}
-	sn, err := b.Snippets([]string{"ok.txt", "notext.txt", "apart.txt", "missing"}, "東京都庁舎", 20)
+	sn, err := b.Snippets([]DocRef{{Key: "ok.txt"}, {Key: "notext.txt"}, {Key: "apart.txt"}, {Key: "missing"}}, "東京都庁舎", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sn) != 1 || sn["ok.txt"].Field != extract.Body || len(sn["ok.txt"].Parts) != 2 || sn["ok.txt"].Parts[0].Text != "東京都庁舎" || !sn["ok.txt"].Parts[0].Hit {
+	if len(sn) != 1 || sn[DocRef{Key: "ok.txt"}].Field != extract.Body || len(sn[DocRef{Key: "ok.txt"}].Parts) != 2 || sn[DocRef{Key: "ok.txt"}].Parts[0].Text != "東京都庁舎" || !sn[DocRef{Key: "ok.txt"}].Parts[0].Hit {
 		t.Fatalf("snippets: %+v", sn)
 	}
 }

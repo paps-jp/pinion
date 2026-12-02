@@ -9,6 +9,16 @@ pinion search local/docs 'text:請求書 AND modified<30d'
 pinion search-text skipped local/docs       # objects not indexed, and why
 pinion search-text reindex local/docs       # drop and rebuild (--prefix P: send a prefix again)
 pinion search-text disable local/docs       # stop and drop the index
+pinion search-text enable local/crawl --bundles bundles.json   # JSON Lines, a document a line
+pinion search-text count local/crawl 'text:請求書' --by day,group --tz Asia/Tokyo
+```
+
+A bundles file names the objects holding many documents and the JSON members of a line:
+
+```json
+{"bundles": [{"match": "crawl/*.jsonl", "key": "url", "group": "site", "time": "fetched_at",
+              "fields": {"title": "title", "description": "meta_description", "body": "text"},
+              "attrs": ["lang", "status"]}]}
 ```
 
 The Console has the same: "Search contents too" on the search pages, and a Text search section on the bucket page. Nothing is indexed until a bucket is enabled. The release archives and the image ship the executable next to `pinion` and the manifest in `plugins/search-text/`, which Pinion loads at start (`PINION_BUNDLED_PLUGINS=off` to not load it).
@@ -21,7 +31,8 @@ The Console has the same: "Search contents too" on the search pages, and a Text 
 - **Normalization and N-grams** (`ngram`): full-width ASCII, half-width katakana and voiced marks are folded (a subset of NFKC: the standard library has no NFKC), letters are lower-cased and katakana becomes hiragana. Runs of CJK and other characters written without spaces give 2- and 3-character windows; words of the other scripts give word and word-pair tokens. No dictionary.
 - **Search**: a term needs the tokens that are not implied by others (a 3-character window implies its 2-character windows, a word pair its words). The rarest token is read first; for the others only the blocks that may hold a candidate are decompressed. Each candidate is then checked against its stored text: the term, with separators dropped except one space between two words, must appear as it is ("山田 花子" finds "山田花子"). The check also tells whether an occurrence cuts a word, and gives the snippet.
 - **Relevance**: heavier field first (title, heading, description, image text, body), then a match that does not cut a word, then newer objects.
-- **Index** (`index`): one directory per bucket under `PINION_PLUGIN_DATA_DIR/index`, with immutable segment files (`.ngp` version 2: the extracted text, document table, token directory in groups of 4,096, rows in blocks of 65,536, all compressed with `compress/flate` and checked with CRC-32C; version 1 files of the first release stay readable) and a `manifest.json`. Each call writes a small segment; the segments of a day are merged into one, and the days of a month once it is over (a merge waits while the disk lacks room). Files are written under a temporary name, synced and renamed; a damaged segment makes the bucket start over, and Pinion sends the objects again. `store_text: "false"` in the manifest's config keeps no text (smaller index, no checks or snippets).
+- **Bundles**: an object matching a bundle rule is read as JSON Lines; each line is a document with its own key, group, time, fields and attributes, indexed and checked on its own. Results gather the matching documents under their object (ranked by its best document); of documents with the same key only the newest is kept (`dedupe`), and `per_group` bounds the documents of a group. An object's documents are replaced or removed together. `Count` counts documents by day (in a time zone) and group from the document table, reading N-grams only for a term.
+- **Index** (`index`): one directory per bucket under `PINION_PLUGIN_DATA_DIR/index`, with immutable segment files (`.ngp` version 3: the extracted text, document table with the documents of bundles, token directory in groups of 4,096, rows in blocks of 65,536, all compressed with `compress/flate` and checked with CRC-32C; versions 1 and 2 stay readable) and a `manifest.json`. Each call writes a small segment; the segments of a day are merged into one, and the days of a month once it is over (a merge waits while the disk lacks room). Files are written under a temporary name, synced and renamed; a damaged segment makes the bucket start over, and Pinion sends the objects again. `store_text: "false"` in the manifest's config keeps no text (smaller index, no checks or snippets).
 
 ## Development
 
@@ -30,6 +41,7 @@ cd plugins/search-text
 go test ./...                       # includes comparisons with a naive full scan
 go test -run '^$' -fuzz FuzzSegment -fuzztime 1m ./index
 go test -run '^$' -fuzz FuzzPDF -fuzztime 1m ./extract
+go test -run '^$' -fuzz FuzzReadBundle -fuzztime 1m ./extract
 go test -race ./...                 # needs cgo (on Windows: in Docker)
 go run ./extract/internal/gencid -o extract/cid DIR   # rebuild the CID tables from Adobe's Uni*-UTF32-H CMaps
 ```

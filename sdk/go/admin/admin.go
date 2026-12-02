@@ -131,6 +131,33 @@ type SearchHit struct {
 	Meta        map[string]string `json:"meta"`
 	TextFields  []string          `json:"textFields"` // where text: terms appear
 	Snippets    []Snippet         `json:"snippets"`   // the contents around the text: term
+	// Documents are the matching documents of a bundle (JSON Lines), best
+	// first; DocumentsMatched counts them all.
+	Documents        []Document `json:"documents"`
+	DocumentsMatched int        `json:"documentsMatched"`
+}
+
+// Document is a matching document of a bundle.
+type Document struct {
+	Key      string          `json:"key"`
+	Group    string          `json:"group"`
+	Time     time.Time       `json:"time"`
+	Line     int             `json:"line"`
+	Fields   []string        `json:"fields"`
+	Attrs    json.RawMessage `json:"attrs"`
+	Snippets []Snippet       `json:"snippets"`
+}
+
+// SearchOptions are the options of SearchWith.
+type SearchOptions struct {
+	// Sort is "relevance", "key" or "" (the server's default).
+	Sort string
+	// PerObject bounds the documents of a bundle listed (0: 10);
+	// PerGroup keeps at most this many documents of a group (0: no
+	// limit); AllDocuments keeps every document of a document key, not
+	// only the newest.
+	PerObject, PerGroup int
+	AllDocuments        bool
 }
 
 // Snippet is the text around a text: term in one field; Hit marks the term.
@@ -161,11 +188,25 @@ func (c *Client) Search(ctx context.Context, bucket, query string, limit int, af
 // SearchSorted is Search with an order for text queries: "relevance",
 // "key", or "" (relevance when every match must hold one text: term).
 func (c *Client) SearchSorted(ctx context.Context, bucket, query string, limit int, after, sortBy string) (SearchResult, error) {
+	return c.SearchWith(ctx, bucket, query, limit, after, SearchOptions{Sort: sortBy})
+}
+
+// SearchWith is Search with options.
+func (c *Client) SearchWith(ctx context.Context, bucket, query string, limit int, after string, o SearchOptions) (SearchResult, error) {
 	var out SearchResult
 	if HasTextTerm(query) {
 		body := map[string]any{"q": query}
-		if sortBy != "" {
-			body["sort"] = sortBy
+		if o.Sort != "" {
+			body["sort"] = o.Sort
+		}
+		if o.PerObject > 0 {
+			body["perObject"] = o.PerObject
+		}
+		if o.PerGroup > 0 {
+			body["perGroup"] = o.PerGroup
+		}
+		if o.AllDocuments {
+			body["dedupe"] = false
 		}
 		if bucket != "" {
 			body["bucket"] = bucket
@@ -189,6 +230,47 @@ func (c *Client) SearchSorted(ctx context.Context, bucket, query string, limit i
 		q.Set("after", after)
 	}
 	return out, c.Do(ctx, http.MethodGet, "/search?"+q.Encode(), nil, &out)
+}
+
+// CountRequest asks for the number of documents of a bucket: bundle
+// documents, and one per other object.
+type CountRequest struct {
+	Bucket string `json:"bucket"`
+	// Q is "" (every document) or one text: term, such as text:invoice.
+	Q string `json:"q,omitempty"`
+	// Verify checks each document against its text (slower; otherwise
+	// N-grams alone decide).
+	Verify bool `json:"verify,omitempty"`
+	// From and To bound the documents' times (From <= time < To).
+	From time.Time `json:"from,omitzero"`
+	To   time.Time `json:"to,omitzero"`
+	// By splits the count: "day" and/or "group".
+	By []string `json:"by,omitempty"`
+	// TZ is the time zone of days (IANA, default UTC).
+	TZ    string `json:"tz,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+// CountRow is one row of a count.
+type CountRow struct {
+	Day   string `json:"day"`
+	Group string `json:"group"`
+	Count int64  `json:"count"`
+}
+
+// CountResult is the answer of Count: the largest counts first.
+type CountResult struct {
+	Bucket    string     `json:"bucket"`
+	Rows      []CountRow `json:"rows"`
+	Truncated bool       `json:"truncated"`
+}
+
+// Count counts a bucket's documents (POST, so the term stays out of URLs
+// and logs). It needs s3:ListBucket on the bucket and s3:GetObject on
+// all of its objects.
+func (c *Client) Count(ctx context.Context, r CountRequest) (CountResult, error) {
+	var out CountResult
+	return out, c.Do(ctx, http.MethodPost, "/search/count", r, &out)
 }
 
 // textTermRe finds what may be a text term ("text:x", "TEXT :x", or a

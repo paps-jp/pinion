@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	_ "time/tzdata" // time zones for counts by day, also where the system has none
 
 	"github.com/paps-jp/pinion/plugins/search-text/cli"
 	"github.com/paps-jp/pinion/plugins/search-text/extract"

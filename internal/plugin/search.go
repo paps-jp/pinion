@@ -114,6 +114,19 @@ func (t *TextSearch) ListSkipped(ctx context.Context, req ListSkippedRequest) (L
 	return r, nil
 }
 
+// Count counts documents by day and group.
+func (t *TextSearch) Count(ctx context.Context, req CountRequest) (CountResponse, error) {
+	out, err := t.call(ctx, "Count", req.Marshal())
+	if err != nil {
+		return CountResponse{}, err
+	}
+	var r CountResponse
+	if err := r.Unmarshal(out); err != nil {
+		return CountResponse{}, fmt.Errorf("plugin %s: bad response: %w", t.name, err)
+	}
+	return r, nil
+}
+
 // DropIndex discards a bucket's index.
 func (t *TextSearch) DropIndex(ctx context.Context, bucket string) error {
 	out, err := t.call(ctx, "DropIndex", (&DropIndexRequest{Bucket: bucket}).Marshal())

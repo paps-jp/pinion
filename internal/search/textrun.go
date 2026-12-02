@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -36,6 +37,40 @@ type TextMatch struct {
 	Boundary bool
 	Modified int64
 	Snippets []Snippet
+	// Documents are the matching documents of a bundle (an object holding
+	// many documents, such as JSON Lines), best first; DocumentsMatched
+	// counts them all.
+	Documents        []Document
+	DocumentsMatched int
+}
+
+// Document is a matching document of a bundle.
+type Document struct {
+	Key      string          `json:"key"`
+	Group    string          `json:"group,omitempty"`
+	Time     time.Time       `json:"time,omitzero"`
+	Line     int             `json:"line"`
+	Fields   []string        `json:"fields,omitempty"`
+	Attrs    json.RawMessage `json:"attrs,omitempty"`
+	Snippets []Snippet       `json:"snippets,omitempty"`
+}
+
+// Documents are the matching documents of one bundle object.
+type Documents struct {
+	Matched int
+	Docs    []Document
+}
+
+// BundleOptions shape the documents of bundles in results.
+type BundleOptions struct {
+	// PerObject bounds the documents returned per object (0: the
+	// plugin's default, 10).
+	PerObject int
+	// PerGroup keeps at most this many documents of a group, best first
+	// (0: no limit).
+	PerGroup int
+	// Dedupe keeps only the newest document of each document key.
+	Dedupe bool
 }
 
 // TextQuery asks a TextSource about one text term in one bucket.
@@ -50,6 +85,9 @@ type TextQuery struct {
 	// Keys, when set, asks which of these keys hold the term.
 	Keys     []string
 	Snippets bool
+	// Bundle shapes the documents of bundles (the term that drives the
+	// search, and the one documents are listed for).
+	Bundle BundleOptions
 }
 
 // TextSource answers text: terms (a search/v1 plugin).
@@ -106,8 +144,8 @@ func runText(ctx context.Context, l Lister, q *Query, o Options, buckets []strin
 	if err != nil {
 		return t.res, err
 	}
-	if o.Snippets && len(t.res.Objects) > 0 {
-		if err := t.snippets(); err != nil {
+	if len(t.res.Objects) > 0 {
+		if err := t.details(); err != nil {
 			return t.res, err
 		}
 	}
@@ -228,7 +266,7 @@ func (t *textRun) keyOrder(buckets []string) error {
 				if err := t.ctx.Err(); err != nil {
 					return err
 				}
-				ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: b, Term: t.driver.val, After: after, Limit: textPage})
+				ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: b, Term: t.driver.val, After: after, Limit: textPage, Bundle: t.o.Bundle})
 				if err != nil {
 					return err
 				}
@@ -343,7 +381,8 @@ func encodeRelCursor(c relevanceCursor) string {
 
 // fill reads the next page of a stream's ranking and checks it.
 func (t *textRun) fill(s *stream) error {
-	ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: s.bucket, Term: t.driver.val, Offset: s.fetched, Limit: textPage, Relevance: true})
+	ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: s.bucket, Term: t.driver.val, Offset: s.fetched, Limit: textPage, Relevance: true,
+		Bundle: t.o.Bundle})
 	if err != nil {
 		return err
 	}
@@ -492,9 +531,10 @@ func (t *textRun) relevance(buckets []string) error {
 	}
 }
 
-// snippets asks, bucket by bucket, for the text around the driver's term
-// (or the first text term) of every match.
-func (t *textRun) snippets() error {
+// details asks, bucket by bucket, for the matching documents of bundles
+// and (Options.Snippets) the text around the driver's term (or the first
+// text term) of every match.
+func (t *textRun) details() error {
 	term := ""
 	if t.driver != nil {
 		term = t.driver.val
@@ -515,16 +555,23 @@ func (t *textRun) snippets() error {
 		}
 		byBucket[oi.Bucket] = append(byBucket[oi.Bucket], oi.Key)
 	}
-	t.res.Snippets = map[string][]Snippet{}
+	if t.o.Snippets {
+		t.res.Snippets = map[string][]Snippet{}
+	}
+	t.res.Documents = map[string]Documents{}
 	for _, b := range order {
 		keys := byBucket[b]
-		m, err := t.o.Text.Contains(t.ctx, TextQuery{Bucket: b, Term: term, Keys: keys, Limit: len(keys), Snippets: true})
+		m, err := t.o.Text.Contains(t.ctx, TextQuery{Bucket: b, Term: term, Keys: keys, Limit: len(keys), Snippets: t.o.Snippets,
+			Bundle: t.o.Bundle})
 		if err != nil {
 			return err
 		}
 		for k, tm := range m {
-			if len(tm.Snippets) > 0 {
+			if len(tm.Snippets) > 0 && t.o.Snippets {
 				t.res.Snippets[b+"/"+k] = tm.Snippets
+			}
+			if tm.DocumentsMatched > 0 {
+				t.res.Documents[b+"/"+k] = Documents{Matched: tm.DocumentsMatched, Docs: tm.Documents}
 			}
 		}
 	}

@@ -21,7 +21,7 @@ import (
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
 )
 
-// A segment file (.ngp, format version 2; version 1 is read too):
+// A segment file (.ngp, format version 3; versions 1 and 2 are read too):
 //
 //	header   "PNGP" uint32(version) uint64(0)
 //	texts    (version 2) the extracted text of the documents, about
@@ -29,7 +29,9 @@ import (
 //	         of fields), then byte(field) uvarint(length) UTF-8 ...
 //	chunks   document table, DocChunk documents per deflated chunk; version
 //	         2 adds the text's block (1-based, 0 for none), offset, length
-//	         and whether it was cut
+//	         and whether it was cut, and the extractor version; version 3
+//	         the document of a bundle (key, group, time, line, attributes).
+//	         The entries of one object are next to each other.
 //	groups   token directory, GroupTokens tokens per deflated group:
 //	         uvarint(token - previous token) uvarint(rows) ...
 //	blocks   rows, BlockRows per deflated block, sorted by token then
@@ -45,7 +47,7 @@ import (
 const (
 	headerMagic   = "PNGP"
 	trailerMagic  = "PNGPEND1"
-	formatVersion = 2
+	formatVersion = 3
 	// textBlockSize is the raw size a text block is filled to.
 	textBlockSize = 256 << 10
 	// MaxStoredText bounds the text kept of one document; a longer text is
@@ -90,6 +92,12 @@ type Doc struct {
 	// Extractor is the version of the extractors that made the entry (1
 	// for format version 1).
 	Extractor uint32
+	// A document of a bundle (format version 3): its key, group, time
+	// (Unix nanoseconds, 0 when unknown), line (1-based) and attributes (a
+	// JSON object). Line is 0 for an object that is one document.
+	DocKey, Group, Attrs string
+	Time                 int64
+	Line                 uint32
 
 	rec []byte // the text record to write (build)
 }
@@ -251,6 +259,11 @@ func (w *writer) docs(ds []Doc) error {
 				raw = append(raw, 0)
 			}
 			raw = binary.AppendUvarint(raw, uint64(d.Extractor))
+			raw = putString(raw, d.DocKey)
+			raw = putString(raw, d.Group)
+			raw = binary.AppendVarint(raw, d.Time)
+			raw = binary.AppendUvarint(raw, uint64(d.Line))
+			raw = putString(raw, d.Attrs)
 		}
 		off, l, c, err := w.part(raw)
 		if err != nil {
@@ -675,7 +688,27 @@ func decodeDoc(b []byte, d *Doc, version uint32) ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	d.Extractor = uint32(x)
-	return b[n:], nil
+	b = b[n:]
+	if version < 3 {
+		return b, nil
+	}
+	if d.DocKey, b, err = getString(b); err != nil {
+		return nil, err
+	}
+	if d.Group, b, err = getString(b); err != nil {
+		return nil, err
+	}
+	if d.Time, n = binary.Varint(b); n <= 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	b = b[n:]
+	line, n := binary.Uvarint(b)
+	if n <= 0 || line > 1<<32-1 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	d.Line = uint32(line)
+	d.Attrs, b, err = getString(b[n:])
+	return b, err
 }
 
 // encodeTexts encodes a document's text record.

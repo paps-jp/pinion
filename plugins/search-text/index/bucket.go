@@ -52,9 +52,14 @@ type Backfill struct {
 	Done  bool
 }
 
-// Match is an object whose indexed contents hold a term.
+// Match is a document whose indexed contents hold a term: an object, or a
+// document of a bundle object (DocKey set).
 type Match struct {
 	Key, VersionID, ETag string
+	// The document of a bundle: key, group, time, line, attributes.
+	DocKey, Group, Attrs string
+	Time                 int64
+	Line                 uint32
 	// Field is the heaviest field the term appears in (checked against the
 	// stored text when there is one, else where all its N-grams appear).
 	Field    extract.Field
@@ -72,6 +77,17 @@ type SearchOptions struct {
 	// Relevance orders by field, then boundary, then newest, then key
 	// (default: key order).
 	Relevance bool
+	// Dedupe keeps, of the documents of bundles with the same key, the
+	// newest (by time, then the object's modification time).
+	Dedupe bool
+}
+
+// when is the time a document is ordered by: its own, else its object's.
+func (m *Match) when() int64 {
+	if m.Time != 0 {
+		return m.Time
+	}
+	return m.Modified
 }
 
 // ApplyOptions controls indexing.
@@ -79,6 +95,8 @@ type ApplyOptions struct {
 	// NoText does not keep the extracted text: no checks against the text
 	// and no snippets for these documents, a smaller index.
 	NoText bool
+	// Bundles describes the objects that hold many documents.
+	Bundles []extract.Bundle
 }
 
 // ErrNoTerm reports a term without searchable tokens.
@@ -100,10 +118,14 @@ type manifest struct {
 	Updated       int64     `json:"updated,omitempty"`
 }
 
+// loc is where the entries of an object are: n entries from doc on.
 type loc struct {
 	seg *segment
 	doc uint32
+	n   uint32
 }
+
+func (l loc) holds(s *segment, d uint32) bool { return l.seg == s && d >= l.doc && d < l.doc+l.n }
 
 // Bucket is the index of one bucket.
 type Bucket struct {
@@ -114,16 +136,17 @@ type Bucket struct {
 	write   sync.Mutex // serializes changes: Apply, merge swaps, resets
 	mergeMu sync.Mutex // one merge at a time (its inputs stay open until it swaps)
 
-	mu      sync.RWMutex
-	man     manifest
-	segs    []*segment // in manifest order, oldest first
-	live    map[string]loc
-	objects int64
-	reasons map[string]int64
-	gen     uint64
-	seq     uint64 // the next segment number
-	closed  bool
-	merging bool
+	mu        sync.RWMutex
+	man       manifest
+	segs      []*segment // in manifest order, oldest first
+	live      map[string]loc
+	objects   int64
+	documents int64 // documents of bundles
+	reasons   map[string]int64
+	gen       uint64
+	seq       uint64 // the next segment number
+	closed    bool
+	merging   bool
 	// mergeNote explains why a merge waits.
 	mergeNote string
 	mergeWG   sync.WaitGroup
@@ -194,7 +217,7 @@ func (b *Bucket) reset() {
 	b.man = manifest{Version: manifestVersion, NextSeq: b.man.NextSeq}
 	b.segs = nil
 	b.live = map[string]loc{}
-	b.objects = 0
+	b.objects, b.documents = 0, 0
 	b.reasons = map[string]int64{}
 	b.gen++
 }
@@ -213,10 +236,15 @@ func (b *Bucket) cleanup() {
 	}
 }
 
-func (b *Bucket) count(d *Doc, sign int64) {
+// count adds an object's entries to the counters (sign -1 removes them).
+func (b *Bucket) count(l loc, sign int64) {
+	d := &l.seg.docs[l.doc]
 	switch d.Kind {
 	case KindDoc:
 		b.objects += sign
+		if d.DocKey != "" {
+			b.documents += sign * int64(l.n)
+		}
 	case KindSkipped:
 		b.reasons[d.Reason] += sign
 		if b.reasons[d.Reason] == 0 {
@@ -225,16 +253,29 @@ func (b *Bucket) count(d *Doc, sign int64) {
 	}
 }
 
+// objects calls fn for every object of a segment: its key and the range
+// of its entries.
+func objects(s *segment, fn func(key string, first, n uint32)) {
+	for i := 0; i < len(s.docs); {
+		j := i + 1
+		for j < len(s.docs) && s.docs[j].Key == s.docs[i].Key {
+			j++
+		}
+		fn(s.docs[i].Key, uint32(i), uint32(j-i))
+		i = j
+	}
+}
+
 // addLive makes the entries of a new (newest) segment the live ones.
 func (b *Bucket) addLive(s *segment) {
-	for i := range s.docs {
-		d := &s.docs[i]
-		if old, ok := b.live[d.Key]; ok {
-			b.count(&old.seg.docs[old.doc], -1)
+	objects(s, func(key string, first, n uint32) {
+		if old, ok := b.live[key]; ok {
+			b.count(old, -1)
 		}
-		b.live[d.Key] = loc{s, uint32(i)}
-		b.count(d, +1)
-	}
+		l := loc{s, first, n}
+		b.live[key] = l
+		b.count(l, +1)
+	})
 }
 
 func (b *Bucket) writeManifest(m manifest) error {
@@ -289,7 +330,16 @@ func tokenize(it Item) (toks map[ngram.Token]tf, texts []extract.Text, reason st
 	if err != nil {
 		return nil, nil, ReasonExtractFailed
 	}
-	toks = map[ngram.Token]tf{}
+	toks = tokensOf(texts)
+	if len(toks) == 0 {
+		return nil, nil, extract.ReasonEmpty
+	}
+	return toks, texts, ""
+}
+
+// tokensOf returns the tokens of texts with their heaviest field and count.
+func tokensOf(texts []extract.Text) map[ngram.Token]tf {
+	toks := map[ngram.Token]tf{}
 	for _, t := range texts {
 		f := uint8(t.Field)
 		ngram.Tokens(t.S, func(tok ngram.Token) {
@@ -301,10 +351,26 @@ func tokenize(it Item) (toks map[ngram.Token]tf, texts []extract.Text, reason st
 			toks[tok] = e
 		})
 	}
-	if len(toks) == 0 {
-		return nil, nil, extract.ReasonEmpty
+	return toks
+}
+
+// bundleDocs reads a bundle object into its documents, or the reason it
+// is skipped.
+func bundleDocs(bd *extract.Bundle, it Item) (docs []extract.Document, reason string) {
+	defer func() {
+		if recover() != nil {
+			docs, reason = nil, ReasonExtractFailed
+		}
+	}()
+	docs, _, err := extract.ReadBundle(bd, it.Body)
+	var se *extract.SkipError
+	if errors.As(err, &se) {
+		return nil, se.Reason
 	}
-	return toks, texts, ""
+	if err != nil {
+		return nil, ReasonExtractFailed
+	}
+	return docs, ""
 }
 
 // keepTexts cuts texts to MaxStoredText bytes in all (at a character
@@ -342,6 +408,29 @@ func build(items []Item, o ApplyOptions) ([]Doc, []Row) {
 	for _, i := range idx {
 		it := items[i]
 		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size, Extractor: extract.Version}
+		if bd := extract.MatchBundle(o.Bundles, it.Key); bd != nil && !it.Removed && it.Skipped == "" {
+			bdocs, reason := bundleDocs(bd, it)
+			if reason != "" {
+				d.Kind, d.Reason = KindSkipped, reason
+				docs = append(docs, d)
+				continue
+			}
+			for _, bdoc := range bdocs {
+				e := d
+				e.DocKey, e.Group, e.Time, e.Line, e.Attrs = bdoc.Key, bdoc.Group, bdoc.Time, uint32(bdoc.Line), bdoc.Attrs
+				toks := tokensOf(bdoc.Texts)
+				if !o.NoText && len(bdoc.Texts) > 0 {
+					kept, cut := keepTexts(bdoc.Texts)
+					e.rec, e.TextCut = encodeTexts(kept), cut
+				}
+				doc := uint32(len(docs))
+				for tok, x := range toks {
+					rows = append(rows, Row{Tok: tok, Doc: doc, Field: x.field, Count: x.count})
+				}
+				docs = append(docs, e)
+			}
+			continue
+		}
 		switch {
 		case it.Removed:
 			d.Kind = KindRemoved
@@ -493,7 +582,7 @@ func (b *Bucket) SearchWith(term string, o SearchOptions) ([]Match, error) {
 }
 
 func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
-	ck := fmt.Sprint(toks, o.Verify, o.Relevance, sq)
+	ck := fmt.Sprint(toks, o.Verify, o.Relevance, o.Dedupe, sq)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	b.cacheMu.Lock()
@@ -514,10 +603,11 @@ func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match
 			if e.Kind != KindDoc {
 				continue
 			}
-			if l := b.live[e.Key]; l.seg != s || l.doc != d {
+			if !b.live[e.Key].holds(s, d) {
 				continue // a newer entry hides it
 			}
-			m := Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i]), Modified: e.Modified}
+			m := Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i]), Modified: e.Modified,
+				DocKey: e.DocKey, Group: e.Group, Attrs: e.Attrs, Time: e.Time, Line: e.Line}
 			if o.Verify || o.Relevance {
 				keep, err := check(s, d, sq, &m)
 				if err != nil {
@@ -531,10 +621,18 @@ func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match
 			out = append(out, m)
 		}
 	}
+	if o.Dedupe {
+		out = dedupe(out)
+	}
 	if o.Relevance {
 		sort.Slice(out, func(i, j int) bool { return better(&out[i], &out[j]) })
 	} else {
-		sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Key != out[j].Key {
+				return out[i].Key < out[j].Key
+			}
+			return out[i].Line < out[j].Line
+		})
 	}
 	if len(out) <= 100_000 {
 		b.cacheMu.Lock()
@@ -586,8 +684,11 @@ func check(s *segment, d uint32, sq string, m *Match) (bool, error) {
 	return true, nil
 }
 
+// Better reports whether a comes before c in relevance order.
+func Better(a, c *Match) bool { return better(a, c) }
+
 // better orders by relevance: heavier field, then a word boundary, then
-// newer, then key.
+// newer, then key and line.
 func better(a, c *Match) bool {
 	if a.Field != c.Field {
 		return a.Field > c.Field
@@ -595,10 +696,48 @@ func better(a, c *Match) bool {
 	if a.Boundary != c.Boundary {
 		return a.Boundary
 	}
+	if wa, wc := a.when(), c.when(); wa != wc {
+		return wa > wc
+	}
+	if a.Key != c.Key {
+		return a.Key < c.Key
+	}
+	return a.Line < c.Line
+}
+
+// dedupe keeps, of the bundle documents with the same key, the newest (by
+// time, then the object's modification time, then the later object).
+func dedupe(ms []Match) []Match {
+	best := map[string]int{}
+	for i := range ms {
+		if ms[i].DocKey == "" {
+			continue
+		}
+		j, ok := best[ms[i].DocKey]
+		if !ok || newer(&ms[i], &ms[j]) {
+			best[ms[i].DocKey] = i
+		}
+	}
+	out := ms[:0:0]
+	for i := range ms {
+		if ms[i].DocKey == "" || best[ms[i].DocKey] == i {
+			out = append(out, ms[i])
+		}
+	}
+	return out
+}
+
+func newer(a, c *Match) bool {
+	if a.Time != c.Time {
+		return a.Time > c.Time
+	}
 	if a.Modified != c.Modified {
 		return a.Modified > c.Modified
 	}
-	return a.Key < c.Key
+	if a.Key != c.Key {
+		return a.Key > c.Key
+	}
+	return a.Line > c.Line
 }
 
 // Snippet is the text around a term.
@@ -607,21 +746,38 @@ type Snippet struct {
 	Parts []ngram.Part
 }
 
-// Snippets cuts, for each key, the text around the first occurrence of
-// term in the heaviest field that holds it (context characters on each
-// side). Keys without a stored text, or whose text does not hold the
+// DocRef names a document: an object's key and, for a document of a
+// bundle, its line.
+type DocRef struct {
+	Key  string
+	Line uint32
+}
+
+// Snippets cuts, for each document, the text around the first occurrence
+// of term in the heaviest field that holds it (context characters on each
+// side). Documents without a stored text, or whose text does not hold the
 // term, get none.
-func (b *Bucket) Snippets(keys []string, term string, context int) (map[string]Snippet, error) {
+func (b *Bucket) Snippets(refs []DocRef, term string, context int) (map[DocRef]Snippet, error) {
 	sq := ngram.Squeeze(term)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	out := map[string]Snippet{}
-	for _, k := range keys {
-		l, ok := b.live[k]
+	out := map[DocRef]Snippet{}
+	for _, ref := range refs {
+		l, ok := b.live[ref.Key]
 		if !ok || l.seg.docs[l.doc].Kind != KindDoc {
 			continue
 		}
-		texts, _, err := l.seg.text(l.doc)
+		d := l.doc
+		for k := l.doc; k < l.doc+l.n; k++ {
+			if l.seg.docs[k].Line == ref.Line {
+				d = k
+				break
+			}
+		}
+		if l.seg.docs[d].Line != ref.Line {
+			continue
+		}
+		texts, _, err := l.seg.text(d)
 		if err != nil {
 			go b.damaged(err)
 			return nil, err
@@ -639,10 +795,102 @@ func (b *Bucket) Snippets(keys []string, term string, context int) (map[string]S
 			best = &Snippet{Field: t.Field, Parts: a.Snippet(hits, 0, context)}
 		}
 		if best != nil {
-			out[k] = *best
+			out[ref] = *best
 		}
 	}
 	return out, nil
+}
+
+// CountOptions controls Count.
+type CountOptions struct {
+	// Term counts the documents holding it ("": every document).
+	Term string
+	// Verify counts only documents whose stored text holds the term.
+	Verify bool
+	// From and To bound the documents' times (Unix nanoseconds, To
+	// excluded; 0: no bound).
+	From, To int64
+	// ByDay and ByGroup split the counts by day (in Loc) and by group.
+	ByDay, ByGroup bool
+	Loc            *time.Location
+	// Limit bounds the rows (default 1000), the largest counts first.
+	Limit int
+}
+
+// CountRow is a count of documents.
+type CountRow struct {
+	Day, Group string
+	Count      int64
+}
+
+// Count counts documents (of bundles, or objects that are one document),
+// by day and group. A document's time is its own, else its object's
+// modification time.
+func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
+	if o.Loc == nil {
+		o.Loc = time.UTC
+	}
+	type key struct{ day, group string }
+	counts := map[key]int64{}
+	add := func(t int64, group string) {
+		if o.From != 0 && t < o.From || o.To != 0 && t >= o.To {
+			return
+		}
+		var k key
+		if o.ByDay {
+			k.day = time.Unix(0, t).In(o.Loc).Format(time.DateOnly)
+		}
+		if o.ByGroup {
+			k.group = group
+		}
+		counts[k]++
+	}
+	if o.Term != "" {
+		ms, err := b.SearchWith(o.Term, SearchOptions{Verify: o.Verify})
+		if err != nil {
+			return nil, false, err
+		}
+		for i := range ms {
+			add(ms[i].when(), ms[i].Group)
+		}
+	} else {
+		b.mu.RLock()
+		for _, l := range b.live {
+			for d := l.doc; d < l.doc+l.n; d++ {
+				e := &l.seg.docs[d]
+				if e.Kind != KindDoc {
+					break
+				}
+				t := e.Time
+				if t == 0 {
+					t = e.Modified
+				}
+				add(t, e.Group)
+			}
+		}
+		b.mu.RUnlock()
+	}
+	rows := make([]CountRow, 0, len(counts))
+	for k, n := range counts {
+		rows = append(rows, CountRow{k.day, k.group, n})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Count != rows[j].Count {
+			return rows[i].Count > rows[j].Count
+		}
+		if rows[i].Day != rows[j].Day {
+			return rows[i].Day < rows[j].Day
+		}
+		return rows[i].Group < rows[j].Group
+	})
+	limit := o.Limit
+	if limit <= 0 {
+		limit = 1000
+	}
+	if len(rows) > limit {
+		return rows[:limit], true, nil
+	}
+	return rows, false, nil
 }
 
 // damaged starts the index over after a damaged segment was read: Pinion
@@ -669,6 +917,7 @@ func (b *Bucket) damaged(err error) {
 // Status is the state of a bucket's index.
 type Status struct {
 	Objects       int64
+	Documents     int64 // documents of bundles
 	Skipped       map[string]int64
 	BackfillAfter string
 	BackfillDone  bool
@@ -686,7 +935,7 @@ type Status struct {
 func (b *Bucket) Status() Status {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	st := Status{Objects: b.objects, Skipped: map[string]int64{}, BackfillAfter: b.man.BackfillAfter,
+	st := Status{Objects: b.objects, Documents: b.documents, Skipped: map[string]int64{}, BackfillAfter: b.man.BackfillAfter,
 		BackfillDone: b.man.BackfillDone, Updated: b.man.Updated, Segments: len(b.segs)}
 	for r, n := range b.reasons {
 		st.Skipped[r] = n
@@ -870,7 +1119,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		for d := range s.docs {
 			keep[k][d] = -1
 			e := &s.docs[d]
-			if l := b.live[e.Key]; l.seg != s || l.doc != uint32(d) {
+			if !b.live[e.Key].holds(s, uint32(d)) {
 				continue
 			}
 			if first && e.Kind == KindRemoved {
@@ -926,12 +1175,11 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	for _, s := range ins {
 		in[s] = true
 	}
-	for d := range out.docs {
-		k := out.docs[d].Key
+	objects(out, func(k string, first, n uint32) {
 		if l, ok := b.live[k]; ok && in[l.seg] {
-			b.live[k] = loc{out, uint32(d)}
+			b.live[k] = loc{out, first, n}
 		}
-	}
+	})
 	for _, k := range gone {
 		if l, ok := b.live[k]; ok && in[l.seg] {
 			delete(b.live, k) // a removal: nothing older to hide

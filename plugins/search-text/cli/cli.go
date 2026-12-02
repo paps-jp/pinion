@@ -37,7 +37,10 @@ const (
 const usage = `pinion search-text — search the contents of objects
 
 Usage:
-  pinion search-text enable ALIAS/BUCKET [--yes]   index the bucket's contents (shows an estimate first)
+  pinion search-text enable ALIAS/BUCKET [--yes] [--bundles FILE]
+                                                   index the bucket's contents (shows an estimate first);
+                                                   FILE describes bundles (JSON Lines, one document a line);
+                                                   changing them rebuilds the index
   pinion search-text disable ALIAS/BUCKET          stop and drop the bucket's index
   pinion search-text status ALIAS[/BUCKET]         indexing progress
   pinion search-text skipped ALIAS/BUCKET [--reason R]
@@ -45,6 +48,10 @@ Usage:
   pinion search-text reindex ALIAS/BUCKET [--prefix P] [--yes]
                                                    rebuild the index (the whole bucket: results are
                                                    incomplete until it is done) or send a prefix again
+  pinion search-text count ALIAS/BUCKET ['text:WORD'] [--by day,group] [--tz ZONE]
+                     [--from DATE] [--to DATE] [--verify] [--limit 1000]
+                                                   count documents (bundle lines, one per other object),
+                                                   the largest counts first
 
 Then search with:  pinion search ALIAS/BUCKET 'text:WORD'
 `
@@ -102,6 +109,13 @@ func (a *App) run(args []string) error {
 	asJSON := fs.Bool("json", false, "")
 	prefix := fs.String("prefix", "", "")
 	reason := fs.String("reason", "", "")
+	bundles := fs.String("bundles", "", "")
+	by := fs.String("by", "", "")
+	tz := fs.String("tz", "", "")
+	from := fs.String("from", "", "")
+	to := fs.String("to", "", "")
+	verify := fs.Bool("verify", false, "")
+	limit := fs.Int("limit", 0, "")
 	// Flags may come after the target.
 	var pos []string
 	rest := args[1:]
@@ -124,7 +138,11 @@ func (a *App) run(args []string) error {
 			return get(k)
 		}
 	}
-	if len(pos) != 1 {
+	if len(pos) == 2 && args[0] == "count" {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(pos[1])), "text:") {
+			return &usageError{"count takes ALIAS/BUCKET and an optional text:WORD"}
+		}
+	} else if len(pos) != 1 {
 		return &usageError{"expected one ALIAS/BUCKET"}
 	}
 	alias, bucket, _ := strings.Cut(pos[0], "/")
@@ -134,11 +152,44 @@ func (a *App) run(args []string) error {
 		if bucket == "" {
 			return &usageError{"enable takes ALIAS/BUCKET"}
 		}
+		var bs json.RawMessage
+		if *bundles != "" {
+			raw, err := os.ReadFile(*bundles)
+			if err != nil {
+				return err
+			}
+			if bs, err = bundleSettings(raw); err != nil {
+				return fmt.Errorf("%s: %w", *bundles, err)
+			}
+		}
 		c, err := a.client(alias)
 		if err != nil {
 			return err
 		}
-		return a.enable(c, alias, bucket, *yes)
+		return a.enable(c, alias, bucket, *yes, bs)
+	case "count":
+		if bucket == "" {
+			return &usageError{"count takes ALIAS/BUCKET"}
+		}
+		req := countRequest{Bucket: bucket, Verify: *verify, TZ: *tz, Limit: *limit}
+		if len(pos) == 2 {
+			req.Q = pos[1]
+		}
+		if *by != "" {
+			req.By = strings.Split(*by, ",")
+		}
+		var err error
+		if req.From, err = parseDay(*from, *tz); err != nil {
+			return &usageError{"--from: " + err.Error()}
+		}
+		if req.To, err = parseDay(*to, *tz); err != nil {
+			return &usageError{"--to: " + err.Error()}
+		}
+		c, err := a.client(alias)
+		if err != nil {
+			return err
+		}
+		return a.count(c, req)
 	case "disable":
 		if bucket == "" {
 			return &usageError{"disable takes ALIAS/BUCKET"}
@@ -227,10 +278,117 @@ type enableResult struct {
 	Estimate estimate `json:"estimate"`
 }
 
-func (a *App) enable(c *admin.Client, alias, bucket string, yes bool) error {
+// bundleSettings reads a bundles file: {"bundles": [...]} or the list
+// alone.
+func bundleSettings(raw []byte) (json.RawMessage, error) {
+	var list []json.RawMessage
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return json.Marshal(map[string]any{"bundles": list})
+	}
+	var doc struct {
+		Bundles []json.RawMessage `json:"bundles"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Bundles == nil {
+		return nil, errors.New(`expected {"bundles": [{"match": "crawl/*.jsonl", "key": "url", "fields": {"body": "text"}}]}`)
+	}
+	return json.Marshal(map[string]any{"bundles": doc.Bundles})
+}
+
+type countRequest struct {
+	Bucket string    `json:"bucket"`
+	Q      string    `json:"q,omitempty"`
+	Verify bool      `json:"verify,omitempty"`
+	From   time.Time `json:"from,omitzero"`
+	To     time.Time `json:"to,omitzero"`
+	By     []string  `json:"by,omitempty"`
+	TZ     string    `json:"tz,omitempty"`
+	Limit  int       `json:"limit,omitempty"`
+}
+
+// parseDay reads a date (the start of that day in the zone tz) or an RFC
+// 3339 time.
+func parseDay(s, tz string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	loc := time.UTC
+	if tz != "" {
+		l, err := time.LoadLocation(tz)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("unknown time zone %q", tz)
+		}
+		loc = l
+	}
+	t, err := time.ParseInLocation(time.DateOnly, s, loc)
+	if err != nil {
+		return time.Time{}, errors.New("use a date (2026-12-01) or an RFC 3339 time")
+	}
+	return t, nil
+}
+
+func (a *App) count(c *admin.Client, req countRequest) error {
+	var out struct {
+		Rows []struct {
+			Day   string `json:"day"`
+			Group string `json:"group"`
+			Count int64  `json:"count"`
+		} `json:"rows"`
+		Truncated bool `json:"truncated"`
+	}
+	if err := c.Do(a.Ctx, http.MethodPost, "/search/count", req, &out); err != nil {
+		return err
+	}
+	if a.json() {
+		enc := json.NewEncoder(a.Stdout)
+		for _, r := range out.Rows {
+			if err := enc.Encode(r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	tw := tabwriter.NewWriter(a.Stdout, 0, 4, 2, ' ', 0)
+	var head []string
+	for _, b := range req.By {
+		head = append(head, strings.ToUpper(b))
+	}
+	fmt.Fprintln(tw, strings.Join(append(head, "COUNT"), "\t"))
+	var total int64
+	for _, r := range out.Rows {
+		var cols []string
+		for _, b := range req.By {
+			v := r.Day
+			if b == "group" {
+				v = r.Group
+			}
+			if v == "" {
+				v = "-"
+			}
+			cols = append(cols, v)
+		}
+		fmt.Fprintln(tw, strings.Join(append(cols, fmt.Sprint(r.Count)), "\t"))
+		total += r.Count
+	}
+	tw.Flush()
+	if out.Truncated {
+		fmt.Fprintf(a.Stderr, "More rows than shown (--limit); these hold %d document(s)\n", total)
+	} else if len(req.By) > 0 {
+		fmt.Fprintf(a.Stderr, "%d document(s)\n", total)
+	}
+	return nil
+}
+
+func (a *App) enable(c *admin.Client, alias, bucket string, yes bool, bundles json.RawMessage) error {
 	path := "/text-index/" + url.PathEscape(bucket)
+	var in any
+	if bundles != nil {
+		in = bundles
+	}
 	var dry enableResult
-	if err := c.Do(a.Ctx, http.MethodPut, path+"?dryRun=true", nil, &dry); err != nil {
+	if err := c.Do(a.Ctx, http.MethodPut, path+"?dryRun=true", in, &dry); err != nil {
 		return err
 	}
 	e := dry.Estimate
@@ -238,7 +396,7 @@ func (a *App) enable(c *admin.Client, alias, bucket string, yes bool) error {
 		fmt.Fprintf(a.Stdout, "%s: %d objects (%s); about %d look like text (%s).\n", bucket, e.Objects, size(e.Bytes), e.IndexableObjects, size(e.IndexableBytes))
 		fmt.Fprintf(a.Stdout, "The index will take about %s of disk and %s to build (estimates).\n", size(e.IndexBytes), duration(e.Seconds))
 	}
-	if dry.Enabled {
+	if dry.Enabled && bundles == nil {
 		if a.json() {
 			return json.NewEncoder(a.Stdout).Encode(dry)
 		}
@@ -249,7 +407,11 @@ func (a *App) enable(c *admin.Client, alias, bucket string, yes bool) error {
 		if !a.Interactive {
 			return &usageError{"pass --yes to enable text search without a question"}
 		}
-		fmt.Fprint(a.Stdout, "Enable text search for "+bucket+"? [y/N] ")
+		q := "Enable text search for " + bucket + "? [y/N] "
+		if dry.Enabled {
+			q = "Change the bundles of " + bucket + "? If they differ, the index is rebuilt (results are incomplete until it is done). [y/N] "
+		}
+		fmt.Fprint(a.Stdout, q)
 		line, _ := bufio.NewReader(a.Stdin).ReadString('\n')
 		if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
 			fmt.Fprintln(a.Stdout, "Nothing changed.")
@@ -257,7 +419,7 @@ func (a *App) enable(c *admin.Client, alias, bucket string, yes bool) error {
 		}
 	}
 	var out enableResult
-	if err := c.Do(a.Ctx, http.MethodPut, path, nil, &out); err != nil {
+	if err := c.Do(a.Ctx, http.MethodPut, path, in, &out); err != nil {
 		return err
 	}
 	if a.json() {
@@ -281,6 +443,8 @@ type bucketStatus struct {
 	Progress     float64          `json:"progress"`
 	Retry        int64            `json:"retry"`
 	MergeNote    string           `json:"mergeNote"`
+	Documents    int64            `json:"documents"`
+	Bundles      []any            `json:"bundles"`
 }
 
 func (a *App) skipped(c *admin.Client, bucket, reason string) error {
@@ -378,6 +542,9 @@ func (a *App) status(c *admin.Client, bucket string) error {
 		}
 		if b.MergeNote != "" {
 			fmt.Fprintf(a.Stdout, "%s: %s\n", b.Bucket, b.MergeNote)
+		}
+		if len(b.Bundles) > 0 {
+			fmt.Fprintf(a.Stdout, "%s: %d bundle rule(s); %d document(s) indexed\n", b.Bucket, len(b.Bundles), b.Documents)
 		}
 	}
 	return nil

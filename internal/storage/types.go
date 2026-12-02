@@ -85,6 +85,27 @@ type BucketConfig struct {
 // index itself is derived data kept by the search/v1 plugin.
 type BucketTextIndex struct {
 	Since time.Time `json:"since"`
+	// Bundles describe the objects that hold many documents (JSON Lines),
+	// each document searched on its own.
+	Bundles []TextBundle `json:"bundles,omitempty"`
+}
+
+// TextBundle describes bundle objects: JSON Lines, one document a line.
+// The names are JSON members of a line (a.b for nested objects).
+type TextBundle struct {
+	// Match selects the bundle objects by key (* any run, ? one character).
+	Match string `json:"match"`
+	// Key is the document's key: of documents with the same key only the
+	// newest is returned. Group (a site, say) and Time (RFC 3339 or Unix
+	// seconds or milliseconds) are optional.
+	Key   string `json:"key"`
+	Group string `json:"group,omitempty"`
+	Time  string `json:"time,omitempty"`
+	// Fields maps a field (title, heading, description, alt, body) to the
+	// member holding its text.
+	Fields map[string]string `json:"fields"`
+	// Attrs are members returned with a document, not indexed.
+	Attrs []string `json:"attrs,omitempty"`
 }
 
 // BucketQuota limits the size of a bucket: a write that would take the

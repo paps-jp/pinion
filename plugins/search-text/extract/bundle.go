@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package extract
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// A bundle is an object that holds many documents: JSON Lines, one JSON
+// object per line (pages a crawler collected, for example). Bundles are
+// configured per bucket: which keys are bundles, and which JSON members
+// are the document's key, group, time, fields and attributes.
+
+// Bundle describes the bundles of a bucket.
+type Bundle struct {
+	// Match selects bundle objects by key: * matches any run of
+	// characters (slashes too), ? one character.
+	Match string `json:"match"`
+	// Key, Group and Time name the members (a.b for nested objects) that
+	// hold the document's key, its group (a site, say) and its time
+	// (RFC 3339, or Unix seconds or milliseconds).
+	Key   string `json:"key"`
+	Group string `json:"group,omitempty"`
+	Time  string `json:"time,omitempty"`
+	// Fields maps a field (title, heading, description, alt, body) to the
+	// member that holds its text (a string or an array of strings).
+	Fields map[string]string `json:"fields"`
+	// Attrs are members returned with the document, not indexed.
+	Attrs []string `json:"attrs,omitempty"`
+}
+
+// MaxDocuments bounds the documents read from one bundle.
+const MaxDocuments = 1_000_000
+
+// Document is one document of a bundle.
+type Document struct {
+	Line       int // 1-based
+	Key, Group string
+	Time       int64 // Unix nanoseconds, 0 when unknown
+	Texts      []Text
+	Attrs      string // a JSON object of the attributes, "" when none
+}
+
+// FieldByName returns the field called name.
+func FieldByName(name string) (Field, bool) {
+	for i, n := range fieldNames {
+		if n == name {
+			return Field(i), true
+		}
+	}
+	return 0, false
+}
+
+// Validate checks a bundle description.
+func (b *Bundle) Validate() error {
+	if b.Match == "" {
+		return errors.New("a bundle needs match (a key pattern such as crawl/*.jsonl)")
+	}
+	if b.Key == "" {
+		return errors.New("a bundle needs key (the member holding the document's key)")
+	}
+	if len(b.Fields) == 0 {
+		return errors.New("a bundle needs fields (for example {\"body\": \"text\"})")
+	}
+	for f, m := range b.Fields {
+		if _, ok := FieldByName(f); !ok {
+			return fmt.Errorf("unknown field %q (use title, heading, description, alt, body)", f)
+		}
+		if m == "" {
+			return fmt.Errorf("field %q names no member", f)
+		}
+	}
+	return nil
+}
+
+// MatchBundle returns the bundle description a key matches, or nil.
+func MatchBundle(bundles []Bundle, key string) *Bundle {
+	for i := range bundles {
+		if Glob(bundles[i].Match, key) {
+			return &bundles[i]
+		}
+	}
+	return nil
+}
+
+// Glob matches s against a pattern where * matches any run of characters
+// (including /) and ? one character.
+func Glob(pattern, s string) bool {
+	px, sx := 0, 0
+	nextPx, nextSx := -1, -1
+	for px < len(pattern) || sx < len(s) {
+		if px < len(pattern) {
+			switch c := pattern[px]; c {
+			case '*':
+				nextPx, nextSx = px, sx+1
+				px++
+				continue
+			case '?':
+				if sx < len(s) {
+					_, w := utf8.DecodeRuneInString(s[sx:])
+					px++
+					sx += w
+					continue
+				}
+			default:
+				if sx < len(s) && s[sx] == c {
+					px++
+					sx++
+					continue
+				}
+			}
+		}
+		if nextSx > 0 && nextSx <= len(s) {
+			px, sx = nextPx, nextSx
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// member returns the value at a dotted path.
+func member(doc map[string]any, path string) (any, bool) {
+	var cur any = doc
+	for _, part := range strings.Split(path, ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = m[part]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// text turns a member into text: a string, or the strings of an array.
+func text(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		var b strings.Builder
+		for _, e := range x {
+			if s := text(e); s != "" {
+				b.WriteString(s)
+				b.WriteByte('\n')
+			}
+		}
+		return b.String()
+	case json.Number:
+		return x.String()
+	}
+	return ""
+}
+
+// parseTime reads RFC 3339 (with or without fractions or a zone), a date,
+// or Unix seconds or milliseconds.
+func parseTime(v any) int64 {
+	switch x := v.(type) {
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			switch {
+			case n <= 0 || n > 1e15:
+				return 0
+			case n > 1e12: // milliseconds
+				return n * 1e6
+			case n > 1e11:
+				return 0
+			}
+			return n * 1e9
+		}
+		f, err := x.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+			return 0
+		}
+		if f > 1e12 { // milliseconds
+			f /= 1000
+		}
+		if f > 1e11 {
+			return 0
+		}
+		return int64(f * 1e9)
+	case string:
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05", time.DateOnly} {
+			if t, err := time.Parse(layout, x); err == nil {
+				return t.UnixNano()
+			}
+		}
+		if n, err := strconv.ParseFloat(x, 64); err == nil {
+			return parseTime(json.Number(strconv.FormatFloat(n, 'f', -1, 64)))
+		}
+	}
+	return 0
+}
+
+// ReadBundle splits a JSON Lines object into documents. Lines that are not
+// JSON objects, or have no key, are skipped and counted.
+func ReadBundle(b *Bundle, body []byte) ([]Document, int, error) {
+	if !utf8.Valid(body) {
+		body = bytes.ToValidUTF8(body, []byte(" "))
+	}
+	var docs []Document
+	bad := 0
+	line := 0
+	for len(body) > 0 {
+		var raw []byte
+		if i := bytes.IndexByte(body, '\n'); i >= 0 {
+			raw, body = body[:i], body[i+1:]
+		} else {
+			raw, body = body, nil
+		}
+		line++
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 {
+			continue
+		}
+		if len(docs) >= MaxDocuments {
+			return nil, 0, &SkipError{"too-many-documents"}
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var obj map[string]any
+		if err := dec.Decode(&obj); err != nil || obj == nil {
+			bad++
+			continue
+		}
+		kv, ok := member(obj, b.Key)
+		key := text(kv)
+		if !ok || key == "" {
+			bad++
+			continue
+		}
+		d := Document{Line: line, Key: key}
+		if b.Group != "" {
+			if v, ok := member(obj, b.Group); ok {
+				d.Group = text(v)
+			}
+		}
+		if b.Time != "" {
+			if v, ok := member(obj, b.Time); ok {
+				d.Time = parseTime(v)
+			}
+		}
+		names := make([]string, 0, len(b.Fields))
+		for f := range b.Fields {
+			names = append(names, f)
+		}
+		sortStrings(names)
+		for _, f := range names {
+			field, _ := FieldByName(f)
+			if v, ok := member(obj, b.Fields[f]); ok {
+				if s := text(v); strings.TrimSpace(s) != "" {
+					d.Texts = append(d.Texts, Text{field, s})
+				}
+			}
+		}
+		if len(b.Attrs) > 0 {
+			attrs := map[string]any{}
+			for _, a := range b.Attrs {
+				if v, ok := member(obj, a); ok {
+					attrs[a] = v
+				}
+			}
+			if len(attrs) > 0 {
+				if raw, err := json.Marshal(attrs); err == nil {
+					d.Attrs = string(raw)
+				}
+			}
+		}
+		docs = append(docs, d)
+	}
+	if len(docs) == 0 {
+		return nil, bad, &SkipError{ReasonEmpty}
+	}
+	return docs, bad, nil
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}

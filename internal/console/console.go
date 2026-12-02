@@ -315,13 +315,15 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 		// The query is in the body: text: words stay out of URLs.
 		var in struct {
 			Q, Bucket, After, Sort string
+			PerObject, PerGroup    int
 		}
 		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
 			err = &apiErr{Status: http.StatusBadRequest, Code: "InvalidRequest", Message: "invalid JSON"}
 			break
 		}
 		var res client.SearchResult
-		if res, err = c.SearchSorted(ctx, in.Bucket, in.Q, 200, in.After, in.Sort); err == nil {
+		so := client.SearchOptions{Sort: in.Sort, PerObject: in.PerObject, PerGroup: in.PerGroup}
+		if res, err = c.SearchWith(ctx, in.Bucket, in.Q, 200, in.After, so); err == nil {
 			writeJSON(w, http.StatusOK, res)
 		}
 	case path == "/search/capabilities" && r.Method == http.MethodGet:

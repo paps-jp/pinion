@@ -5,6 +5,7 @@ package server
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/plugins/search-text/index"
 	"github.com/paps-jp/pinion/sdk/go/plugin"
@@ -116,5 +117,83 @@ func TestHandlerRelevance(t *testing.T) {
 	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "東京都庁舎", Verify: true})
 	if len(r.Candidates) != 1 || r.Candidates[0].Verified {
 		t.Fatalf("without text: %+v", r.Candidates)
+	}
+}
+
+// Bundles: documents gather under their object, best first, with
+// snippets and attributes; Count splits by day and group.
+func TestHandlerBundles(t *testing.T) {
+	s, err := index.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &Handler{Store: s}
+	settings := `{"bundles":[{"match":"crawl/*.jsonl","key":"url","group":"site","time":"at","fields":{"title":"title","body":"text"},"attrs":["lang"]}]}`
+	day1 := `{"url":"u1","site":"a.example","at":"2026-12-01T01:00:00Z","title":"請求書の例","text":"x","lang":"ja"}
+{"url":"u2","site":"a.example","at":"2026-12-01T02:00:00Z","title":"t","text":"本文に「請求書」","lang":"ja"}
+{"url":"u3","site":"b.example","at":"2026-12-01T03:00:00Z","title":"t","text":"なし","lang":"en"}`
+	day2 := `{"url":"u2","site":"a.example","at":"2026-12-02T02:00:00Z","title":"t","text":"改訂した請求書","lang":"ja"}`
+	r := h.IndexObjects(&plugin.IndexRequest{Settings: settings, Items: []plugin.IndexItem{
+		{Bucket: "bk", Key: "crawl/1.jsonl", ETag: "1", Body: []byte(day1)},
+		{Bucket: "bk", Key: "crawl/2.jsonl", ETag: "2", Body: []byte(day2)},
+		{Bucket: "bk", Key: "plain.txt", ETag: "3", ContentType: "text/plain", Body: []byte("請求書"),
+			ModifiedUnixNano: time.Date(2026, 11, 30, 20, 0, 0, 0, time.UTC).UnixNano()},
+	}})
+	if r.Error != "" {
+		t.Fatal(r.Error)
+	}
+	res, err := h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Sort: "relevance", Verify: true, Snippets: true, Dedupe: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// crawl/1: u1 (title); u2 there is older than u2 in crawl/2 (deduped).
+	// plain.txt (a whole word) ranks above crawl/2 (inside a sentence).
+	if fmt.Sprint(keys(res)) != "[crawl/1.jsonl plain.txt crawl/2.jsonl]" {
+		t.Fatalf("objects: %v", keys(res))
+	}
+	c1 := res.Candidates[0]
+	if c1.DocumentsMatched != 1 || c1.Documents[0].Key != "u1" || c1.Documents[0].Attrs != `{"lang":"ja"}` || c1.Documents[0].Fields[0] != "title" ||
+		len(c1.Documents[0].Snippets) != 1 || c1.Rank != 4 {
+		t.Fatalf("crawl/1: %+v", c1)
+	}
+	if res.Candidates[1].Documents != nil || len(res.Candidates[1].Snippets) != 1 {
+		t.Fatalf("plain: %+v", res.Candidates[2])
+	}
+	// Without deduplication u2 appears twice.
+	res, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Verify: true})
+	if res.Candidates[0].DocumentsMatched != 2 {
+		t.Fatalf("crawl/1 without dedupe: %+v", res.Candidates[0])
+	}
+	cr := h.Count(&plugin.CountRequest{Bucket: "bk", By: []string{"day", "group"}, TZ: "Asia/Tokyo"})
+	if cr.Error != "" || fmt.Sprint(cr.Rows) != "[{2026-12-01 a.example 2} {2026-12-01  1} {2026-12-01 b.example 1} {2026-12-02 a.example 1}]" {
+		t.Fatalf("count: %+v", cr)
+	}
+	cr = h.Count(&plugin.CountRequest{Bucket: "bk", Term: "請求書", Verify: true, By: []string{"group"}})
+	if fmt.Sprint(cr.Rows) != "[{ a.example 3} {  1}]" {
+		t.Fatalf("count text: %+v", cr)
+	}
+	if cr := h.Count(&plugin.CountRequest{Bucket: "bk", TZ: "Mars/Olympus"}); cr.Error == "" {
+		t.Fatal("bad time zone accepted")
+	}
+	if st := h.IndexStatus(&plugin.IndexStatusRequest{Bucket: "bk"}); st.Buckets[0].Documents != 4 || st.Buckets[0].Objects != 3 {
+		t.Fatalf("status: %+v", st.Buckets[0])
+	}
+}
+
+func TestPerGroup(t *testing.T) {
+	ms := []index.Match{
+		{Key: "a", DocKey: "1", Group: "g", Field: 1},
+		{Key: "a", DocKey: "2", Group: "g", Field: 4},
+		{Key: "b", DocKey: "3", Group: "g", Field: 2},
+		{Key: "b", DocKey: "4", Group: "h", Field: 1},
+		{Key: "c"},
+	}
+	var got []string
+	for _, m := range perGroup(ms, 2) {
+		got = append(got, m.DocKey+m.Key)
+	}
+	if fmt.Sprint(got) != "[2a 3b 4b c]" {
+		t.Fatal(got)
 	}
 }

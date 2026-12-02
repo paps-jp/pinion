@@ -6,6 +6,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -364,6 +366,8 @@ func TestTextSearch(t *testing.T) {
 	// Only administrators enable text search.
 	expectCode(alice.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, nil), "AccessDenied")
 
+	testBundles(t, ctx, c, adm, alice)
+
 	// Disabling drops the index.
 	if err := adm.Admin(ctx, http.MethodDelete, "/text-index/docs", nil, nil, nil); err != nil {
 		t.Fatal(err)
@@ -381,4 +385,168 @@ func TestTextSearch(t *testing.T) {
 	if !strings.Contains(l, "q=REDACTED") {
 		t.Fatalf("the refused GET search was not logged with a redacted query:\n%s", l)
 	}
+}
+
+type docHit struct {
+	Key   string          `json:"key"`
+	Group string          `json:"group"`
+	Time  time.Time       `json:"time"`
+	Line  int             `json:"line"`
+	Attrs json.RawMessage `json:"attrs"`
+}
+
+type bundleHit struct {
+	Key              string   `json:"key"`
+	Documents        []docHit `json:"documents"`
+	DocumentsMatched int      `json:"documentsMatched"`
+}
+
+// testBundles: objects holding many documents (JSON Lines) are searched
+// document by document, and counted by day and group.
+func testBundles(t *testing.T, ctx context.Context, c *s3.Client, adm, alice *client.Client) {
+	t.Helper()
+	if _, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("crawl")}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(key, body string) {
+		t.Helper()
+		if _, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("crawl"), Key: aws.String(key), Body: strings.NewReader(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("pages/1.jsonl", `{"url":"https://a.example/1","site":"a.example","at":"2026-11-30T20:00:00Z","title":"請求書の書き方","text":"本文","lang":"ja"}
+{"url":"https://a.example/2","site":"a.example","at":"2026-12-01T02:00:00Z","title":"t","text":"古い請求書の話","lang":"ja"}
+{"url":"https://b.example/1","site":"b.example","at":"2026-12-01T03:00:00Z","title":"t","text":"見積もりの話","lang":"en"}
+`)
+	put("pages/2.jsonl", `{"url":"https://a.example/2","site":"a.example","at":"2026-12-02T02:00:00Z","title":"t","text":"新しい請求書の話","lang":"ja"}
+{"url":"https://b.example/2","site":"b.example","at":"2026-12-02T03:00:00Z","title":"t","text":"請求書を送る","lang":"en"}
+`)
+	bundle := map[string]any{"match": "pages/*.jsonl", "key": "url", "group": "site", "time": "at",
+		"fields": map[string]string{"title": "title", "body": "text"}, "attrs": []string{"lang"}}
+	err := adm.Admin(ctx, http.MethodPut, "/text-index/crawl", nil, map[string]any{"bundles": []any{map[string]any{"match": "x"}}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "InvalidRequest") {
+		t.Fatalf("an invalid bundle: %v", err)
+	}
+	if err := adm.Admin(ctx, http.MethodPut, "/text-index/crawl", nil, map[string]any{"bundles": []any{bundle}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(documents int64) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			var out struct {
+				Buckets []struct {
+					BackfillDone bool  `json:"backfillDone"`
+					Objects      int64 `json:"objects"`
+					Documents    int64 `json:"documents"`
+					Bundles      []any `json:"bundles"`
+				} `json:"buckets"`
+			}
+			if err := adm.Admin(ctx, http.MethodGet, "/text-index/crawl", nil, nil, &out); err != nil {
+				t.Fatal(err)
+			}
+			if b := out.Buckets; len(b) == 1 && b[0].BackfillDone && b[0].Objects == 2 && b[0].Documents == documents && len(b[0].Bundles) == 1 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("crawl status: %+v", out.Buckets)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	wait(5)
+	search := func(body map[string]any) []bundleHit {
+		t.Helper()
+		var out struct {
+			Objects []bundleHit `json:"objects"`
+		}
+		body["bucket"] = "crawl"
+		if err := adm.Admin(ctx, http.MethodPost, "/search", nil, body, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Objects
+	}
+	docKeys := func(h bundleHit) string {
+		var ks []string
+		for _, d := range h.Documents {
+			ks = append(ks, d.Key)
+		}
+		return strings.Join(ks, " ")
+	}
+	// Documents under their objects, best first; of the same document key
+	// only the newest (a.example/2 of pages/2).
+	hs := search(map[string]any{"q": "text:請求書"})
+	if len(hs) != 2 || hs[0].Key != "pages/1.jsonl" || docKeys(hs[0]) != "https://a.example/1" || hs[0].DocumentsMatched != 1 ||
+		hs[1].Key != "pages/2.jsonl" || docKeys(hs[1]) != "https://b.example/2 https://a.example/2" {
+		t.Fatalf("bundles: %+v", hs)
+	}
+	if d := hs[0].Documents[0]; d.Group != "a.example" || d.Line != 1 || string(d.Attrs) != `{"lang":"ja"}` || !d.Time.Equal(time.Date(2026, 11, 30, 20, 0, 0, 0, time.UTC)) {
+		t.Fatalf("document: %+v", d)
+	}
+	if hs := search(map[string]any{"q": "text:請求書", "dedupe": false}); hs[0].DocumentsMatched != 2 {
+		t.Fatalf("without dedupe: %+v", hs)
+	}
+	if hs := search(map[string]any{"q": "text:請求書", "perGroup": 1}); len(hs) != 2 || docKeys(hs[1]) != "https://b.example/2" {
+		t.Fatalf("perGroup: %+v", hs)
+	}
+	if hs := search(map[string]any{"q": "text:請求書", "perObject": 1}); docKeys(hs[1]) != "https://b.example/2" || hs[1].DocumentsMatched != 2 {
+		t.Fatalf("perObject: %+v", hs)
+	}
+
+	type row struct {
+		Day   string `json:"day"`
+		Group string `json:"group"`
+		Count int64  `json:"count"`
+	}
+	count := func(cl *client.Client, body map[string]any) ([]row, error) {
+		var out struct {
+			Rows []row `json:"rows"`
+		}
+		err := cl.Admin(ctx, http.MethodPost, "/search/count", nil, body, &out)
+		return out.Rows, err
+	}
+	rows, err := count(adm, map[string]any{"bucket": "crawl", "by": []string{"day", "group"}, "tz": "Asia/Tokyo"})
+	if err != nil || fmt.Sprint(rows) != "[{2026-12-01 a.example 2} {2026-12-01 b.example 1} {2026-12-02 a.example 1} {2026-12-02 b.example 1}]" {
+		t.Fatalf("count by day (Tokyo) and group: %v %v", rows, err)
+	}
+	if rows, _ := count(adm, map[string]any{"bucket": "crawl", "by": []string{"day"}}); fmt.Sprint(rows) != "[{2026-12-01  2} {2026-12-02  2} {2026-11-30  1}]" {
+		t.Fatalf("count by day (UTC): %v", rows)
+	}
+	rows, _ = count(adm, map[string]any{"bucket": "crawl", "q": "text:請求書", "verify": true, "by": []string{"group"}})
+	if fmt.Sprint(rows) != "[{ a.example 3} { b.example 1}]" {
+		t.Fatalf("count text: %v", rows)
+	}
+	rows, _ = count(adm, map[string]any{"bucket": "crawl", "from": "2026-12-02T00:00:00Z"})
+	if fmt.Sprint(rows) != "[{  2}]" {
+		t.Fatalf("count from: %v", rows)
+	}
+	for _, bad := range []map[string]any{
+		{"bucket": "crawl", "q": "text:請求書 AND size>1"},
+		{"bucket": "crawl", "by": []string{"week"}},
+		{"bucket": "crawl", "tz": "Mars/Olympus"},
+		{"bucket": "plain"},
+	} {
+		if _, err := count(adm, bad); err == nil {
+			t.Fatalf("count %v was accepted", bad)
+		}
+	}
+	// Counting needs s3:GetObject on the whole bucket.
+	if _, err := count(alice, map[string]any{"bucket": "docs"}); err == nil || !strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("alice counted docs: %v", err)
+	}
+
+	// New bundle settings rebuild the index.
+	delete(bundle, "group")
+	if err := adm.Admin(ctx, http.MethodPut, "/text-index/crawl", nil, map[string]any{"bundles": []any{bundle}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait(5)
+	if rows, _ := count(adm, map[string]any{"bucket": "crawl", "by": []string{"group"}}); fmt.Sprint(rows) != "[{  5}]" {
+		t.Fatalf("count after new settings: %v", rows)
+	}
+	// Enabling again without a body keeps the bundles.
+	if err := adm.Admin(ctx, http.MethodPut, "/text-index/crawl", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait(5)
 }

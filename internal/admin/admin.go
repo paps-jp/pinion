@@ -316,8 +316,10 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.searchPost(w, r, id, body)
 	case res == "search" && name == "capabilities" && m == http.MethodGet:
 		return h.searchCapabilities(w, r, id)
+	case res == "search" && name == "count" && m == http.MethodPost:
+		return h.searchCount(w, r, id, body)
 	case res == "text-index":
-		return h.textIndex(w, r, id, name)
+		return h.textIndex(w, r, id, name, body)
 	case res == "users":
 		return h.users(w, r, id, name, body)
 	case res == "groups":

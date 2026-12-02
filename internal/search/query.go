@@ -43,6 +43,15 @@ func (q *Query) Match(oi storage.ObjectInfo, now time.Time) bool {
 	return q.root == nil || q.root.match(oi, &env{now: now})
 }
 
+// TextTerm returns the term of a query that is one text: term and nothing
+// else (ok is false otherwise).
+func (q *Query) TextTerm() (term string, ok bool) {
+	if c, isCond := q.root.(*cond); isCond && c.field == fText {
+		return c.val, true
+	}
+	return "", false
+}
+
 // HasText reports whether the query has text: terms.
 func (q *Query) HasText() bool { return len(q.texts()) > 0 }
 

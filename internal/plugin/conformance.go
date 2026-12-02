@@ -278,6 +278,23 @@ func Conformance(ctx context.Context, dir string, log *slog.Logger) ([]Result, e
 			}
 			return nil
 		})
+		check("search/v1: counts documents (an optional RPC)", func() error {
+			r, err := ts.Count(ctx, CountRequest{Bucket: bucket})
+			if errors.Is(err, ErrNotProvided) {
+				return nil // a plugin from before Count
+			}
+			if err != nil {
+				return err
+			}
+			if r.Error != "" || len(r.Rows) != 1 || r.Rows[0].Count != 2 {
+				return fmt.Errorf("want one row counting a.txt and b.txt, got %+v", r)
+			}
+			r, err = ts.Count(ctx, CountRequest{Bucket: bucket, Term: "請求書", Verify: true, By: []string{"group"}})
+			if err == nil && (r.Error != "" || len(r.Rows) != 1 || r.Rows[0].Count != 1) {
+				err = fmt.Errorf("the documents holding a term: want 1, got %+v", r)
+			}
+			return err
+		})
 		check("search/v1: reports the index and the backfill", func() error {
 			sts, err := ts.IndexStatus(ctx, bucket)
 			if err != nil {

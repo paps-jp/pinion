@@ -52,6 +52,33 @@ type SearchHit struct {
 	Meta        map[string]string `json:"meta,omitempty"`
 	TextFields  []string          `json:"textFields,omitempty"`
 	Snippets    []SearchSnippet   `json:"snippets,omitempty"`
+	// Documents are the matching documents of a bundle (JSON Lines),
+	// best first; DocumentsMatched counts them all.
+	Documents        []SearchDocument `json:"documents,omitempty"`
+	DocumentsMatched int              `json:"documentsMatched,omitempty"`
+}
+
+// SearchDocument is a matching document of a bundle.
+type SearchDocument struct {
+	Key      string          `json:"key"`
+	Group    string          `json:"group,omitempty"`
+	Time     time.Time       `json:"time,omitzero"`
+	Line     int             `json:"line"`
+	Fields   []string        `json:"fields,omitempty"`
+	Attrs    json.RawMessage `json:"attrs,omitempty"`
+	Snippets []SearchSnippet `json:"snippets,omitempty"`
+}
+
+// SearchOptions are the options of SearchWith.
+type SearchOptions struct {
+	// Sort is "relevance", "key" or "" (the server's default).
+	Sort string
+	// PerObject bounds the documents of a bundle listed (0: 10);
+	// PerGroup keeps at most this many documents of a group (0: no
+	// limit); AllDocuments keeps every document of a document key, not
+	// only the newest.
+	PerObject, PerGroup int
+	AllDocuments        bool
 }
 
 // SearchSnippet is the text around a text: term; Hit marks the term.
@@ -74,6 +101,41 @@ type SearchResult struct {
 	Sort      string      `json:"sort,omitempty"`
 }
 
+// CountRequest asks for the number of documents of a bucket: bundle
+// documents, and one per other object.
+type CountRequest struct {
+	Bucket string    `json:"bucket"`
+	Q      string    `json:"q,omitempty"` // "" or one text: term
+	Verify bool      `json:"verify,omitempty"`
+	From   time.Time `json:"from,omitzero"`
+	To     time.Time `json:"to,omitzero"`
+	By     []string  `json:"by,omitempty"` // "day" and/or "group"
+	TZ     string    `json:"tz,omitempty"`
+	Limit  int       `json:"limit,omitempty"`
+}
+
+// CountRow is one row of a count.
+type CountRow struct {
+	Day   string `json:"day,omitempty"`
+	Group string `json:"group,omitempty"`
+	Count int64  `json:"count"`
+}
+
+// CountResult is the answer of Count, the largest counts first.
+type CountResult struct {
+	Bucket    string     `json:"bucket"`
+	Rows      []CountRow `json:"rows"`
+	Truncated bool       `json:"truncated"`
+}
+
+// Count counts a bucket's documents (POST, so the term stays out of URLs
+// and logs).
+func (c *Client) Count(ctx context.Context, r CountRequest) (CountResult, error) {
+	var out CountResult
+	err := c.Admin(ctx, http.MethodPost, "/search/count", nil, r, &out)
+	return out, err
+}
+
 // textTermRe finds what may be a text term ("text:x", "TEXT :x", or a
 // wrong operator after text). A false positive only means a POST.
 var textTermRe = regexp.MustCompile(`(?i)text\s*[:=!<>~^]`)
@@ -92,11 +154,25 @@ func (c *Client) Search(ctx context.Context, bucket, query string, limit int, af
 // SearchSorted is Search with an order: "relevance", "key" or "" (the
 // server's default: relevance when every match must hold one text: term).
 func (c *Client) SearchSorted(ctx context.Context, bucket, query string, limit int, after, sortBy string) (SearchResult, error) {
+	return c.SearchWith(ctx, bucket, query, limit, after, SearchOptions{Sort: sortBy})
+}
+
+// SearchWith is Search with options.
+func (c *Client) SearchWith(ctx context.Context, bucket, query string, limit int, after string, o SearchOptions) (SearchResult, error) {
 	var out SearchResult
 	if MayHaveTextTerm(query) {
 		body := map[string]any{"q": query}
-		if sortBy != "" {
-			body["sort"] = sortBy
+		if o.Sort != "" {
+			body["sort"] = o.Sort
+		}
+		if o.PerObject > 0 {
+			body["perObject"] = o.PerObject
+		}
+		if o.PerGroup > 0 {
+			body["perGroup"] = o.PerGroup
+		}
+		if o.AllDocuments {
+			body["dedupe"] = false
 		}
 		if bucket != "" {
 			body["bucket"] = bucket

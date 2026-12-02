@@ -116,6 +116,9 @@ message IndexRequest {
   string backfill_bucket = 3;
   string backfill_after = 4;       // the last key listed
   bool backfill_done = 5;
+  // The bucket's text search settings (JSON), such as {"bundles": [...]}:
+  // which objects are bundles of documents (JSON Lines) and how to read them.
+  string settings = 6;
 }
 
 message IndexResponse {
@@ -133,6 +136,22 @@ message SearchTextRequest {
   bool snippets = 8;               // return the text around the term
   string sort = 9;                 // "" (key order) or "relevance"
   int32 offset = 10;               // relevance order: skip this many candidates (instead of after)
+  int32 per_object = 11;           // documents of a bundle returned per object (0: 10)
+  bool dedupe = 12;                // of bundle documents with the same key, keep the newest
+  int32 per_group = 13;            // bundle documents kept per group, best first (0: no limit)
+}
+
+// A document of a bundle that holds the term.
+message DocumentHit {
+  string key = 1;
+  string group = 2;
+  int64 time_unix_nano = 3;
+  int32 line = 4;
+  int32 rank = 5;
+  bool boundary = 6;
+  repeated string fields = 7;
+  repeated Snippet snippets = 8;
+  string attrs = 9;                // a JSON object
 }
 
 message SnippetPart {
@@ -155,6 +174,35 @@ message TextCandidate {
   bool verified = 7;               // found in the stored text
   int32 rank = 8;                  // of the field: body 0, alt 1, description 2, heading 3, title 4
   repeated Snippet snippets = 9;
+  repeated DocumentHit documents = 10; // a bundle: its documents that hold the term (best first)
+  int32 documents_matched = 11;    // how many documents of the bundle hold it
+}
+
+// Count: documents by day and group (CountDocs without a term, CountText
+// with one). Pinion passes no key: counting needs read access to the whole
+// bucket, which Pinion checks.
+message CountRequest {
+  string bucket = 1;
+  string term = 2;                 // "": every document
+  bool verify = 3;
+  int64 from_unix_nano = 4;        // 0: no bound
+  int64 to_unix_nano = 5;          // excluded; 0: no bound
+  repeated string by = 6;          // "day", "group"
+  string tz = 7;                   // IANA time zone of the days ("": UTC)
+  int32 limit = 8;
+}
+
+message CountRow {
+  string day = 1;
+  string group = 2;
+  int64 count = 3;
+}
+
+message CountResponse {
+  repeated CountRow rows = 1;      // the largest counts first
+  bool truncated = 2;
+  string error = 3;
+  string hint = 4;
 }
 
 message SearchTextResponse {
@@ -185,6 +233,7 @@ message BucketIndexStatus {
   int64 retry = 9;                 // skipped objects the current extractors may handle: send them again
   int32 extractor_version = 10;
   string merge_note = 11;          // why a merge waits (disk space)
+  int64 documents = 12;            // documents of bundles
 }
 
 message ListSkippedRequest {
@@ -237,4 +286,5 @@ service Plugin {
   rpc IndexStatus(IndexStatusRequest) returns (IndexStatusResponse);
   rpc DropIndex(DropIndexRequest) returns (DropIndexResponse);
   rpc ListSkipped(ListSkippedRequest) returns (ListSkippedResponse);
+  rpc Count(CountRequest) returns (CountResponse);
 }

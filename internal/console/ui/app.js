@@ -73,6 +73,7 @@ const I18N = {
     "search.indexing": "{b} は索引を作っている途中です（{p}%）。結果が欠けることがあります。",
     "search.byRelevance": "関連する順", "search.byName": "名前の順",
     "field.title": "表題", "field.heading": "見出し", "field.description": "説明", "field.alt": "画像の説明", "field.body": "本文",
+    "docs.line": "{n} 行目", "docs.more": "ほかに {n} 件の文書",
     "ti.title": "中身の検索", "ti.desc": "このバケットの物の中身（テキスト・Markdown・HTML・JSON・PDF・Office）を索引して、検索で探せるようにします。索引はこのサーバーの中にあり、物から作り直せます。",
     "ti.enable": "中身で探せるようにする", "ti.disable": "切る", "ti.reindex": "作り直す", "ti.skipped": "索引できなかった物を見る",
     "ti.estimate": "{bucket}：{n} 個の物のうち、約 {t} 個が文字の物です。索引は約 {size}、作るのに{time}かかります（見込み）。始めますか？",
@@ -81,6 +82,7 @@ const I18N = {
     "ti.enabled": "中身の検索を入れました。索引は裏で作られます。", "ti.disabled": "中身の検索を切りました", "ti.reindexing": "作り直しを始めました",
     "ti.ready": "使えます", "ti.indexing": "索引中 {p}%", "ti.unavailable": "中身の検索の担い手（pinion-search-text）が動いていません。",
     "ti.stats": "索引した物 {n} 個・飛ばした物 {k} 個・索引の大きさ {size}・最後の更新 {time}",
+    "ti.bundles": "束の決まり {b} 個 ({m})・索引した文書 {n} 件",
     "ti.retry": "新しい取り出し役で {n} 個を送り直しています。", "ti.none": "索引できなかった物はありません。",
     "ti.minutes": "約 {n} 分", "ti.seconds": "1 分未満", "ti.hours": "約 {n} 時間",
     "reason.too-large": "大きすぎる", "reason.encrypted": "暗号化されている", "reason.encrypted-file": "暗号化されたファイル",
@@ -159,6 +161,7 @@ const I18N = {
     "search.indexing": "{b} is still being indexed ({p}%): results may be incomplete.",
     "search.byRelevance": "By relevance", "search.byName": "By name",
     "field.title": "title", "field.heading": "heading", "field.description": "description", "field.alt": "image text", "field.body": "body",
+    "docs.line": "line {n}", "docs.more": "{n} more document(s)",
     "ti.title": "Text search", "ti.desc": "Indexes the contents of this bucket's objects (text, Markdown, HTML, JSON, PDF, Office) so that searches can find them. The index stays on this server and can be rebuilt from the objects.",
     "ti.enable": "Enable text search", "ti.disable": "Disable", "ti.reindex": "Rebuild", "ti.skipped": "Objects not indexed",
     "ti.estimate": "{bucket}: about {t} of {n} objects hold text. The index will take about {size} and {time} to build (estimates). Start?",
@@ -167,6 +170,7 @@ const I18N = {
     "ti.enabled": "Text search enabled: the index is built in the background.", "ti.disabled": "Text search disabled", "ti.reindexing": "Rebuilding the index",
     "ti.ready": "Ready", "ti.indexing": "Indexing {p}%", "ti.unavailable": "The text search plugin (pinion-search-text) is not running.",
     "ti.stats": "{n} indexed · {k} not indexed · index {size} · updated {time}",
+    "ti.bundles": "{b} bundle rule(s) ({m}) · {n} documents indexed",
     "ti.retry": "Sending {n} objects again to newer extractors.", "ti.none": "Every object is indexed.",
     "ti.minutes": "about {n} minutes", "ti.seconds": "less than a minute", "ti.hours": "about {n} hours",
     "reason.too-large": "too large", "reason.encrypted": "encrypted", "reason.encrypted-file": "encrypted file",
@@ -701,6 +705,7 @@ async function textIndexPanel(main, bucket) {
   }
   if (!st.backfillDone) sec.append(h("progress", { max: "100", value: String(pct), "aria-label": t("ti.indexing", { p: pct }) }));
   sec.append(h("p", {}, t("ti.stats", { n: st.objects, k: st.skipped, size: fmtSize(st.diskBytes || 0), time: st.updated ? fmtDate(st.updated) : "-" })));
+  if ((st.bundles || []).length) sec.append(h("p", { class: "muted" }, t("ti.bundles", { b: st.bundles.length, m: st.bundles.map((b) => b.match).join(", "), n: st.documents || 0 })));
   if (st.retry) sec.append(h("p", { class: "muted" }, t("ti.retry", { n: st.retry })));
   if (st.mergeNote) sec.append(h("p", { class: "notice" }, st.mergeNote));
   const skipped = h("div");
@@ -925,6 +930,22 @@ function snippetEl(sn) {
     sn.parts.map((p) => p.hit ? h("mark", {}, p.text) : p.text));
 }
 
+// documentsEl lists the matching documents of a bundle (an object holding
+// many documents, such as JSON Lines): key, group, time and snippets. All
+// of it is object content: inserted as text, never as markup.
+function documentsEl(o) {
+  const docs = o.documents || [];
+  if (!docs.length) return "";
+  const more = (o.documentsMatched || 0) - docs.length;
+  return h("ul", { class: "docs" }, docs.map((d) => h("li", {},
+    h("div", { class: "doc-head" }, h("span", { class: "mono" }, d.key),
+      d.group ? h("span", { class: "badge" }, d.group) : "",
+      d.time ? h("span", { class: "muted" }, fmtDate(d.time)) : "",
+      h("span", { class: "muted" }, t("docs.line", { n: d.line }))),
+    (d.snippets || []).map(snippetEl))),
+    more > 0 ? h("li", { class: "muted" }, t("docs.more", { n: more })) : "");
+}
+
 // searchTable renders search hits (with a bucket column when searching
 // every bucket), with their snippets.
 function searchTable(objects, withBucket) {
@@ -935,8 +956,8 @@ function searchTable(objects, withBucket) {
       : h("span", { class: "name mono" }, icon("file"), o.key);
     tb.append(h("tr", {},
       withBucket ? h("td", {}, h("a", { class: "name", href: "#/b/" + enc(o.bucket) + "/" }, icon("bucket"), o.bucket)) : "",
-      h("td", {}, name, (o.snippets || []).map(snippetEl),
-        !(o.snippets || []).length && (o.textFields || []).length ? h("div", { class: "snippet" }, o.textFields.map((f) => h("span", { class: "badge" }, t("field." + f)))) : ""),
+      h("td", {}, name, (o.snippets || []).map(snippetEl), documentsEl(o),
+        !(o.snippets || []).length && !(o.documents || []).length && (o.textFields || []).length ? h("div", { class: "snippet" }, o.textFields.map((f) => h("span", { class: "badge" }, t("field." + f)))) : ""),
       h("td", { class: "num" }, fmtSize(o.size)),
       h("td", { class: "hide-sm" }, fmtDate(o.modified)),
       h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
