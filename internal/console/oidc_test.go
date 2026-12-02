@@ -138,3 +138,25 @@ func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	t.h.ServeHTTP(rec, r)
 	return rec.Result(), nil
 }
+
+// Text searches go in a body; without the plugin they are unavailable and
+// the Console hides its "search contents" option.
+func TestConsoleTextSearchRoutes(t *testing.T) {
+	b, _ := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+	b.ok("POST", "/buckets", map[string]any{"name": "docs"})
+	b.ok("PUT", "/buckets/docs/upload?key=a/report.txt", []byte("hello"))
+	if code, out := b.call("GET", "/search?bucket=docs&q=text%3Ahello", nil, false); code != 400 || errCode(out) != "TextSearchNeedsPost" {
+		t.Fatalf("GET with text: %d %v", code, out)
+	}
+	out := b.ok("POST", "/search", map[string]any{"q": "key^a/", "bucket": "docs"})
+	if objs := out["objects"].([]any); len(objs) != 1 {
+		t.Fatalf("POST search: %v", out)
+	}
+	if code, out := b.call("POST", "/search", map[string]any{"q": "text:hello", "bucket": "docs"}, true); code != 503 || errCode(out) != "SearchUnavailable" {
+		t.Fatalf("text search without the plugin: %d %v", code, out)
+	}
+	if caps := b.ok("GET", "/search/capabilities", nil); caps["text"] != false {
+		t.Fatalf("capabilities: %v", caps)
+	}
+}

@@ -941,3 +941,6 @@ func (f *Feeder) Contains(ctx context.Context, q search.TextQuery) (map[string]s
 	}
 	return out, nil
 }
+
+// Available reports whether the text search plugin is loaded.
+func (f *Feeder) Available() bool { return f.plugin() != nil }

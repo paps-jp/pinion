@@ -316,3 +316,31 @@ func textIndexErr(err error) error {
 	}
 	return errf(http.StatusServiceUnavailable, "SearchUnavailable", "Check `pinion plugin status` and the server log.", "the text search plugin failed: %v", err)
 }
+
+// searchCapabilities serves GET /search/capabilities, for any signed
+// caller: whether text: searches are available, and the buckets with text
+// search the caller may list, with the progress of their indexes (the
+// Console shows its "search contents" option from it).
+func (h *Handler) searchCapabilities(w http.ResponseWriter, r *http.Request, id iam.Identity) error {
+	type bucket struct {
+		Bucket       string  `json:"bucket"`
+		BackfillDone bool    `json:"backfillDone"`
+		Progress     float64 `json:"progress"`
+	}
+	out := struct {
+		Text    bool     `json:"text"`
+		Buckets []bucket `json:"buckets"`
+	}{Buckets: []bucket{}}
+	if h.Text != nil && h.Text.Available() {
+		out.Text = true
+		if sts, err := h.Text.Status(r.Context(), ""); err == nil {
+			for _, s := range sts {
+				if s.Enabled && h.canList(id, s.Bucket) {
+					out.Buckets = append(out.Buckets, bucket{s.Bucket, s.BackfillDone, s.Progress})
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}

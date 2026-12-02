@@ -62,13 +62,33 @@ const I18N = {
     "err.network": "サーバーに接続できません", saved: "保存しました", cancel: "キャンセル", root: "root",
     "brand.console": "Console", "search.global": "オブジェクトを検索", "nav.search": "検索", "nav.about": "このサーバーについて", language: "言語",
     "role.admin": "管理者", "role.user": "ユーザー",
-    "search.title": "検索", "search.lead": "すべてのバケットから、キー・サイズ・更新日時・タグで探します。", "col.bucket": "バケット",
+    "search.title": "検索", "search.lead": "すべてのバケットから、キー・サイズ・更新日時・タグで探します。「中身も探す」を付けると、物の中身からも探します。", "col.bucket": "バケット",
     "search.examples": "例", "buckets.lead": "{n} 個のバケット", "buckets.new": "バケットを作成",
     "buckets.emptyLead": "用途を選ぶだけで、おすすめの設定のバケットを作れます。",
     "about.title": "このサーバーについて", "about.version": "バージョン", "about.commit": "コミット", "about.deployment": "デプロイメント ID",
     "about.uptime": "稼働時間", "about.region": "リージョン", "about.buckets": "バケット数", "about.users": "IAM ユーザー数",
     "about.level": "保護レベル", "about.drives": "ドライブ", "about.dev": "開発モード", "about.noadmin": "サーバーの詳しい情報は管理者だけが見られます。",
     "about.docs": "ドキュメント", "about.signedIn": "サインイン中", "online": "稼働中",
+    "search.contents": "中身も探す", "search.contentsHint": "文書・PDF・Office などの中身から、入れた言葉を探します（中身の検索を入れたバケットだけ）。",
+    "search.indexing": "{b} は索引を作っている途中です（{p}%）。結果が欠けることがあります。",
+    "search.byRelevance": "関連する順", "search.byName": "名前の順",
+    "field.title": "表題", "field.heading": "見出し", "field.description": "説明", "field.alt": "画像の説明", "field.body": "本文",
+    "ti.title": "中身の検索", "ti.desc": "このバケットの物の中身（テキスト・Markdown・HTML・JSON・PDF・Office）を索引して、検索で探せるようにします。索引はこのサーバーの中にあり、物から作り直せます。",
+    "ti.enable": "中身で探せるようにする", "ti.disable": "切る", "ti.reindex": "作り直す", "ti.skipped": "索引できなかった物を見る",
+    "ti.estimate": "{bucket}：{n} 個の物のうち、約 {t} 個が文字の物です。索引は約 {size}、作るのに{time}かかります（見込み）。始めますか？",
+    "ti.confirmDisable": "{bucket} の中身の検索を切り、索引を捨てます。よろしいですか？",
+    "ti.confirmReindex": "{bucket} の索引を捨てて作り直します。終わるまで、中身の検索の結果が欠けます。よろしいですか？",
+    "ti.enabled": "中身の検索を入れました。索引は裏で作られます。", "ti.disabled": "中身の検索を切りました", "ti.reindexing": "作り直しを始めました",
+    "ti.ready": "使えます", "ti.indexing": "索引中 {p}%", "ti.unavailable": "中身の検索の担い手（pinion-search-text）が動いていません。",
+    "ti.stats": "索引した物 {n} 個・飛ばした物 {k} 個・索引の大きさ {size}・最後の更新 {time}",
+    "ti.retry": "新しい取り出し役で {n} 個を送り直しています。", "ti.none": "索引できなかった物はありません。",
+    "ti.minutes": "約 {n} 分", "ti.seconds": "1 分未満", "ti.hours": "約 {n} 時間",
+    "reason.too-large": "大きすぎる", "reason.encrypted": "暗号化されている", "reason.encrypted-file": "暗号化されたファイル",
+    "reason.unsupported-format": "読めない形式", "reason.unsupported-charset": "読めない文字コード", "reason.unsupported-font": "読めない字体",
+    "reason.binary": "文字の物ではない", "reason.no-text": "文字が無い", "reason.damaged-file": "壊れている",
+    "reason.extract-failed": "取り出しに失敗", "reason.read-failed": "読めなかった", "reason.too-large-inflated": "展開すると大きすぎる",
+    "create.text": "中身で探せるようにする",
+    "about.plugins": "プラグイン", "col.state": "状態", "col.api": "拡張点", "col.calls": "呼び出し", "col.failures": "失敗",
   },
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users", "nav.approvals": "Approvals",
@@ -128,13 +148,33 @@ const I18N = {
     "err.network": "Cannot reach the server", saved: "Saved", cancel: "Cancel", root: "root",
     "brand.console": "Console", "search.global": "Search objects", "nav.search": "Search", "nav.about": "About this server", language: "Language",
     "role.admin": "Admin", "role.user": "User",
-    "search.title": "Search", "search.lead": "Find objects in every bucket by key, size, modification time and tags.", "col.bucket": "Bucket",
+    "search.title": "Search", "search.lead": "Find objects in every bucket by key, size, modification time and tags. With Search contents too, the contents of objects are searched as well.", "col.bucket": "Bucket",
     "search.examples": "Examples", "buckets.lead": "{n} bucket(s)", "buckets.new": "Create bucket",
     "buckets.emptyLead": "Pick a purpose and Pinion creates a bucket with recommended settings.",
     "about.title": "About this server", "about.version": "Version", "about.commit": "Commit", "about.deployment": "Deployment ID",
     "about.uptime": "Uptime", "about.region": "Region", "about.buckets": "Buckets", "about.users": "IAM users",
     "about.level": "Protection level", "about.drives": "Drives", "about.dev": "Development mode", "about.noadmin": "Only administrators can see the server details.",
     "about.docs": "Documentation", "about.signedIn": "Signed in as", "online": "Online",
+    "search.contents": "Search contents too", "search.contentsHint": "Finds the words in the contents of documents, PDF and Office files (in buckets with text search).",
+    "search.indexing": "{b} is still being indexed ({p}%): results may be incomplete.",
+    "search.byRelevance": "By relevance", "search.byName": "By name",
+    "field.title": "title", "field.heading": "heading", "field.description": "description", "field.alt": "image text", "field.body": "body",
+    "ti.title": "Text search", "ti.desc": "Indexes the contents of this bucket's objects (text, Markdown, HTML, JSON, PDF, Office) so that searches can find them. The index stays on this server and can be rebuilt from the objects.",
+    "ti.enable": "Enable text search", "ti.disable": "Disable", "ti.reindex": "Rebuild", "ti.skipped": "Objects not indexed",
+    "ti.estimate": "{bucket}: about {t} of {n} objects hold text. The index will take about {size} and {time} to build (estimates). Start?",
+    "ti.confirmDisable": "Disable text search for {bucket} and drop its index?",
+    "ti.confirmReindex": "Drop and rebuild the index of {bucket}? Text search results are incomplete until it is done.",
+    "ti.enabled": "Text search enabled: the index is built in the background.", "ti.disabled": "Text search disabled", "ti.reindexing": "Rebuilding the index",
+    "ti.ready": "Ready", "ti.indexing": "Indexing {p}%", "ti.unavailable": "The text search plugin (pinion-search-text) is not running.",
+    "ti.stats": "{n} indexed · {k} not indexed · index {size} · updated {time}",
+    "ti.retry": "Sending {n} objects again to newer extractors.", "ti.none": "Every object is indexed.",
+    "ti.minutes": "about {n} minutes", "ti.seconds": "less than a minute", "ti.hours": "about {n} hours",
+    "reason.too-large": "too large", "reason.encrypted": "encrypted", "reason.encrypted-file": "encrypted file",
+    "reason.unsupported-format": "unsupported format", "reason.unsupported-charset": "unsupported character set", "reason.unsupported-font": "unsupported font",
+    "reason.binary": "not text", "reason.no-text": "no text", "reason.damaged-file": "damaged",
+    "reason.extract-failed": "extraction failed", "reason.read-failed": "could not be read", "reason.too-large-inflated": "too large when unpacked",
+    "create.text": "Enable text search",
+    "about.plugins": "Plugins", "col.state": "State", "col.api": "Extension point", "col.calls": "Calls", "col.failures": "Failures",
   },
 };
 
@@ -360,21 +400,26 @@ async function viewBuckets(main) {
 
 function createForm(selected) {
   const name = h("input", { type: "text", placeholder: "my-bucket", required: true, pattern: "[a-z0-9][a-z0-9.\\-]{1,61}[a-z0-9]", "aria-label": t("create.name") });
+  const text = me && me.admin ? h("input", { type: "checkbox" }) : null;
   const sel = h("select", { "aria-label": t("create.template") }, TEMPLATES.map((k) => h("option", { value: k, selected: k === (selected || "plain") }, t("tpl." + k))));
   return h("form", { class: "panel", onsubmit: async (ev) => {
     ev.preventDefault();
     try {
       await api("POST", "/buckets", { name: name.value.trim(), template: sel.value });
       toast(t("create.done", { name: name.value.trim() }));
+      if (text && text.checked) await enableTextSearch(name.value.trim(), false).catch(showErr);
       go("#/b/" + enc(name.value.trim()) + "/");
     } catch (e) { showErr(e); }
-  } }, h("h2", {}, t("create.title")), h("div", { class: "row" }, name, sel, h("button", { type: "submit" }, t("create.submit"))));
+  } }, h("h2", {}, t("create.title")), h("div", { class: "row" }, name, sel,
+    text ? h("label", { class: "check" }, text, " ", t("create.text")) : "",
+    h("button", { type: "submit" }, t("create.submit"))));
 }
 
 function viewSetup(main) {
   let chosen = "backup";
   const cards = h("div", { class: "cards" });
   const name = h("input", { type: "text", placeholder: "my-bucket", required: true, "aria-label": t("create.name") });
+  const text = me && me.admin ? h("input", { type: "checkbox" }) : null;
   const draw = () => {
     cards.replaceChildren(...TEMPLATES.filter((k) => k !== "plain").map((k) => h("button", { type: "button", class: "card" + (k === chosen ? " selected" : ""),
       "aria-pressed": k === chosen ? "true" : "false", onclick: () => { chosen = k; draw(); } },
@@ -386,10 +431,12 @@ function viewSetup(main) {
     try {
       await api("POST", "/buckets", { name: name.value.trim(), template: chosen });
       toast(t("create.done", { name: name.value.trim() }));
+      if (text && text.checked) await enableTextSearch(name.value.trim(), false).catch(showErr);
       go("#/b/" + enc(name.value.trim()) + "/");
     } catch (e) { showErr(e); }
   } }, h("h1", {}, t("setup.title")), h("p", { class: "muted" }, t("setup.lead")), cards,
-    h("div", { class: "row" }, name, h("button", { type: "submit" }, t("create.submit")))));
+    h("div", { class: "row" }, name, text ? h("label", { class: "check" }, text, " ", t("create.text")) : "",
+      h("button", { type: "submit" }, t("create.submit")))));
 }
 
 async function viewBucket(main, bucket, prefix) {
@@ -421,18 +468,23 @@ async function viewBucket(main, bucket, prefix) {
 
   const sq = h("input", { type: "search", class: "grow", "aria-label": t("search.button"), placeholder: t("search.placeholder") });
   const results = h("div");
+  const caps = await searchCaps();
+  const textHere = caps.text && caps.buckets.some((b) => b.bucket === bucket);
+  const contents = textHere ? h("input", { type: "checkbox" }) : null;
   async function runSearch(after) {
     const q = sq.value.trim();
     if (!after) results.replaceChildren();
     if (!q) return;
     try {
-      const res = await api("GET", "/search?bucket=" + enc(bucket) + "&q=" + enc(q) + (after ? "&after=" + enc(after) : ""));
+      const res = await runQuery(contents && contents.checked ? textQuery(q) : q, bucket, after);
       for (const o of res.objects) o.bucket = o.bucket || bucket;
+      if (!after) results.append(indexingNote(res, caps));
       results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned })), searchTable(res.objects, false));
       if (res.truncated) results.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); runSearch(res.next); } }, t("search.more")));
     } catch (e) { results.append(h("p", { class: "error" }, e.message + (e.hint ? " — " + e.hint : ""))); }
   }
   panel.append(h("form", { class: "row search", onsubmit: (ev) => { ev.preventDefault(); runSearch(); } }, sq,
+    contents ? h("label", { class: "check", title: t("search.contentsHint") }, contents, " ", t("search.contents")) : "",
     h("button", { type: "submit" }, t("search.button")),
     h("button", { type: "button", class: "ghost", onclick: () => { sq.value = ""; results.replaceChildren(); } }, t("search.clear"))), results);
 
@@ -587,6 +639,8 @@ async function viewBucket(main, bucket, prefix) {
         q.size ? h("button", { class: "ghost", onclick: () => setQuota("") }, t("quota.remove")) : "")));
   } catch (e) { /* no permission: the panel is not shown */ }
 
+  if (me && me.admin) await textIndexPanel(main, bucket);
+
   async function setQuota(v) {
     try { await api("POST", "/buckets/" + enc(bucket) + "/quota", { size: v.trim() }); toast(t("quota.saved")); render(); } catch (e) { showErr(e); }
   }
@@ -594,6 +648,82 @@ async function viewBucket(main, bucket, prefix) {
   async function setTrash(n) {
     try { await api("POST", "/buckets/" + enc(bucket) + "/trash", { days: n }); toast(t("trash.saved")); render(); } catch (e) { showErr(e); }
   }
+}
+
+function fmtDuration(sec) {
+  if (sec < 60) return t("ti.seconds");
+  if (sec < 3600) return t("ti.minutes", { n: Math.round(sec / 60) });
+  return t("ti.hours", { n: (sec / 3600).toFixed(1) });
+}
+
+function reasonText(r) {
+  const k = "reason." + r;
+  const s = t(k);
+  return s === k ? r : s;
+}
+
+// enableTextSearch shows the estimate and enables text search for a bucket
+// once the person agrees; ask=false enables without the question.
+async function enableTextSearch(bucket, ask) {
+  if (ask) {
+    const d = await api("PUT", "/text-index/" + enc(bucket) + "?dryRun=true");
+    const e = d.estimate || {};
+    if (!confirm(t("ti.estimate", { bucket, n: e.objects, t: e.indexableObjects, size: fmtSize(e.estimatedIndexBytes || 0), time: fmtDuration(e.estimatedSeconds || 0) }))) return false;
+  }
+  await api("PUT", "/text-index/" + enc(bucket));
+  toast(t("ti.enabled"));
+  return true;
+}
+
+// textIndexPanel is the "Text search" section of a bucket (administrators).
+async function textIndexPanel(main, bucket) {
+  let st;
+  try {
+    st = (await api("GET", "/text-index/" + enc(bucket))).buckets[0];
+  } catch (e) {
+    if (e.code === "SearchUnavailable") {
+      main.append(h("section", { class: "panel" }, h("h2", {}, t("ti.title")), h("p", { class: "muted" }, t("ti.unavailable"))));
+    }
+    return; // no permission: the panel is not shown
+  }
+  if (!st) return;
+  const pct = Math.floor(100 * (st.progress || 0));
+  const sec = h("section", { class: "panel" }, h("h2", {}, t("ti.title"), " ",
+    !st.enabled ? h("span", { class: "badge" }, t("off"))
+      : st.backfillDone ? h("span", { class: "badge on" }, t("ti.ready")) : h("span", { class: "badge warn" }, t("ti.indexing", { p: pct }))),
+  h("p", { class: "muted" }, t("ti.desc")));
+  if (!st.enabled) {
+    sec.append(h("div", { class: "row" }, h("button", { onclick: async () => {
+      try { if (await enableTextSearch(bucket, true)) render(); } catch (e) { showErr(e); }
+    } }, t("ti.enable"))));
+    main.append(sec);
+    return;
+  }
+  if (!st.backfillDone) sec.append(h("progress", { max: "100", value: String(pct), "aria-label": t("ti.indexing", { p: pct }) }));
+  sec.append(h("p", {}, t("ti.stats", { n: st.objects, k: st.skipped, size: fmtSize(st.diskBytes || 0), time: st.updated ? fmtDate(st.updated) : "-" })));
+  if (st.retry) sec.append(h("p", { class: "muted" }, t("ti.retry", { n: st.retry })));
+  if (st.mergeNote) sec.append(h("p", { class: "notice" }, st.mergeNote));
+  const skipped = h("div");
+  async function showSkipped(after) {
+    try {
+      const r = await api("GET", "/text-index/" + enc(bucket) + "/skipped?limit=100" + (after ? "&after=" + enc(after) : ""));
+      if (!after) skipped.replaceChildren();
+      if (!r.objects.length && !after) { skipped.append(h("p", { class: "muted" }, t("ti.none"))); return; }
+      skipped.append(h("table", {}, h("tbody", {}, r.objects.map((o) => h("tr", {}, h("td", { class: "mono" }, o.key), h("td", {}, reasonText(o.reason)))))));
+      if (r.truncated) skipped.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); showSkipped(r.next); } }, t("search.more")));
+    } catch (e) { showErr(e); }
+  }
+  sec.append(h("div", { class: "row" },
+    st.skipped ? h("button", { class: "ghost", onclick: () => showSkipped("") }, t("ti.skipped")) : "",
+    h("button", { class: "ghost", onclick: async () => {
+      if (!confirm(t("ti.confirmReindex", { bucket }))) return;
+      try { await api("POST", "/text-index/" + enc(bucket) + "/reindex"); toast(t("ti.reindexing")); render(); } catch (e) { showErr(e); }
+    } }, t("ti.reindex")),
+    h("button", { class: "danger", onclick: async () => {
+      if (!confirm(t("ti.confirmDisable", { bucket }))) return;
+      try { await api("DELETE", "/text-index/" + enc(bucket)); toast(t("ti.disabled")); render(); } catch (e) { showErr(e); }
+    } }, t("ti.disable"))), skipped);
+  main.append(sec);
 }
 
 async function viewProtection(main) {
@@ -776,16 +906,38 @@ function openPreview(item, list) {
   if (!dlg.open) dlg.showModal();
 }
 
+// mayText reports a query that may hold a text: term. Such queries are
+// sent in a request body and never put in the address (the browser
+// history keeps addresses).
+function mayText(q) { return /text\s*[:=!<>~^]/i.test(q); }
+
+// textQuery turns words into one text: term.
+function textQuery(words) { return 'text:"' + words.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
+
+// A text: query handed from the search box of the app bar to the search
+// page (kept in memory only).
+let pendingQuery = "";
+
+// snippetEl shows the text around a term; the term is marked. The text is
+// object content: it is inserted as text, never as markup.
+function snippetEl(sn) {
+  return h("div", { class: "snippet" }, h("span", { class: "badge" }, t("field." + sn.field)), " ",
+    sn.parts.map((p) => p.hit ? h("mark", {}, p.text) : p.text));
+}
+
 // searchTable renders search hits (with a bucket column when searching
-// every bucket).
+// every bucket), with their snippets.
 function searchTable(objects, withBucket) {
   const tb = h("tbody");
   for (const o of objects) {
+    const name = previewKind(o.key)
+      ? h("a", { class: "name mono", href: "#", title: t("preview"), onclick: (ev) => { ev.preventDefault(); openPreview({ bucket: o.bucket, key: o.key, size: o.size }, []); } }, icon(kindIcon(previewKind(o.key))), o.key)
+      : h("span", { class: "name mono" }, icon("file"), o.key);
     tb.append(h("tr", {},
       withBucket ? h("td", {}, h("a", { class: "name", href: "#/b/" + enc(o.bucket) + "/" }, icon("bucket"), o.bucket)) : "",
-      h("td", {}, previewKind(o.key)
-        ? h("a", { class: "name mono", href: "#", title: t("preview"), onclick: (ev) => { ev.preventDefault(); openPreview({ bucket: o.bucket, key: o.key, size: o.size }, []); } }, icon(kindIcon(previewKind(o.key))), o.key)
-        : h("span", { class: "name mono" }, icon("file"), o.key)), h("td", { class: "num" }, fmtSize(o.size)),
+      h("td", {}, name, (o.snippets || []).map(snippetEl),
+        !(o.snippets || []).length && (o.textFields || []).length ? h("div", { class: "snippet" }, o.textFields.map((f) => h("span", { class: "badge" }, t("field." + f)))) : ""),
+      h("td", { class: "num" }, fmtSize(o.size)),
       h("td", { class: "hide-sm" }, fmtDate(o.modified)),
       h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
       h("td", { class: "num" }, h("a", { href: "api/buckets/" + enc(o.bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));
@@ -794,12 +946,63 @@ function searchTable(objects, withBucket) {
     h("th", { class: "num" }, t("col.size")), h("th", { class: "hide-sm" }, t("col.modified")), h("th", { class: "hide-sm" }), h("th", {}))), tb);
 }
 
+// searchCaps tells whether text search is available and where.
+async function searchCaps() {
+  try { return await api("GET", "/search/capabilities"); } catch (e) { return { text: false, buckets: [] }; }
+}
+
+// runQuery searches: a query that may hold text: terms with POST, others
+// with GET as before.
+async function runQuery(q, bucket, after) {
+  if (mayText(q)) return api("POST", "/search", { q, bucket: bucket || "", after: after || "" });
+  return api("GET", "/search?q=" + enc(q) + (bucket ? "&bucket=" + enc(bucket) : "") + (after ? "&after=" + enc(after) : ""));
+}
+
+// indexingNote warns about buckets whose index is not complete.
+function indexingNote(res, caps) {
+  if (!res.indexing || !res.indexing.length) return "";
+  const pct = (b) => { const c = (caps.buckets || []).find((x) => x.bucket === b); return c ? Math.floor(100 * c.progress) : 0; };
+  return h("p", { class: "notice" }, res.indexing.map((b) => t("search.indexing", { b, p: pct(b) })).join(" "));
+}
+
 async function viewSearch(main, query) {
+  // A text query must not stay in the address: move it into the page.
+  if (mayText(query)) {
+    pendingQuery = query;
+    history.replaceState(null, "", "#/search");
+    query = "";
+  }
+  if (!query && pendingQuery) { query = pendingQuery; pendingQuery = ""; }
+  const caps = await searchCaps();
+  const textOn = caps.text && caps.buckets.length > 0;
   const q = h("input", { type: "search", class: "grow", value: query, "aria-label": t("search.button"), placeholder: t("search.placeholder") });
+  const contents = textOn ? h("input", { type: "checkbox", id: "search-contents" }) : null;
   const results = h("div");
+  const submit = (ev) => {
+    ev.preventDefault();
+    const v = q.value.trim();
+    if (!v) return;
+    if ((contents && contents.checked) || mayText(v)) {
+      if (location.hash !== "#/search") history.replaceState(null, "", "#/search");
+      results.replaceChildren();
+      more(contents && contents.checked ? textQuery(v) : v, "").catch(showErr);
+      return;
+    }
+    go("#/search/" + enc(v));
+  };
   main.append(pageHead(t("search.title"), t("search.lead")),
-    h("form", { class: "row search", onsubmit: (ev) => { ev.preventDefault(); go("#/search/" + enc(q.value.trim())); } },
-      q, btn("search", t("search.button"), { type: "submit" })), results);
+    h("form", { class: "row search", onsubmit: submit }, q, btn("search", t("search.button"), { type: "submit" })),
+    contents ? h("label", { class: "check", title: t("search.contentsHint") }, contents, " ", t("search.contents")) : "",
+    results);
+  async function more(qq, after) {
+    let res;
+    try { res = await runQuery(qq, "", after); } catch (e) { results.append(h("p", { class: "error" }, e.message + (e.hint ? " — " + e.hint : ""))); return; }
+    if (!after) results.append(indexingNote(res, caps));
+    results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned }),
+      res.sort === "relevance" && mayText(qq) ? " · " + t("search.byRelevance") : ""),
+    res.objects.length ? h("section", { class: "panel flush" }, searchTable(res.objects, true)) : "");
+    if (res.truncated) results.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); more(qq, res.next).catch(showErr); } }, t("search.more")));
+  }
   if (!query) {
     const ex = ["size>100MB", "modified<7d", "key^logs/", "tag.project=x", "type=image/png"];
     results.append(h("p", { class: "muted" }, t("search.examples"), ": ",
@@ -807,13 +1010,7 @@ async function viewSearch(main, query) {
     q.focus();
     return;
   }
-  async function more(after) {
-    const res = await api("GET", "/search?q=" + enc(query) + (after ? "&after=" + enc(after) : ""));
-    results.append(h("p", { class: "muted" }, t("search.results", { n: res.objects.length, s: res.scanned })),
-      res.objects.length ? h("section", { class: "panel flush" }, searchTable(res.objects, true)) : "");
-    if (res.truncated) results.append(h("button", { class: "ghost", onclick: (ev) => { ev.target.remove(); more(res.next).catch(showErr); } }, t("search.more")));
-  }
-  try { await more(""); } catch (e) { results.append(h("p", { class: "error" }, e.message + (e.hint ? " — " + e.hint : ""))); }
+  await more(query, "");
 }
 
 function fmtUptime(s) {
@@ -837,6 +1034,17 @@ async function viewAbout(main) {
   main.append(h("section", { class: "panel" }, h("table", { class: "kv" }, h("tbody", {},
     row(t("about.commit"), srv.commit), row(t("about.deployment"), srv.deploymentId), row(t("about.region"), srv.region),
     row(t("about.drives"), (srv.drives || []).join(", ")), srv.dev ? row(t("about.dev"), "on") : ""))));
+  try {
+    const ps = (await api("GET", "/plugins")).plugins || [];
+    if (ps.length) {
+      main.append(h("section", { class: "panel flush" }, h("h2", { class: "pad" }, t("about.plugins")), h("table", {},
+        h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", {}, t("col.api")), h("th", {}, t("col.state")),
+          h("th", { class: "num" }, t("col.calls")), h("th", { class: "num" }, t("col.failures")))),
+        h("tbody", {}, ps.map((p) => h("tr", {}, h("td", { class: "mono" }, p.name + (p.version ? " " + p.version : "")), h("td", { class: "mono" }, p.api || ""),
+          h("td", {}, h("span", { class: "badge" + (p.state === "ready" ? " on" : " warn"), title: p.lastError || "" }, p.state)),
+          h("td", { class: "num" }, String(p.calls || 0)), h("td", { class: "num" }, String(p.failures || 0))))))));
+    }
+  } catch (e) { /* no plugins, or no permission */ }
 }
 
 // ---------------------------------------------------------------- chrome
@@ -954,6 +1162,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#gsearch").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const q = $("#gq").value.trim();
+    if (mayText(q)) {
+      // Text searches never go in the address.
+      pendingQuery = q;
+      go("#/search");
+      return;
+    }
     go(q ? "#/search/" + enc(q) : "#/search");
   });
   document.addEventListener("keydown", (ev) => {

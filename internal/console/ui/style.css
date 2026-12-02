@@ -246,3 +246,13 @@ dialog.preview::backdrop { background: rgba(10,14,22,.6); }
   .pv-size { display: none; }
 }
 td.num > .row { justify-content: flex-end; flex-wrap: nowrap; }
+
+/* Text search */
+label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text); white-space: nowrap; cursor: pointer; }
+label.check input { margin: 0; }
+.notice { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+.snippet { margin-top: 4px; font-size: 13px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.snippet .badge { font-size: 11px; padding: 0 7px; }
+mark { background: var(--warn-soft); color: var(--text); font-weight: 650; border-radius: 3px; padding: 0 2px; }
+progress { width: 100%; height: 8px; accent-color: var(--accent); }
+h2.pad { padding: 14px 16px 0; }
