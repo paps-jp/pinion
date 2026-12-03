@@ -283,17 +283,17 @@ func (b *Bucket) cleanup() {
 
 // count adds an object's entries to the counters (sign -1 removes them).
 func (b *Bucket) count(l loc, sign int64) {
-	d := &l.seg.docs[l.doc]
-	switch d.Kind {
+	o := l.seg.object(l.doc)
+	switch o.kind {
 	case KindDoc:
 		b.objects += sign
-		if d.DocKey != "" {
+		if o.bundle {
 			b.documents += sign * int64(l.n)
 		}
 	case KindSkipped:
-		b.reasons[d.Reason] += sign
-		if b.reasons[d.Reason] == 0 {
-			delete(b.reasons, d.Reason)
+		b.reasons[o.reason] += sign
+		if b.reasons[o.reason] == 0 {
+			delete(b.reasons, o.reason)
 		}
 	}
 }
@@ -301,13 +301,9 @@ func (b *Bucket) count(l loc, sign int64) {
 // objects calls fn for every object of a segment: its key and the range
 // of its entries.
 func objects(s *segment, fn func(key string, first, n uint32)) {
-	for i := 0; i < len(s.docs); {
-		j := i + 1
-		for j < len(s.docs) && s.docs[j].Key == s.docs[i].Key {
-			j++
-		}
-		fn(s.docs[i].Key, uint32(i), uint32(j-i))
-		i = j
+	for i := range s.objs {
+		o := &s.objs[i]
+		fn(o.key, o.first, o.n)
 	}
 }
 
@@ -654,45 +650,36 @@ func (b *Bucket) searchOnce(toks []ngram.Token, sq string, o SearchOptions) ([]M
 	}
 	b.cacheMu.Unlock()
 	gen := b.gen
-	var cands []candidate
-	for _, s := range b.segs {
-		docs, fields, err := s.match(toks)
+	cands, err := b.collectLocked(toks, o.From, o.To)
+	if err != nil {
+		b.mu.RUnlock()
+		return nil, err
+	}
+	// The documents and texts are read outside the lock: a merge must not
+	// drop these segments meanwhile.
+	held := append([]*segment(nil), b.segs...)
+	for _, s := range held {
+		s.hold()
+	}
+	defer func() {
+		for _, s := range held {
+			s.release()
+		}
+	}()
+	b.mu.RUnlock()
+	for i := range cands {
+		c := &cands[i]
+		e, err := c.s.entry(c.d)
 		if err != nil {
-			b.mu.RUnlock()
-			go b.damaged(err)
+			if !errors.Is(err, errClosed) {
+				go b.damaged(err)
+			}
 			return nil, err
 		}
-		for i, d := range docs {
-			e := &s.docs[d]
-			if e.Kind != KindDoc {
-				continue
-			}
-			if !b.live[e.Key].holds(s, d) {
-				continue // a newer entry hides it
-			}
-			m := Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i]), Modified: e.Modified,
-				DocKey: e.DocKey, Group: e.Group, Attrs: e.Attrs, Time: e.Time, Line: e.Line}
-			if t := m.when(); o.From != 0 && t < o.From || o.To != 0 && t >= o.To {
-				continue
-			}
-			cands = append(cands, candidate{s, d, m})
-		}
+		c.m = Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: c.m.Field, Modified: e.Modified,
+			DocKey: e.DocKey, Group: e.Group, Attrs: e.Attrs, Time: e.Time, Line: e.Line}
 	}
 	check := o.Verify || o.Relevance
-	if check {
-		// The texts are read outside the lock: a merge must not drop these
-		// segments meanwhile.
-		held := append([]*segment(nil), b.segs...)
-		for _, s := range held {
-			s.hold()
-		}
-		defer func() {
-			for _, s := range held {
-				s.release()
-			}
-		}()
-	}
-	b.mu.RUnlock()
 	out := make([]Match, 0, len(cands))
 	if check {
 		ms, err := b.checkAll(cands, sq, o)
@@ -731,6 +718,30 @@ func (b *Bucket) searchOnce(toks []ngram.Token, sq string, o SearchOptions) ([]M
 		b.mu.RUnlock()
 	}
 	return out, nil
+}
+
+// collectLocked returns the live documents that hold every token, within
+// [from, to) when set, with only their field in m (b.mu held).
+func (b *Bucket) collectLocked(toks []ngram.Token, from, to int64) ([]candidate, error) {
+	var cands []candidate
+	for _, s := range b.segs {
+		docs, fields, err := s.match(toks)
+		if err != nil {
+			go b.damaged(err)
+			return nil, err
+		}
+		for i, d := range docs {
+			ob := s.object(d)
+			if ob.kind != KindDoc || !b.live[ob.key].holds(s, d) {
+				continue // a newer entry hides it
+			}
+			if t := s.when[d]; from != 0 && t < from || to != 0 && t >= to {
+				continue
+			}
+			cands = append(cands, candidate{s: s, d: d, m: Match{Field: extract.Field(fields[i])}})
+		}
+	}
+	return cands, nil
 }
 
 // checkAll checks candidates against their stored text, a batch at a time
@@ -894,17 +905,21 @@ func (b *Bucket) Snippets(refs []DocRef, term string, context int) (map[DocRef]S
 	out := map[DocRef]Snippet{}
 	for _, ref := range refs {
 		l, ok := b.live[ref.Key]
-		if !ok || l.seg.docs[l.doc].Kind != KindDoc {
+		if !ok || l.seg.object(l.doc).kind != KindDoc {
 			continue
 		}
-		d := l.doc
-		for k := l.doc; k < l.doc+l.n; k++ {
-			if l.seg.docs[k].Line == ref.Line {
-				d = k
-				break
+		d, found := l.doc, false
+		for k := l.doc; k < l.doc+l.n && !found; k++ {
+			e, err := l.seg.entry(k)
+			if err != nil {
+				go b.damaged(err)
+				return nil, err
+			}
+			if e.Line == ref.Line {
+				d, found = k, true
 			}
 		}
-		if l.seg.docs[d].Line != ref.Line {
+		if !found {
 			continue
 		}
 		texts, _, err := l.seg.text(d)
@@ -968,11 +983,11 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 	}
 	type key struct{ day, group string }
 	counts := map[key]int64{}
-	var seen map[key]map[string]struct{}
+	var seen map[key]map[uint64]struct{}
 	if o.Dedupe {
-		seen = map[key]map[string]struct{}{}
+		seen = map[key]map[uint64]struct{}{}
 	}
-	add := func(t int64, group, docKey, objKey string) {
+	add := func(t int64, group string, id uint64) {
 		if o.From != 0 && t < o.From || o.To != 0 && t >= o.To {
 			return
 		}
@@ -984,13 +999,9 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 			k.group = group
 		}
 		if seen != nil {
-			id := docKey
-			if id == "" {
-				id = "\x00" + objKey // an object that is one document
-			}
 			s := seen[k]
 			if s == nil {
-				s = map[string]struct{}{}
+				s = map[uint64]struct{}{}
 				seen[k] = s
 			}
 			if _, dup := s[id]; dup {
@@ -1000,27 +1011,39 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 		}
 		counts[k]++
 	}
-	if o.Term != "" {
-		ms, err := b.SearchWith(o.Term, SearchOptions{Verify: o.Verify, From: o.From, To: o.To, Deadline: o.Deadline})
+	switch {
+	case o.Term != "" && o.Verify:
+		ms, err := b.SearchWith(o.Term, SearchOptions{Verify: true, From: o.From, To: o.To, Deadline: o.Deadline})
 		if err != nil {
 			return nil, false, err
 		}
 		for i := range ms {
-			add(ms[i].when(), ms[i].Group, ms[i].DocKey, ms[i].Key)
+			add(ms[i].when(), ms[i].Group, docID(ms[i].DocKey, ms[i].Key))
 		}
-	} else {
+	case o.Term != "":
+		// N-grams alone: the columns in memory answer.
+		toks := ngram.Query(o.Term)
+		if len(toks) == 0 {
+			return nil, false, ErrNoTerm
+		}
+		b.mu.RLock()
+		cands, err := b.collectLocked(toks, o.From, o.To)
+		for _, c := range cands {
+			add(c.s.when[c.d], c.s.groupNames[c.s.docGroup[c.d]], c.s.idHash[c.d])
+		}
+		b.mu.RUnlock()
+		if err != nil {
+			return nil, false, err
+		}
+	default:
 		b.mu.RLock()
 		for _, l := range b.live {
+			if l.seg.object(l.doc).kind != KindDoc {
+				continue
+			}
+			s := l.seg
 			for d := l.doc; d < l.doc+l.n; d++ {
-				e := &l.seg.docs[d]
-				if e.Kind != KindDoc {
-					break
-				}
-				t := e.Time
-				if t == 0 {
-					t = e.Modified
-				}
-				add(t, e.Group, e.DocKey, e.Key)
+				add(s.when[d], s.groupNames[s.docGroup[d]], s.idHash[d])
 			}
 		}
 		b.mu.RUnlock()
@@ -1099,7 +1122,7 @@ func (b *Bucket) Status() Status {
 		st.DiskBytes += s.size
 	}
 	for _, l := range b.live {
-		if d := &l.seg.docs[l.doc]; retry(d) {
+		if retry(l.seg.object(l.doc)) {
 			st.Retry++
 		}
 	}
@@ -1107,9 +1130,9 @@ func (b *Bucket) Status() Status {
 	return st
 }
 
-// retry reports a skipped entry the current extractors may handle.
-func retry(d *Doc) bool {
-	return d.Kind == KindSkipped && d.Extractor < extract.Version && extract.Retryable(d.Reason)
+// retry reports a skipped object the current extractors may handle.
+func retry(o *docObject) bool {
+	return o.kind == KindSkipped && o.extractor < extract.Version && extract.Retryable(o.reason)
 }
 
 // SkippedItem is an object that is not indexed.
@@ -1124,11 +1147,11 @@ func (b *Bucket) ListSkipped(reason string, retryOnly bool, after string, limit 
 	b.mu.RLock()
 	var out []SkippedItem
 	for k, l := range b.live {
-		d := &l.seg.docs[l.doc]
-		if d.Kind != KindSkipped || k <= after || reason != "" && d.Reason != reason || retryOnly && !retry(d) {
+		o := l.seg.object(l.doc)
+		if o.kind != KindSkipped || k <= after || reason != "" && o.reason != reason || retryOnly && !retry(o) {
 			continue
 		}
-		out = append(out, SkippedItem{k, d.Reason})
+		out = append(out, SkippedItem{k, o.reason})
 	}
 	b.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
@@ -1267,25 +1290,42 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.seq++
 	// Keep, of the run's entries, the live ones.
 	keep := make([][]int32, len(ins))
-	var docs []Doc
+	ndocs := 0
 	var gone []string // removals dropped from the first run
 	for k, s := range ins {
-		keep[k] = make([]int32, len(s.docs))
-		for d := range s.docs {
-			keep[k][d] = -1
-			e := &s.docs[d]
-			if !b.live[e.Key].holds(s, uint32(d)) {
-				continue
+		keep[k] = make([]int32, s.ndocs)
+		for i := range s.objs {
+			o := &s.objs[i]
+			live := b.live[o.key].holds(s, o.first)
+			if live && first && o.kind == KindRemoved {
+				gone = append(gone, o.key)
+				live = false
 			}
-			if first && e.Kind == KindRemoved {
-				gone = append(gone, e.Key)
-				continue
+			for d := o.first; d < o.first+o.n; d++ {
+				keep[k][d] = -1
+				if live {
+					keep[k][d] = int32(ndocs)
+					ndocs++
+				}
 			}
-			keep[k][d] = int32(len(docs))
-			docs = append(docs, *e)
 		}
 	}
 	b.mu.Unlock()
+	// The kept entries are read outside the lock (the run stays open until
+	// the merge swaps it in or gives up).
+	docs := make([]Doc, 0, ndocs)
+	for k, s := range ins {
+		for d, nd := range keep[k] {
+			if nd < 0 {
+				continue
+			}
+			e, err := s.entry(uint32(d))
+			if err != nil {
+				return false, err
+			}
+			docs = append(docs, *e)
+		}
+	}
 
 	name := fmt.Sprintf("seg-%016x.ngp", seq)
 	path := filepath.Join(b.dir, name)

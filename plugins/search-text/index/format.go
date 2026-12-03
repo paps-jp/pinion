@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"hash/fnv"
 	"io"
 	"os"
 	"sort"
@@ -503,12 +504,22 @@ type segment struct {
 	retired  atomic.Bool
 	dropOnce sync.Once
 	size     int64
-	docs     []Doc
-	groups   []groupMeta
-	blocks   []blockMeta
-	texts    []chunkMeta
-	nrows    uint64
-	version  uint32
+	// The document table stays on disk (chunks, read through docCache);
+	// memory holds its objects and a few columns per document.
+	ndocs    uint32
+	chunks   []chunkMeta
+	objs     []docObject
+	docObj   []uint32 // the object of each document
+	when     []int64  // a document's time, else its object's modification time
+	docGroup []uint32 // a document's group, an index into groupNames
+	idHash   []uint64 // the hash of a document's key (docID), for dedupe
+	// groupNames are the groups of the documents, each once.
+	groupNames []string
+	groups     []groupMeta
+	blocks     []blockMeta
+	texts      []chunkMeta
+	nrows      uint64
+	version    uint32
 	// aead opens the parts of an encrypted segment.
 	aead cipher.AEAD
 }
@@ -663,27 +674,123 @@ func readSegment(path string, f io.ReaderAt, size int64, key []byte) (*segment, 
 			return nil, corrupt(path, "token directory")
 		}
 	}
-	s.docs = make([]Doc, 0, ndocs)
-	for _, c := range chunks {
-		if c.off < 16 || c.off+int64(c.len) > foff {
+	if ndocs > 1<<32-1 {
+		return nil, corrupt(path, "document count")
+	}
+	s.ndocs, s.chunks = uint32(ndocs), chunks
+	s.docObj = make([]uint32, 0, ndocs)
+	s.when = make([]int64, 0, ndocs)
+	s.docGroup = make([]uint32, 0, ndocs)
+	s.idHash = make([]uint64, 0, ndocs)
+	groupIDs := map[string]uint32{}
+	for i, c := range chunks {
+		// Every chunk but the last holds DocChunk documents, so that a
+		// document's chunk is its number / DocChunk.
+		if c.off < 16 || c.off+int64(c.len) > foff || c.n == 0 || (i < len(chunks)-1 && c.n != DocChunk) || c.n > DocChunk {
 			return nil, corrupt(path, "document table")
 		}
-		raw, err := s.readPart(c.off, c.len, c.crc)
+		ds, err := s.decodeChunk(i)
 		if err != nil {
 			return nil, err
 		}
-		for k := uint32(0); k < c.n; k++ {
-			var d Doc
-			if raw, err = decodeDoc(raw, &d, version); err != nil || d.TextBlock > uint32(len(s.texts)) {
+		for k := range ds {
+			d := &ds[k]
+			if n := len(s.objs); n == 0 || s.objs[n-1].key != d.Key {
+				s.objs = append(s.objs, docObject{key: d.Key, first: uint32(len(s.docObj)), kind: d.Kind, reason: d.Reason,
+					extractor: d.Extractor, bundle: d.DocKey != ""})
+			} else if s.objs[n-1].kind != d.Kind {
 				return nil, corrupt(path, "document table")
 			}
-			s.docs = append(s.docs, d)
+			o := &s.objs[len(s.objs)-1]
+			o.n++
+			g, ok := groupIDs[d.Group]
+			if !ok {
+				g = uint32(len(s.groupNames))
+				groupIDs[d.Group] = g
+				s.groupNames = append(s.groupNames, d.Group)
+			}
+			when := d.Time
+			if when == 0 {
+				when = d.Modified
+			}
+			s.docObj = append(s.docObj, uint32(len(s.objs)-1))
+			s.when = append(s.when, when)
+			s.docGroup = append(s.docGroup, g)
+			s.idHash = append(s.idHash, docID(d.DocKey, d.Key))
 		}
 	}
-	if uint64(len(s.docs)) != ndocs {
+	if uint64(len(s.docObj)) != ndocs {
 		return nil, corrupt(path, "document count")
 	}
 	return s, nil
+}
+
+// docObject is an object of a segment: its entries are the documents
+// first to first+n-1, of one kind.
+type docObject struct {
+	key       string
+	first, n  uint32
+	kind      DocKind
+	reason    string // KindSkipped
+	extractor uint32
+	bundle    bool // documents of a bundle
+}
+
+// object returns the object of document d.
+func (s *segment) object(d uint32) *docObject { return &s.objs[s.docObj[d]] }
+
+// docID is the hash of a document's identity for dedupe: its key, or for
+// an object that is one document the object's key.
+func docID(docKey, objKey string) uint64 {
+	h := fnv.New64a()
+	if docKey == "" {
+		h.Write([]byte{0})
+		h.Write([]byte(objKey))
+	} else {
+		h.Write([]byte(docKey))
+	}
+	return h.Sum64()
+}
+
+// decodeChunk reads and decodes chunk i of the document table.
+func (s *segment) decodeChunk(i int) ([]Doc, error) {
+	c := s.chunks[i]
+	raw, err := s.readPart(c.off, c.len, c.crc)
+	if err != nil {
+		return nil, err
+	}
+	ds := make([]Doc, c.n)
+	for k := range ds {
+		if raw, err = decodeDoc(raw, &ds[k], s.version); err != nil || ds[k].TextBlock > uint32(len(s.texts)) {
+			return nil, corrupt(s.path, "document table")
+		}
+	}
+	return ds, nil
+}
+
+// entry returns document d of the table, read through docCache; the
+// caller must not change it.
+func (s *segment) entry(d uint32) (*Doc, error) {
+	if d >= s.ndocs {
+		return nil, corrupt(s.path, "document number")
+	}
+	i := int(d / DocChunk)
+	var ds []Doc
+	if v, ok := docCache.get(cacheKey{s, i}); ok {
+		ds = v.([]Doc)
+	} else {
+		var err error
+		if ds, err = s.decodeChunk(i); err != nil {
+			return nil, err
+		}
+		size := 0
+		for k := range ds {
+			e := &ds[k]
+			size += 160 + len(e.Key) + len(e.VersionID) + len(e.ETag) + len(e.Reason) + len(e.DocKey) + len(e.Group) + len(e.Attrs)
+		}
+		docCache.put(cacheKey{s, i}, ds, size)
+	}
+	return &ds[d%DocChunk], nil
 }
 
 func getString(b []byte) (string, []byte, error) {
@@ -802,7 +909,10 @@ func decodeTexts(b []byte) ([]extract.Text, error) {
 // textRecord returns the raw text record of document d (nil when it has
 // none) and whether it was cut.
 func (s *segment) textRecord(d uint32) ([]byte, bool, error) {
-	e := &s.docs[d]
+	e, err := s.entry(d)
+	if err != nil {
+		return nil, false, err
+	}
 	if e.TextBlock == 0 {
 		return nil, false, nil
 	}
@@ -986,7 +1096,7 @@ func (s *segment) decodeBlock(i int) (*block, error) {
 		}
 		raw = raw[c:]
 		prev += d
-		if prev < 0 || prev >= int64(len(s.docs)) {
+		if prev < 0 || prev >= int64(s.ndocs) {
 			return nil, corrupt(s.path, "block")
 		}
 		b.docs[k] = uint32(prev)
@@ -1174,6 +1284,7 @@ var (
 	blockCache = newLRU(256 << 20)
 	groupCache = newLRU(64 << 20)
 	textCache  = newLRU(64 << 20)
+	docCache   = newLRU(64 << 20)
 )
 
 func (c *lru) get(k cacheKey) (any, bool) {
@@ -1388,4 +1499,5 @@ func forgetCaches(s *segment) {
 	blockCache.forget(s)
 	groupCache.forget(s)
 	textCache.forget(s)
+	docCache.forget(s)
 }

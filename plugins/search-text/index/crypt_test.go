@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The words of the encrypted test objects; none may appear in the files.
@@ -59,7 +60,8 @@ func assertSealed(t *testing.T, dir string) {
 func TestEncryptedIndex(t *testing.T) {
 	dir := t.TempDir()
 	key := bytes.Repeat([]byte{1}, KeySize)
-	s, _ := Open(dir, nil)
+	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	s := newStore(t, dir, c)
 	defer func() { s.Close() }()
 	b, err := s.BucketKey("b", true, key)
 	if err != nil {
@@ -72,8 +74,12 @@ func TestEncryptedIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	c.add(24 * time.Hour) // the day is over: its segments merge
 	if err := b.MergeNow(); err != nil {
 		t.Fatal(err)
+	}
+	if st := b.Status(); st.Segments != 1 {
+		t.Fatalf("not merged: %+v", st)
 	}
 	find := func(b *Bucket) int {
 		t.Helper()
@@ -183,8 +189,8 @@ func TestEncryptedSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.docs) != 5 {
-		t.Fatalf("%d docs", len(s.docs))
+	if s.ndocs != 5 {
+		t.Fatalf("%d docs", s.ndocs)
 	}
 	s.close()
 	// A plain segment does not open with a key.
