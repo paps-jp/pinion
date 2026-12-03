@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/plugins/search-text/extract"
+	"github.com/paps-jp/pinion/plugins/search-text/ngram"
 )
 
 // Segments written by stage 1 (format version 1, no texts) stay readable:
@@ -24,7 +25,7 @@ func TestReadsFormatV1(t *testing.T) {
 	bd := filepath.Join(dir, "b-bk")
 	os.MkdirAll(bd, 0o700)
 	os.WriteFile(filepath.Join(bd, "seg-0000000000000000.ngp"), raw, 0o600)
-	os.WriteFile(filepath.Join(bd, "manifest.json"), []byte(`{"version":1,"nextSeq":1,"tokens":2,"segments":[{"file":"seg-0000000000000000.ngp","level":0,"day":"2026-12-01","docs":4}]}`), 0o600)
+	os.WriteFile(filepath.Join(bd, "manifest.json"), []byte(fmt.Sprintf(`{"version":1,"nextSeq":1,"tokens":%d,"segments":[{"file":"seg-0000000000000000.ngp","level":0,"day":"2026-12-01","docs":4}]}`, ngram.Version)), 0o600)
 	s := newStore(t, dir, &clock{t: time.Now()})
 	defer s.Close()
 	b, _ := s.Bucket("bk", false)

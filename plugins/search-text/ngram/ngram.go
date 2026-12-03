@@ -9,9 +9,9 @@
 // is らめん, as ラメン). Letters, digits and marks are kept; any other
 // character separates.
 //
-// Tokens of a run of kept characters (a separator is crossed unless it is
-// between two word characters: "山田 花子" is one run, as for the check
-// against the text):
+// Tokens of a run of kept characters (white space, line ends and ・-_./|
+// are crossed unless between two word characters: "山田 花子" is one run,
+// as for the check against the text; 、。「」 and other punctuation are not):
 //   - windows of 2 and 3 characters that hold at least one character that
 //     is not a word character (CJK, kana, Hangul, ...); a window's token is
 //     its code points side by side (42 or 63 bits, top bit clear);
@@ -41,16 +41,26 @@ func (t Token) IsWord() bool { return t>>63 == 1 }
 const MaxWord = 40
 
 // Version is the version of the tokens: an index made with other tokens is
-// rebuilt. 2: the long vowel mark is dropped.
-const Version = 2
+// rebuilt. 2: the long vowel mark is dropped. 3: unspaced text joins only
+// across white space, line ends and ・-_./| (not 、。「」...).
+const Version = 3
 
 // longVowel is the katakana long vowel mark (the half-width one maps to
 // it first), dropped by normalization.
 const longVowel = 'ー'
 
+// Separators of normalized text. Unspaced text (CJK, kana, ...) joins
+// across softSep and hardSep, not across the stops (、。「」# and the like).
+// No word pair crosses the end of a line.
 const (
-	softSep = ' '  // between words that stay neighbours
-	hardSep = '\n' // ends a line: no pair across it
+	softSep  = ' '    // between words that stay neighbours
+	hardSep  = '\n'   // ends a line
+	softStop = '\x1e' // punctuation unspaced text does not join across
+	hardStop = '\x1f' // the same, with the end of a line
+
+	// barrier stands for a stop in a squeezed text: terms do not match
+	// across it.
+	barrier = '\x1e'
 )
 
 // halfKana maps U+FF66..U+FF9D to katakana.
@@ -135,11 +145,11 @@ func scan(rs []rune, emit emitter) {
 			isWord[i] = isWordRune(r)
 		}
 	}
-	sep := func(i int) bool { return rs[i] == softSep || rs[i] == hardSep }
-	// Windows, within each run between separators. A separator that is not
-	// between two word characters is crossed ("山田 花子" gives 田花), as
-	// the check against the text drops it too (Analyze): only the space
-	// between two words keeps the runs apart.
+	sep := func(i int) bool { return isSep(rs[i]) }
+	// Windows, within each run between separators. A crossable separator
+	// that is not between two word characters is crossed ("山田 花子" gives
+	// 田花), as the check against the text drops it too (Analyze); a stop
+	// (、。「」...) is not, and neither is the space between two words.
 	var seg []rune
 	var w []bool
 	for i := 0; i <= len(rs); i++ {
@@ -147,7 +157,7 @@ func scan(rs []rune, emit emitter) {
 			seg, w = append(seg, rs[i]), append(w, isWord[i])
 			continue
 		}
-		if i < len(rs) && i > 0 && i+1 < len(rs) && !sep(i-1) && !sep(i+1) && !(isWord[i-1] && isWord[i+1]) {
+		if i < len(rs) && i > 0 && i+1 < len(rs) && crossable(rs[i]) && !sep(i-1) && !sep(i+1) && !(isWord[i-1] && isWord[i+1]) {
 			continue // crossed
 		}
 		for j := 0; j+1 < len(seg); j++ {
@@ -175,10 +185,10 @@ func scan(rs []rune, emit emitter) {
 	var prevTok Token
 	for i := 0; i < len(rs); {
 		switch {
-		case rs[i] == hardSep:
+		case isHard(rs[i]):
 			prev, prevTok = nil, 0
 			i++
-		case rs[i] == softSep:
+		case isSep(rs[i]):
 			i++
 		case !isWord[i]:
 			prev, prevTok = nil, 0 // a CJK character between words
@@ -225,7 +235,7 @@ func Query(term string) []Token {
 	rs := Normalize(term)
 	n := 0
 	for _, r := range rs {
-		if r != softSep && r != hardSep {
+		if !isSep(r) {
 			n++
 		}
 	}

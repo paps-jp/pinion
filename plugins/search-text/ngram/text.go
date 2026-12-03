@@ -60,36 +60,76 @@ func normalize(rs []rune, withPos bool) ([]rune, []int) {
 		if r >= 0x30A1 && r <= 0x30F6 || r == 0x30FD || r == 0x30FE {
 			r -= 0x60
 		}
-		switch {
-		case r == '\n' || r == '\r' || r == '\v' || r == '\f' || r == 0x2028 || r == 0x2029:
-			if len(out) > 0 && out[len(out)-1] != hardSep {
-				if out[len(out)-1] == softSep {
-					out[len(out)-1] = hardSep
-				} else {
-					out = append(out, hardSep)
-					if withPos {
-						pos = append(pos, i)
-					}
-				}
-			}
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r):
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
 			out = append(out, r)
 			if withPos {
 				pos = append(pos, i)
 			}
-		default:
-			if len(out) > 0 && out[len(out)-1] != softSep && out[len(out)-1] != hardSep {
-				out = append(out, softSep)
-				if withPos {
-					pos = append(pos, i)
-				}
-			}
+			continue
+		}
+		sep := softSep
+		switch {
+		case r == '\n' || r == '\r' || r == '\v' || r == '\f' || r == 0x2028 || r == 0x2029:
+			sep = hardSep
+		case !joinable(r):
+			sep = softStop
+		}
+		if len(out) == 0 {
+			continue // nothing before it to separate
+		}
+		if p := out[len(out)-1]; isSep(p) {
+			out[len(out)-1] = mergeSep(p, sep) // a run of separators is one
+			continue
+		}
+		out = append(out, sep)
+		if withPos {
+			pos = append(pos, i)
 		}
 	}
 	return out, pos
 }
 
-func isSep(r rune) bool { return r == softSep || r == hardSep }
+// isSep reports a separator of any kind.
+func isSep(r rune) bool { return r == softSep || r == hardSep || r == softStop || r == hardStop }
+
+// isHard reports a separator that ends a line.
+func isHard(r rune) bool { return r == hardSep || r == hardStop }
+
+// crossable reports a separator that CJK and other unspaced characters
+// join across (spaces, line ends, ・, -, ., /, |, ...).
+func crossable(r rune) bool { return r == softSep || r == hardSep }
+
+// mergeSep is the separator of a run holding a and b: it ends a line if
+// either does, and is crossable if both are.
+func mergeSep(a, b rune) rune {
+	hard, join := isHard(a) || isHard(b), crossable(a) && crossable(b)
+	switch {
+	case hard && join:
+		return hardSep
+	case hard:
+		return hardStop
+	case join:
+		return softSep
+	}
+	return softStop
+}
+
+// joinable reports the characters (other than letters, digits and line
+// ends) that unspaced text joins across, as the term "東京都" is in
+// "東京・都" or "東 京 都": white space, the middle dots, hyphens and dashes,
+// the underscore, the full stop, the slash and the vertical bar (their
+// full-width forms are folded to these before). Others, such as 、。「」#,
+// keep the characters apart.
+func joinable(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '・', '･', '-', '_', '‐', '‑', '‒', '–', '—', '―', '.', '/', '|':
+		return true
+	}
+	return false
+}
 
 // wordAt reports whether norm[i] is a word character (marks follow the
 // character before them).
@@ -108,10 +148,17 @@ func Analyze(text string) *Analyzed {
 	b.Grow(len(text))
 	for i, r := range a.norm {
 		if isSep(r) {
-			// Keep one space between two word characters.
-			if i > 0 && i+1 < len(a.norm) && !isSep(a.norm[i-1]) && !isSep(a.norm[i+1]) && wordAt(a.norm, i-1) && wordAt(a.norm, i+1) {
-				a.sqPos = append(a.sqPos, i)
-				b.WriteByte(' ')
+			if i > 0 && i+1 < len(a.norm) {
+				switch {
+				case wordAt(a.norm, i-1) && wordAt(a.norm, i+1):
+					// Keep one space between two word characters.
+					a.sqPos = append(a.sqPos, i)
+					b.WriteByte(' ')
+				case !crossable(r):
+					// Unspaced text does not join across it.
+					a.sqPos = append(a.sqPos, i)
+					b.WriteByte(barrier)
+				}
 			}
 			continue
 		}

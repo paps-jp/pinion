@@ -17,13 +17,15 @@ func TestNormalize(t *testing.T) {
 		{"カタカナ", "かたかな"},
 		{"が", "が"},
 		{"ヴ", "ゔ"},
-		{"請求書、2026年！", "請求書 2026年 "},
+		{"請求書、2026年！", "請求書\x1e2026年\x1e"},
+		{"東京・都 / 府", "東京 都 府"},
+		{"東京、\n都", "東京\x1f都"},
 		{"a\nb", "a\nb"},
 		{"a \n b", "a\nb"},
 		{"  lead", "lead"},
 		{"ラーメン", "らめん"},
 		{"ﾗｰﾒﾝ", "らめん"},
-		{"コーヒー、ラーメン", "こひ らめん"},
+		{"コーヒー、ラーメン", "こひ\x1eらめん"},
 	} {
 		if got := string(Normalize(c.in)); got != c.want {
 			t.Errorf("Normalize(%q) = %q, want %q", c.in, got, c.want)
@@ -49,7 +51,8 @@ func TestQueryShort(t *testing.T) {
 		t.Errorf("Query(東 京) = %v, Query(東京) = %v", Query("東 京"), Query("東京"))
 	}
 	for _, c := range []struct{ text, term string }{
-		{"山田 花子の写真", "山田花子"}, {"山田花子の写真", "山田 花子"}, {"品番、AB-1", "品番ab"}, {"東京\n大阪", "京大"},
+		{"山田 花子の写真", "山田花子"}, {"山田花子の写真", "山田 花子"}, {"品番・AB-1", "品番ab"}, {"東京\n大阪", "京大"},
+		{"東京-都庁", "京都"}, {"東京／都庁", "京都"}, {"東京...\n都庁", "京都"},
 	} {
 		toks := All(c.text)
 		for _, tk := range Query(c.term) {
@@ -60,6 +63,24 @@ func TestQueryShort(t *testing.T) {
 		if len(Analyze(c.text).Find(Squeeze(c.term), 0)) == 0 {
 			t.Errorf("the check does not find %q in %q", c.term, c.text)
 		}
+	}
+	// Other punctuation keeps unspaced text apart: the end of one word and
+	// the start of the next do not make a term, in the N-grams or the check.
+	for _, c := range []struct{ text, term string }{
+		{"ゴジラ、メンバー", "ラメン"}, {"東京「都庁」", "京都"}, {"品番、AB-1", "品番ab"}, {"東京\n#都庁", "京都"},
+	} {
+		toks := All(c.text)
+		if has(toks, Query(c.term)) {
+			t.Errorf("%q holds the tokens of %q", c.text, c.term)
+		}
+		if len(Analyze(c.text).Find(Squeeze(c.term), 0)) != 0 {
+			t.Errorf("the check finds %q in %q", c.term, c.text)
+		}
+	}
+	// Between two words any separator is one space: "red apple" is in
+	// "red, apple".
+	if len(Analyze("red, apple").Find(Squeeze("red apple"), 0)) != 1 {
+		t.Error(`"red apple" not found in "red, apple"`)
 	}
 	// Between two words the space stays: "a b" is not "ab".
 	if toks := All("invoice total"); toks[Query("invoicetotal")[0]] {
