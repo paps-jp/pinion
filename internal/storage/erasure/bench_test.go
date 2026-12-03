@@ -46,7 +46,7 @@ func openBenchSet(b *testing.B, fsync bool, n int) (*Set, []*flaky) {
 	if _, err := LoadPool(ctx, ds, n, parity); err != nil {
 		b.Fatal(err)
 	}
-	s, err := Open(ctx, 0, ds, Options{Parity: parity})
+	s, err := Open(ctx, 0, ds, Options{Parity: parity, InlineMax: storagebench.InlineMax()})
 	if err != nil {
 		b.Fatal(err)
 	}

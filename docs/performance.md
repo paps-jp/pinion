@@ -157,3 +157,27 @@ What remains (next candidates):
 - A single-stream PUT is capped by MD5 (the ETag, which can only be computed serially) and by S3's body checks (CRC64NVME, plus MD5 again when `Content-MD5` is present). This is why `S3/Put/16MiB` does not change.
 - The speed of the multiplication itself (about 1.5 GB/s on 1 CPU) is the limit of table lookups in pure Go. Going further needs SIMD (assembly, or waiting for `simd/archsimd` to become official).
 - Reading from parity instead of waiting for a slow drive (hedging) and read timeouts are not implemented yet.
+
+### 2026-12-03: small objects inside meta.json (inline data)
+
+Changes:
+
+- An object of at most 32 KiB (on sets of up to 4 drives; 128 KiB ÷ drives on wider sets, at least 4 KiB) is stored inside `meta.json` instead of a data file. A PUT writes and fsyncs one file per drive instead of two, and a GET reads the data together with the metadata. On an erasure set every drive keeps a full copy (see `docs/disk-format.md`).
+- `PINION_BENCH_INLINE=0` turns inline data off in the benchmarks, for comparisons like the one below. The shared suite gained a 16 KiB size.
+
+Medians of `-count 5`, inline off → on, on the same machine (Windows, NTFS, the 4 drives are directories on one NVMe SSD):
+
+| Benchmark | Single drive | Erasure 2+2 (4 drives) |
+|---|---|---|
+| `Put/4KiB/fsync` | 5.73 → 2.85 ms (−50%) | 10.04 → 3.20 ms (−68%) |
+| `Put/16KiB/fsync` | 5.37 → 3.09 ms (−42%) | 9.09 → 3.42 ms (−62%) |
+| `Put/4KiB/nosync` | 3.38 → 1.44 ms (−57%) | 4.34 → 2.20 ms (−49%) |
+| `PutParallel/4KiB/fsync` | 1.49 → 0.98 ms (−34%) | 3.67 → 1.86 ms (−49%) |
+| `Get/4KiB` | 199 → 107 µs (−46%) | 488 → 223 µs (−54%) |
+| `GetParallel/4KiB` | 64.7 → 36.5 µs (−44%) | 173 → 111 µs (−36%) |
+| Allocations, `Put/4KiB` | 77 → 59 | 376 → 173 |
+| `Put/64KiB/fsync` (over the limit, data files either way) | 5.84 → 5.24 ms | 10.4 → 8.3 ms |
+
+The 64 KiB rows take the same path in both runs; their differences show the run-to-run variance of fsync on this machine, not an effect of the change.
+
+What remains: a small PUT still fsyncs once per drive and request. Batching the fsyncs of concurrent writes (group commit, or a per-drive log of `meta.json` records with CRCs that is fsynced once per batch before the requests are acknowledged) is the next candidate; see the warp results with concurrency first. The rename of `meta.json` into place is not followed by an fsync of the directory.

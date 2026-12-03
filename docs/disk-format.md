@@ -11,11 +11,13 @@ This is what Pinion running on one drive (`pinion server /data`) writes to the d
   .pinion.sys/takeover.json                       state while taking over MinIO (--minio-takeover)
   buckets/bkt-<name>/bucket.json                  bucket settings
   buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json    every version of a key (newest first)
-  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>       data (one file per part)
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>       data (one file per part; none for inline data)
   buckets/bkt-<name>/index/                       key index (v3)
 ```
 
 - **Source of truth**: `meta.json`. The index is a copy that can be rebuilt from it.
+- **Inline data**: a single-part object of at most `PINION_INLINE_MAX` bytes (default 32 KiB) is stored inside `meta.json` instead of a `d-<id>` file. Its version has `"inline"` (the stored bytes, base64) and `"inlineCrc"` (their CRC-32C in hex); its one part has an empty `"file"`. A write then creates one file instead of two and fsyncs once instead of twice, and a read opens no data file. A version that would take the inline data of a key above 1 MiB goes to a data file instead.
+- **`meta.json` versions**: `"v":3` when a version holds inline data, `"v":2` otherwise, so metadata without inline data stays readable by older builds. Builds before inline data refuse a v3 `meta.json` (an unsupported format). Set `PINION_INLINE_MAX=0` to keep writing v2 while older builds may still read the drive.
 - **`lowerHidden`**: a mark in `meta.json` that says this key replaced or hid a MinIO key below it. With this mark the file is kept even when it has no versions (a "hiding mark"; it is not shown in listings).
 
 ## Key index (`index/`, `internal/storage/kindex`)

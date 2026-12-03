@@ -3,7 +3,9 @@
 package erasure
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -95,9 +97,16 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
+	data, rest, inline, err := objmeta.ReadInline(r, s.inlineMax)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	if inline {
+		return s.putInline(ctx, b, key, data, opts)
+	}
 	e := s.ecFor(key)
 	tmp := tmpDir + "/up-" + topology.NewID()
-	size, md5hex, dataErrs, err := s.encodeTo(ctx, r, e, tmp)
+	size, md5hex, dataErrs, err := s.encodeTo(ctx, rest, e, tmp)
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
@@ -127,6 +136,59 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 	return s.commitLocked(ctx, b, key, v, opts, []move{{src: tmp, dst: file}}, dataErrs)
 }
 
+// putInline stores a small object inside meta.json: every drive holds the
+// same metadata, with a full copy of the data.
+func (s *Set) putInline(ctx context.Context, b *bucket, key string, data []byte, opts storage.PutOptions) (storage.ObjectInfo, error) {
+	sum := md5.Sum(data)
+	md5hex := hex.EncodeToString(sum[:])
+	var sums map[string]string
+	if opts.Checksums != nil {
+		sums = opts.Checksums()
+	}
+	size := int64(len(data))
+	v := objmeta.Version{
+		Size: size, ETag: md5hex, ModTime: s.now(),
+		ContentType: opts.ContentType, UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
+		Checksums: sums, Tags: opts.Tags,
+		Parts: []objmeta.PartRef{{N: 1, Size: size, ETag: md5hex}},
+	}
+	v.SetInline(data)
+	objmeta.LockOptions(&v, opts)
+	objmeta.EncryptionOptions(&v, opts)
+	if len(sums) > 0 {
+		v.ChecksumType = "FULL_OBJECT"
+	}
+	unlock, err := s.lock(ctx, b.info.Name, key)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	defer unlock()
+	oi, err := s.commitLocked(ctx, b, key, v, opts, nil, nil)
+	if errors.Is(err, storage.ErrReadQuorum) {
+		// Too few drives to read the current metadata are too few to
+		// write (the write quorum is never below the read quorum).
+		err = storage.ErrWriteQuorum
+	}
+	return oi, err
+}
+
+// spillInline erasure-codes the inline data of v into a data file (the key
+// holds too much inline data already) and returns the move and the per-drive
+// write errors.
+func (s *Set) spillInline(ctx context.Context, key string, v *objmeta.Version) ([]move, []error, error) {
+	e := s.ecFor(key)
+	tmp := tmpDir + "/up-" + topology.NewID()
+	_, _, dataErrs, err := s.encodeTo(ctx, bytes.NewReader(v.Inline), e, tmp)
+	if err != nil {
+		return nil, nil, err
+	}
+	file := "d-" + topology.NewID()
+	v.Parts[0].File = file
+	v.EC = &e
+	v.Inline, v.InlineCRC = nil, ""
+	return []move{{src: tmp, dst: file}}, dataErrs, nil
+}
+
 // move renames a temporary file into the object directory.
 type move struct{ src, dst string }
 
@@ -139,6 +201,16 @@ func (s *Set) commitLocked(ctx context.Context, b *bucket, key string, v objmeta
 		return storage.ObjectInfo{}, err
 	}
 	m := st.m
+	if v.IsInline() && objmeta.InlineBytes(m)+int64(len(v.Inline)) > objmeta.InlineKeyMax {
+		if moves, dataErrs, err = s.spillInline(ctx, key, &v); err != nil {
+			return storage.ObjectInfo{}, err
+		}
+		defer s.removeAll(ctx, moves[0].src) // no-op once moved
+	}
+	wq := s.writeQuorum()
+	if v.EC != nil {
+		_, wq = quorums(v.EC.K, v.EC.M)
+	}
 	v, removed, err := objmeta.ApplyPut(m, v, b.versioning(), opts)
 	if err != nil {
 		return storage.ObjectInfo{}, err
@@ -165,7 +237,6 @@ func (s *Set) commitLocked(ctx context.Context, b *bucket, key string, v objmeta
 			good++
 		}
 	}
-	_, wq := quorums(v.EC.K, v.EC.M)
 	if good < wq {
 		s.restoreMeta(ctx, b.info.Name, key, st.vote, errs)
 		for p, e := range errs {
@@ -257,6 +328,13 @@ func (s *Set) OpenObject(ctx context.Context, bucketName, key, vid string) (stor
 	_, v, latest, err := s.statVersion(ctx, bucketName, key, vid)
 	if err != nil {
 		return nil, err
+	}
+	if v.IsInline() {
+		data, err := v.InlineData()
+		if err != nil {
+			return nil, fmt.Errorf("object %s/%s: %w", bucketName, key, err)
+		}
+		return &object{s: s, info: v.Info(bucketName, key, latest), bucket: bucketName, key: key, inline: data, isInline: true}, nil
 	}
 	if v.EC == nil {
 		return nil, fmt.Errorf("object %s/%s version %s has no erasure information", bucketName, key, v.VersionID)
@@ -422,6 +500,9 @@ type object struct {
 	dir    string
 	parts  []objmeta.PartRef
 	ec     objmeta.EC
+	// Inline data (no data files).
+	inline   []byte
+	isInline bool
 }
 
 func (o *object) Info() storage.ObjectInfo { return o.info }
@@ -430,6 +511,9 @@ func (o *object) Close() error             { return nil }
 func (o *object) Reader(offset, length int64) (io.ReadCloser, error) {
 	if offset < 0 || length < 0 || offset+length > o.info.Stored() {
 		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Stored())
+	}
+	if o.isInline {
+		return io.NopCloser(bytes.NewReader(o.inline[offset : offset+length])), nil
 	}
 	return o.s.newPartsReader(context.Background(), o.bucket, o.key, o.dir, o.parts, o.ec, offset, length)
 }

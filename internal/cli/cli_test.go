@@ -733,12 +733,22 @@ func TestCLIVerifySingleDrive(t *testing.T) {
 	if code, out, errs := run(t, env, "verify", "t"); code != 0 {
 		t.Fatalf("verify: %s %s", out, errs)
 	}
+	// The small object is stored inline in meta.json: damage its data
+	// ("hello verify" in base64 becomes "hello VERIFY").
+	damaged := 0
 	filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
-		if err == nil && strings.HasPrefix(fi.Name(), "d-") {
-			os.WriteFile(p, []byte("hello VERIFY"), 0o644)
+		if err == nil && fi.Name() == "meta.json" {
+			raw, _ := os.ReadFile(p)
+			if bad := strings.Replace(string(raw), "aGVsbG8gdmVyaWZ5", "aGVsbG8gVkVSSUZZ", 1); bad != string(raw) {
+				os.WriteFile(p, []byte(bad), 0o644)
+				damaged++
+			}
 		}
 		return nil
 	})
+	if damaged != 1 {
+		t.Fatalf("inline data found in %d meta.json files", damaged)
+	}
 	if code, out, errs := run(t, env, "verify", "t"); code != ExitError || !strings.Contains(errs, "damaged") {
 		t.Fatalf("verify bitrot on a single drive: %d %s %s", code, out, errs)
 	}

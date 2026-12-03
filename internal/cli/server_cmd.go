@@ -32,6 +32,7 @@ import (
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/replication"
+	"github.com/paps-jp/pinion/internal/search"
 	"github.com/paps-jp/pinion/internal/server"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/topology"
@@ -298,6 +299,10 @@ func runServer(a *App, args []string) error {
 	if v := a.env("PINION_FSYNC"); v != "" {
 		fsync = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "on")
 	}
+	inlineMax, err := parseInlineMax(a.env("PINION_INLINE_MAX"))
+	if err != nil {
+		return err
+	}
 
 	trashDays := 0
 	if *trashDefault != "" {
@@ -397,7 +402,7 @@ func runServer(a *App, args []string) error {
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
-		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		Fsync: fsync, InlineMax: inlineMax, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
@@ -795,4 +800,20 @@ func (a *App) telemetry(log *slog.Logger) *otel.Telemetry {
 		return nil
 	}
 	return otel.New(cfg, log)
+}
+
+// parseInlineMax parses PINION_INLINE_MAX: empty for the default, 0 or off
+// to store every object in data files, or a size (16KiB, 4096).
+func parseInlineMax(v string) (int64, error) {
+	switch v = strings.TrimSpace(v); {
+	case v == "":
+		return 0, nil
+	case v == "0" || strings.EqualFold(v, "off"):
+		return -1, nil
+	}
+	n, err := search.ParseSize(v)
+	if err != nil || n < 1 || n > 1<<20 {
+		return 0, fmt.Errorf("PINION_INLINE_MAX: %q is not a size between 1 byte and 1MiB (or 0 to turn inline data off)", v)
+	}
+	return int64(n), nil
 }

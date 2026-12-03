@@ -21,6 +21,7 @@
 package disk
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -57,15 +58,19 @@ const (
 type Options struct {
 	// Fsync makes every committed write durable before it is acknowledged.
 	Fsync bool
+	// InlineMax is the largest object stored inside meta.json instead of a
+	// data file: 0 is the default (objmeta.DefaultInlineMax), negative off.
+	InlineMax int64
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
 
 // Set is a single-drive storage.SetBackend.
 type Set struct {
-	root   string
-	opts   Options
-	format Format
+	root      string
+	opts      Options
+	format    Format
+	inlineMax int64
 
 	mu      sync.RWMutex
 	buckets map[string]*bucket
@@ -113,7 +118,8 @@ func Open(root string, drive topology.Drive, deploymentID string, opts Options) 
 	if err != nil {
 		return nil, err
 	}
-	s := &Set{root: root, opts: opts, format: f, buckets: map[string]*bucket{}, uploads: map[string]*storage.UploadInfo{}}
+	s := &Set{root: root, opts: opts, format: f, buckets: map[string]*bucket{}, uploads: map[string]*storage.UploadInfo{},
+		inlineMax: objmeta.InlineLimit(opts.InlineMax, 1)}
 	for _, d := range []string{s.tmpDir(), s.mpDir(), s.bucketsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -420,7 +426,14 @@ func (s *Set) PutObject(_ context.Context, bucketName, key string, r io.Reader, 
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
-	tmp, size, md5hex, err := s.writeTemp(r)
+	data, rest, inline, err := objmeta.ReadInline(r, s.inlineMax)
+	if err != nil {
+		return storage.ObjectInfo{}, err
+	}
+	if inline {
+		return s.putInline(b, key, data, opts)
+	}
+	tmp, size, md5hex, err := s.writeTemp(rest)
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
@@ -446,6 +459,49 @@ func (s *Set) PutObject(_ context.Context, bucketName, key string, r io.Reader, 
 	return s.commitLocked(b, key, v, opts, map[string]string{tmp: v.Parts[0].File})
 }
 
+// putInline stores a small object inside meta.json.
+func (s *Set) putInline(b *bucket, key string, data []byte, opts storage.PutOptions) (storage.ObjectInfo, error) {
+	sum := md5.Sum(data)
+	md5hex := hex.EncodeToString(sum[:])
+	var sums map[string]string
+	if opts.Checksums != nil {
+		sums = opts.Checksums()
+	}
+	size := int64(len(data))
+	v := version{
+		Size: size, ETag: md5hex, ModTime: s.now(),
+		ContentType: opts.ContentType, UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
+		Checksums: sums, Tags: opts.Tags,
+		Parts: []partRef{{N: 1, Size: size, ETag: md5hex}},
+	}
+	v.SetInline(data)
+	objmeta.LockOptions(&v, opts)
+	objmeta.EncryptionOptions(&v, opts)
+	if len(sums) > 0 {
+		v.ChecksumType = "FULL_OBJECT"
+	}
+	l := s.lockFor(b.info.Name, key)
+	l.Lock()
+	defer l.Unlock()
+	return s.commitLocked(b, key, v, opts, nil)
+}
+
+// spillInline moves the inline data of v to a new data file (the key holds
+// too much inline data already) and records the move.
+func (s *Set) spillInline(v *version, moves map[string]string) (map[string]string, error) {
+	tmp, _, _, err := s.writeTemp(bytes.NewReader(v.Inline))
+	if err != nil {
+		return moves, err
+	}
+	if moves == nil {
+		moves = map[string]string{}
+	}
+	v.Parts[0].File = "d-" + topology.NewID()
+	moves[tmp] = v.Parts[0].File
+	v.Inline, v.InlineCRC = nil, ""
+	return moves, nil
+}
+
 // loadMeta reads the metadata of key, or returns an empty meta.
 func (s *Set) loadMeta(bucketName, key string) (*objMeta, error) {
 	m, err := readMeta(s.objDir(bucketName, key))
@@ -462,6 +518,14 @@ func (s *Set) commitLocked(b *bucket, key string, v version, opts storage.PutOpt
 	m, err := s.loadMeta(b.info.Name, key)
 	if err != nil {
 		return storage.ObjectInfo{}, err
+	}
+	if v.IsInline() && objmeta.InlineBytes(m)+int64(len(v.Inline)) > objmeta.InlineKeyMax {
+		if moves, err = s.spillInline(&v, moves); err != nil {
+			return storage.ObjectInfo{}, err
+		}
+		for tmp := range moves {
+			defer os.Remove(tmp) // no-op once moved
+		}
 	}
 	v, removed, err := objmeta.ApplyPut(m, v, b.versioning(), opts)
 	if err != nil {
@@ -518,8 +582,11 @@ func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
 		}
 		return b.idx.Del(t, m.Key)
 	}
-	m.V = metaVersion
-	if err := s.writeJSON(filepath.Join(dir, metaFile), m); err != nil {
+	raw, err := objmeta.Marshal(m) // v3 with inline data, v2 otherwise
+	if err != nil {
+		return err
+	}
+	if err := s.writeRaw(filepath.Join(dir, metaFile), raw); err != nil {
 		return err
 	}
 	return b.idx.Put(t, objmeta.EntryOf(m))
@@ -579,6 +646,13 @@ func (s *Set) OpenObject(_ context.Context, bucketName, key, vid string) (storag
 	if err != nil {
 		return nil, err
 	}
+	if v.IsInline() {
+		data, err := v.InlineData()
+		if err != nil {
+			return nil, fmt.Errorf("object %s/%s: %w", bucketName, key, err)
+		}
+		return &diskObject{info: v.Info(bucketName, key, latest), inline: data, isInline: true}, nil
+	}
 	return &diskObject{info: v.Info(bucketName, key, latest), dir: s.objDir(bucketName, key), parts: v.Parts}, nil
 }
 
@@ -605,9 +679,11 @@ func (s *Set) ListVersions(_ context.Context, bucketName, key string) ([]storage
 }
 
 type diskObject struct {
-	info  storage.ObjectInfo
-	dir   string
-	parts []partRef
+	info     storage.ObjectInfo
+	dir      string
+	parts    []partRef
+	inline   []byte
+	isInline bool
 }
 
 func (o *diskObject) Info() storage.ObjectInfo { return o.info }
@@ -616,6 +692,9 @@ func (o *diskObject) Close() error             { return nil }
 func (o *diskObject) Reader(offset, length int64) (io.ReadCloser, error) {
 	if offset < 0 || length < 0 || offset+length > o.info.Stored() {
 		return nil, fmt.Errorf("invalid range %d+%d for size %d", offset, length, o.info.Stored())
+	}
+	if o.isInline {
+		return io.NopCloser(bytes.NewReader(o.inline[offset : offset+length])), nil
 	}
 	return &multiFileReader{dir: o.dir, parts: o.parts, offset: offset, remaining: length}, nil
 }
@@ -840,6 +919,12 @@ func (s *Set) writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	return s.writeRaw(path, raw)
+}
+
+// writeRaw replaces the file at path with raw atomically (fsynced when the
+// set is).
+func (s *Set) writeRaw(path string, raw []byte) error {
 	tmp := path + ".tmp-" + topology.NewID()
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {

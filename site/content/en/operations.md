@@ -485,6 +485,7 @@ Every command also accepts `--output json` (one JSON document per line) and `--i
 | `PINION_HEAL_INTERVAL` | `24h` | period of the full background heal; `0` turns it off |
 | `PINION_KMS_SECRET_KEY` | none | SSE master key (`name:base64 of 32 bytes`), the same on every node ([Encryption](/encryption/)) |
 | `PINION_FSYNC` | on outside dev mode | `1` / `0` forces fsync on or off |
+| `PINION_INLINE_MAX` | 128 KiB ÷ drives of a set, 4–32 KiB | largest object stored inside `meta.json` instead of a data file (a size such as `16KiB`, up to `1MiB`); `0` stores every object in data files |
 | `PINION_SCANNER_INTERVAL` | `1h` | lifecycle scan period |
 | `PINION_REPLICATION_WORKERS` | `16` | senders per replication target (1 to 256); versions of one key always use the same sender |
 | `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | most replications kept queued per target; beyond it new versions stay `PENDING` until `pinion replicate resync` |

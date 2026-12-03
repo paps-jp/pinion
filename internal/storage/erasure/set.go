@@ -57,6 +57,10 @@ type Options struct {
 	Parity int
 	// BlockSize overrides the erasure block size (tests).
 	BlockSize int
+	// InlineMax is the largest object stored inside meta.json (a full copy
+	// on every drive) instead of erasure-coded data files: 0 is the default
+	// (objmeta.DefaultInlineMax for the set's drive count), negative off.
+	InlineMax int64
 	// Now overrides the clock (tests).
 	Now func() time.Time
 	Log *slog.Logger
@@ -79,10 +83,11 @@ type Options struct {
 
 // Set is an erasure-coded storage.SetBackend.
 type Set struct {
-	index  int
-	drives []drive.Drive
-	opts   Options
-	coders sync.Map // "k+m" -> *ec.Coder
+	inlineMax int64 // resolved Options.InlineMax (0: off)
+	index     int
+	drives    []drive.Drive
+	opts      Options
+	coders    sync.Map // "k+m" -> *ec.Coder
 
 	mu      sync.RWMutex
 	buckets map[string]*bucket
@@ -126,7 +131,8 @@ func Open(ctx context.Context, index int, drives []drive.Drive, opts Options) (*
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{}}
+	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{},
+		inlineMax: objmeta.InlineLimit(opts.InlineMax, n)}
 	s.heal.init()
 	s.each(ctx, func(_ int, d drive.Drive) error {
 		if err := d.Remove(ctx, tmpDir); err != nil {

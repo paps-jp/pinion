@@ -16,6 +16,6 @@ func init() {
 			return nil, fmt.Errorf("the disk backend stores a set on exactly one drive; got %d drives "+
 				"(erasure coding across drives is planned for P2)", len(set.Drives))
 		}
-		return Open(set.Drives[0].Endpoint, set.Drives[0], opts.DeploymentID, Options{Fsync: opts.Fsync})
+		return Open(set.Drives[0].Endpoint, set.Drives[0], opts.DeploymentID, Options{Fsync: opts.Fsync, InlineMax: opts.InlineMax})
 	})
 }

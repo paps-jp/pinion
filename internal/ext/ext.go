@@ -26,6 +26,10 @@ import (
 type BackendOptions struct {
 	DeploymentID string
 	Fsync        bool
+	// InlineMax is the largest object kept inside its metadata instead of
+	// a data file (0: the backend's default, negative: off). Backends that
+	// do not store inline data ignore it.
+	InlineMax int64
 }
 
 // BackendFactory opens the backend for one set.
