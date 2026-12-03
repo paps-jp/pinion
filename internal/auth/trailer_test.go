@@ -21,6 +21,7 @@ func TestSignedTrailer(t *testing.T) {
 	now := time.Now().UTC()
 	data := bytes.Repeat([]byte("pinion"), 20000)
 	crc, _ := checksum.Compute(checksum.CRC32C, bytes.NewReader(data))
+	trailerEnd, sigEnd := "\r\n", "\r\n\r\n" // as the AWS SDKs send it
 	run := func(trailerValue string, tamperSig bool) error {
 		scope := Scope(now, "us-east-1", "s3")
 		key := SigningKey("secretsecret", now.Format(DateFormat), "us-east-1", "s3")
@@ -56,7 +57,7 @@ func TestSignedTrailer(t *testing.T) {
 		if tamperSig {
 			sig = Sign(key, sts+"x")
 		}
-		fmt.Fprintf(&b, "x-amz-checksum-crc32c:%s\r\nx-amz-trailer-signature:%s\r\n\r\n", trailerValue, sig)
+		fmt.Fprintf(&b, "x-amz-checksum-crc32c:%s%sx-amz-trailer-signature:%s%s", trailerValue, trailerEnd, sig, sigEnd)
 		r.Body = io.NopCloser(bytes.NewReader(b.Bytes()))
 		r.ContentLength = int64(b.Len())
 		v := &Verifier{Creds: StaticProvider{"ak": "secretsecret"}}
@@ -84,5 +85,22 @@ func TestSignedTrailer(t *testing.T) {
 	}
 	if err := run(crc, true); s3err.As(err).Code != "SignatureDoesNotMatch" {
 		t.Fatalf("wrong trailer signature: %v", err)
+	}
+	// minio-go ends the trailing header with "\n\r\n": an empty line comes
+	// before the signature line. It is still verified.
+	trailerEnd = "\n\r\n"
+	if err := run(crc, false); err != nil {
+		t.Fatalf("minio-go form: %v", err)
+	}
+	if err := run("AAAAAA==", false); s3err.As(err).Code != "BadDigest" {
+		t.Fatalf("minio-go form, wrong checksum: %v", err)
+	}
+	if err := run(crc, true); s3err.As(err).Code != "SignatureDoesNotMatch" {
+		t.Fatalf("minio-go form, wrong trailer signature: %v", err)
+	}
+	// A signed stream that ends without a signature line is refused.
+	trailerEnd, sigEnd = "\n\r\nx-ignored:", ""
+	if err := run(crc, false); err == nil {
+		t.Fatal("trailers without a signature line were accepted")
 	}
 }

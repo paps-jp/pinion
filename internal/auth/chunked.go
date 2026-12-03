@@ -25,6 +25,10 @@ const maxChunkLine = 4096
 //
 //	signed:   <hex-size>;chunk-signature=<sig>\r\n<data>\r\n ... 0;chunk-signature=<sig>\r\n[trailers]\r\n
 //	unsigned: <hex-size>\r\n<data>\r\n ... 0\r\n[trailers]\r\n
+//
+// Signed trailers are "name:value\r\n" lines followed by
+// "x-amz-trailer-signature:<sig>\r\n" (AWS SDKs); minio-go sends
+// "name:value\n\r\n" before the signature line. Both are read.
 type chunkedReader struct {
 	br      *bufio.Reader
 	signed  bool
@@ -175,9 +179,18 @@ func (c *chunkedReader) readTrailers() error {
 			if errors.Is(err, io.EOF) && !c.trailer {
 				return nil // tolerate a missing final CRLF
 			}
+			if errors.Is(err, io.EOF) && c.signed && trailerSig == "" {
+				break // no trailer signature: refused below
+			}
 			return err
 		}
 		if line == "" {
+			// minio-go ends a trailing header with "\n\r\n", which reads as
+			// an empty line before x-amz-trailer-signature. In a signed
+			// stream the trailers end after the signature line.
+			if c.signed && c.trailer && trailerSig == "" && len(c.trailers) > 0 {
+				continue
+			}
 			break
 		}
 		name, val, ok := strings.Cut(line, ":")
