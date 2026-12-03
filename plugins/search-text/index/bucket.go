@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,9 +35,15 @@ import (
 // manifestVersion is the version of manifest.json.
 const manifestVersion = 1
 
-// mergeAt is the number of segments of the current day that are merged
-// before the day ends.
+// mergeAt is the number of segments of about the same size, of the
+// current day, that are merged before the day ends. A merge leaves a
+// segment about mergeAt times larger, so a byte written during the day is
+// rewritten once per size tier (about log16 of the day's size over
+// mergeFloor), then once more when the day is over.
 var mergeAt = 16
+
+// mergeFloor is the size below which segments count as one size tier.
+var mergeFloor int64 = 1 << 20
 
 // Item is an object (or its removal) to index.
 type Item struct {
@@ -1188,17 +1195,17 @@ func (b *Bucket) close() {
 
 // ---------------------------------------------------------------- merging
 
-// mergeRun returns the bounds [i, j) of the next segments to merge: two or
-// more segments of the same day, when the day is over or there are
-// mergeAt of them (b.mu held), or nil.
+// mergeRun returns the bounds [i, j) of the next segments to merge (b.mu
+// held), or nil.
 func (b *Bucket) mergeRun() []int {
 	r, _ := b.nextRun()
 	return r
 }
 
 // nextRun returns the next run to merge and the Day of its result: the
-// segments of a day (level 1), or the day segments of a month that is
-// over (level 2, Day "YYYY-MM").
+// segments of a day that is over, or mergeAt segments of about the same
+// size of the current day (level 1); or the day segments of a month that
+// is over (level 2, Day "YYYY-MM").
 func (b *Bucket) nextRun() ([]int, string) {
 	today := b.day()
 	ss := b.man.Segments
@@ -1207,8 +1214,13 @@ func (b *Bucket) nextRun() ([]int, string) {
 		for j < len(ss) && ss[j].Day == ss[i].Day {
 			j++
 		}
-		if n := j - i; n >= 2 && (ss[i].Day < today || n >= mergeAt) {
+		if j-i >= 2 && ss[i].Day < today {
 			return []int{i, j}, ss[i].Day
+		}
+		if j-i >= mergeAt && len(b.segs) == len(ss) {
+			if r := tieredRun(b.segs[i:j]); r != nil {
+				return []int{i + r[0], i + r[1]}, ss[i].Day
+			}
 		}
 		i = j
 	}
@@ -1225,6 +1237,39 @@ func (b *Bucket) nextRun() ([]int, string) {
 		i = j
 	}
 	return nil, ""
+}
+
+// tier is the size tier of a segment: log base mergeAt of its size over
+// mergeFloor (0 for a segment of mergeFloor or less).
+func tier(s *segment) float64 {
+	return math.Log(float64(max(s.size, mergeFloor))/float64(mergeFloor)) / math.Log(float64(max(mergeAt, 2)))
+}
+
+// tieredRun returns the bounds [i, j) of mergeAt segments of about the
+// same size among the segments of a day (oldest first), or nil. From the
+// oldest segment on, the segments up to the last one within 3/4 of a tier
+// of the largest are a group (smaller ones written between them go with
+// them); the first group of mergeAt or more segments gives its oldest
+// mergeAt. A large segment is so merged again only with segments as large,
+// and is not rewritten each time small ones are merged.
+func tieredRun(segs []*segment) []int {
+	for start := 0; len(segs)-start >= mergeAt; {
+		top := 0.0
+		for _, s := range segs[start:] {
+			top = max(top, tier(s))
+		}
+		last := start
+		for k := start; k < len(segs); k++ {
+			if tier(segs[k]) >= top-0.75 {
+				last = k
+			}
+		}
+		if last+1-start >= mergeAt {
+			return []int{start, start + mergeAt}
+		}
+		start = last + 1
+	}
+	return nil
 }
 
 func (b *Bucket) mergeLoop() {
