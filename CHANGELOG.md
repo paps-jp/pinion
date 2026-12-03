@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- CompleteMultipartUpload: an `x-amz-checksum-*` header is the checksum of the whole object, as in Amazon S3, and no longer taken for a checksum of the XML request body. Clients that send it (minio-go with trailing headers, so `mc pipe` and other `mc` uploads of a stream in several parts) got `BadDigest` ("The x-amz-checksum-crc32c you specified did not match the calculated checksum.") at the very end of every such upload, after all parts had been stored. The declared checksum is now compared with the one computed from the stored parts, with or without the `-N` suffix of a composite checksum, before anything is committed: a wrong checksum or a wrong `x-amz-checksum-type` is refused with `BadDigest`, another algorithm than the upload's with `InvalidRequest`, and the upload stays so it can be completed again. An upload created without a checksum algorithm has no object checksum to compare with; the header is then ignored.
 - Signed trailers (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER`) in the form minio-go sends them are accepted: the trailing header ends with `\n\r\n`, which was read as the end of the trailers before the `x-amz-trailer-signature` line, so the request was refused with `SignatureDoesNotMatch` ("The trailer signature does not match the calculated signature."). That stopped multipart uploads of files of known size from minio-go with trailing headers over plain HTTP. The signature is verified as before; a signed stream without a signature line is refused.
 
 ## v1.0.0-rc.11
