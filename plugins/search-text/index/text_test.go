@@ -24,7 +24,7 @@ func TestReadsFormatV1(t *testing.T) {
 	bd := filepath.Join(dir, "b-bk")
 	os.MkdirAll(bd, 0o700)
 	os.WriteFile(filepath.Join(bd, "seg-0000000000000000.ngp"), raw, 0o600)
-	os.WriteFile(filepath.Join(bd, "manifest.json"), []byte(`{"version":1,"nextSeq":1,"segments":[{"file":"seg-0000000000000000.ngp","level":0,"day":"2026-12-01","docs":4}]}`), 0o600)
+	os.WriteFile(filepath.Join(bd, "manifest.json"), []byte(`{"version":1,"nextSeq":1,"tokens":2,"segments":[{"file":"seg-0000000000000000.ngp","level":0,"day":"2026-12-01","docs":4}]}`), 0o600)
 	s := newStore(t, dir, &clock{t: time.Now()})
 	defer s.Close()
 	b, _ := s.Bucket("bk", false)
@@ -157,5 +157,40 @@ func TestListSkipped(t *testing.T) {
 	}
 	if r, more := b.ListSkipped("", true, "a.rtf", 1); len(r) != 1 || r[0].Key != "d.sjis" || more {
 		t.Fatalf("page: %+v %v", r, more)
+	}
+}
+
+// An index made with other tokens (a manifest without "tokens", or another
+// version) is rebuilt: its segments are dropped and the backfill starts
+// again, so Pinion sends the objects again.
+func TestRebuildsOtherTokens(t *testing.T) {
+	dir := t.TempDir()
+	raw, err := os.ReadFile(filepath.Join("testdata", "v1.ngp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bd := filepath.Join(dir, "b-bk")
+	os.MkdirAll(bd, 0o700)
+	seg := filepath.Join(bd, "seg-0000000000000000.ngp")
+	os.WriteFile(seg, raw, 0o600)
+	os.WriteFile(filepath.Join(bd, "manifest.json"), []byte(`{"version":1,"nextSeq":1,"backfillDone":true,"segments":[{"file":"seg-0000000000000000.ngp","level":0,"day":"2026-12-01","docs":4}]}`), 0o600)
+	s := newStore(t, dir, &clock{t: time.Now()})
+	b, _ := s.Bucket("bk", false)
+	if st := b.Status(); st.Objects != 0 || st.BackfillDone || st.Segments != 0 {
+		t.Fatalf("status %+v", st)
+	}
+	if _, err := os.Stat(seg); !os.IsNotExist(err) {
+		t.Fatalf("old segment kept: %v", err)
+	}
+	// A new segment does not reuse the old name, and the next opening keeps it.
+	if err := b.Apply([]Item{{Key: "e.txt", ContentType: "text/plain", Body: []byte("ラーメン")}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s = newStore(t, dir, &clock{t: time.Now()})
+	defer s.Close()
+	b, _ = s.Bucket("bk", false)
+	if ms, err := b.SearchWith("ラメン", SearchOptions{Verify: true}); err != nil || len(ms) != 1 {
+		t.Fatalf("after reopening: %+v %v", ms, err)
 	}
 }

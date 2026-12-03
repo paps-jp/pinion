@@ -135,6 +135,9 @@ type manifest struct {
 	BackfillAfter string    `json:"backfillAfter,omitempty"`
 	BackfillDone  bool      `json:"backfillDone,omitempty"`
 	Updated       int64     `json:"updated,omitempty"`
+	// Tokens is the version of the tokens (ngram.Version) the index was
+	// made with; another version rebuilds it.
+	Tokens int `json:"tokens,omitempty"`
 }
 
 // loc is where the entries of an object are: n entries from doc on.
@@ -198,6 +201,11 @@ func openBucket(name, dir string, log *slog.Logger, now func() time.Time) (*Buck
 		b.log.Warn("text index manifest unreadable; rebuilding the index", "bucket", name)
 		return b, b.startOver()
 	}
+	if m.Tokens != ngram.Version {
+		b.log.Warn("text index made with other tokens; rebuilding the index", "bucket", name, "tokens", m.Tokens, "now", ngram.Version)
+		b.man.NextSeq, b.seq = m.NextSeq, m.NextSeq // new segment names stay new
+		return b, b.startOver()
+	}
 	b.man.NextSeq, b.seq = m.NextSeq, m.NextSeq
 	for _, sm := range m.Segments {
 		s, err := openSegment(filepath.Join(dir, sm.File))
@@ -233,7 +241,7 @@ func (b *Bucket) startOver() error {
 
 // reset empties the in-memory state (callers hold the locks or own b).
 func (b *Bucket) reset() {
-	b.man = manifest{Version: manifestVersion, NextSeq: b.man.NextSeq}
+	b.man = manifest{Version: manifestVersion, NextSeq: b.man.NextSeq, Tokens: ngram.Version}
 	b.segs = nil
 	b.live = map[string]loc{}
 	b.objects, b.documents = 0, 0

@@ -5,7 +5,8 @@
 //
 // Normalization: a subset of NFKC (full-width ASCII, half-width katakana
 // and composed voiced marks; the standard library has no full NFKC), lower
-// case, katakana to hiragana. Letters, digits and marks are kept; any other
+// case, katakana to hiragana, and the long vowel mark ー dropped (ラーメン
+// is らめん, as ラメン). Letters, digits and marks are kept; any other
 // character separates.
 //
 // Tokens of a run of kept characters (a separator is crossed unless it is
@@ -38,6 +39,14 @@ func (t Token) IsWord() bool { return t>>63 == 1 }
 
 // MaxWord is the number of characters of a word that count.
 const MaxWord = 40
+
+// Version is the version of the tokens: an index made with other tokens is
+// rebuilt. 2: the long vowel mark is dropped.
+const Version = 2
+
+// longVowel is the katakana long vowel mark (the half-width one maps to
+// it first), dropped by normalization.
+const longVowel = 'ー'
 
 const (
 	softSep = ' '  // between words that stay neighbours

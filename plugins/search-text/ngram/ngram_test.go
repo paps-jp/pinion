@@ -21,6 +21,9 @@ func TestNormalize(t *testing.T) {
 		{"a\nb", "a\nb"},
 		{"a \n b", "a\nb"},
 		{"  lead", "lead"},
+		{"ラーメン", "らめん"},
+		{"ﾗｰﾒﾝ", "らめん"},
+		{"コーヒー、ラーメン", "こひ らめん"},
 	} {
 		if got := string(Normalize(c.in)); got != c.want {
 			t.Errorf("Normalize(%q) = %q, want %q", c.in, got, c.want)
@@ -61,6 +64,35 @@ func TestQueryShort(t *testing.T) {
 	// Between two words the space stays: "a b" is not "ab".
 	if toks := All("invoice total"); toks[Query("invoicetotal")[0]] {
 		t.Error(`"invoice total" holds "invoicetotal"`)
+	}
+}
+
+// The long vowel mark is dropped: a term finds the text written with or
+// without it, and the hit covers the original characters.
+func TestLongVowel(t *testing.T) {
+	if fmt.Sprint(Query("ラーメン")) != fmt.Sprint(Query("ラメン")) {
+		t.Errorf("Query(ラーメン) = %v, Query(ラメン) = %v", Query("ラーメン"), Query("ラメン"))
+	}
+	for _, c := range []struct{ text, term string }{
+		{"東京のラーメン店", "ラメン"}, {"東京のラメン店", "ラーメン"}, {"ｺｰﾋｰを飲む", "コーヒー"}, {"コーヒーを飲む", "こひ"},
+	} {
+		toks := All(c.text)
+		for _, tk := range Query(c.term) {
+			if !toks[tk] {
+				t.Errorf("%q lacks a token of %q", c.text, c.term)
+			}
+		}
+		if len(Analyze(c.text).Find(Squeeze(c.term), 0)) == 0 {
+			t.Errorf("the check does not find %q in %q", c.term, c.text)
+		}
+	}
+	a := Analyze("東京のラーメン店")
+	if hits := a.Find(Squeeze("ラメン"), 0); len(hits) != 1 || hits[0].Start != 3 || hits[0].End != 7 {
+		t.Errorf("hit %+v, want [3, 7) (ラーメン)", hits)
+	}
+	// A mark alone is nothing.
+	if q := Query("ーー"); len(q) != 0 {
+		t.Errorf("Query(ーー) = %v", q)
 	}
 }
 

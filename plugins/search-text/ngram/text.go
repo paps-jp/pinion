@@ -53,6 +53,9 @@ func normalize(rs []rune, withPos bool) ([]rune, []int) {
 				continue
 			}
 		}
+		if r == longVowel {
+			continue // dropped: ラーメン is らめん, as ラメン
+		}
 		r = unicode.ToLower(r)
 		if r >= 0x30A1 && r <= 0x30F6 || r == 0x30FD || r == 0x30FE {
 			r -= 0x60
