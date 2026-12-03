@@ -54,6 +54,10 @@ type Options struct {
 	// 1,000,000). Beyond it new versions are not queued: they stay PENDING
 	// and a resync replicates them later.
 	QueueLimit int
+	// ListContext, when set, wraps the context a resync lists keys with. A
+	// MinIO takeover sets it so a resync looks only at the keys Pinion
+	// holds (overlay.UpperOnly).
+	ListContext func(context.Context) context.Context
 }
 
 // Defaults and bounds of the queue layout.
@@ -100,10 +104,15 @@ type TargetStatus struct {
 	AvgOpenMs float64 `json:"avgOpenMs"`
 	AvgSendMs float64 `json:"avgSendMs"`
 	AvgMarkMs float64 `json:"avgMarkMs"`
+	// Retrying counts the queued tasks set aside after a failure: the
+	// versions that failed and the later versions of their keys.
+	Retrying int `json:"retrying"`
 }
 
 type counters struct {
 	completed, failed, deferred atomic.Int64
+	// retrying is the number of tasks the senders have set aside.
+	retrying atomic.Int64
 	// timed versions and the time spent on them (see TargetStatus).
 	timed, openNs, sendNs, markNs atomic.Int64
 	// queued is the number of task files of the target; it is counted from
@@ -137,6 +146,8 @@ type Replicator struct {
 	// cached targets (the store decrypts a file on every read).
 	tgts   []Target
 	tgtsAt time.Time
+	// resyncs holds the resync of each bucket (see resync.go).
+	resyncs map[string]*resyncJob
 }
 
 // New returns a replicator.
@@ -157,7 +168,7 @@ func New(o Options) *Replicator {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	return &Replicator{o: o, stats: map[string]*counters{}, wake: map[string]chan struct{}{}, running: map[string]bool{},
-		clients: map[string]cachedClient{}}
+		clients: map[string]cachedClient{}, resyncs: map[string]*resyncJob{}}
 }
 
 func (r *Replicator) counters(id string) *counters {
@@ -422,13 +433,14 @@ func (r *Replicator) Start(ctx context.Context) {
 	r.mu.Unlock()
 	ents, _ := os.ReadDir(r.o.Dir)
 	for _, e := range ents {
-		if e.IsDir() {
+		if e.IsDir() && ValidID(e.Name()) { // not the directory of the resyncs
 			r.prepare(e.Name())
 			for s := 0; s < r.o.Shards; s++ {
 				r.kick(e.Name(), s)
 			}
 		}
 	}
+	r.resumeResyncs()
 }
 
 func (c *counters) setHead(shard int, at time.Time) {
@@ -441,72 +453,65 @@ func (c *counters) setHead(shard int, at time.Time) {
 	c.mu.Unlock()
 }
 
-func (r *Replicator) worker(ctx context.Context, target string, shard int, wake chan struct{}) {
-	dir := r.queueDir(target, shard)
-	c := r.prepare(target)
+// Limits of what a sender sets aside.
+const (
+	// maxParked is the most tasks one sender keeps aside for a retry. With
+	// that many it waits for one of them instead of taking new work.
+	maxParked = 1000
+	// downStreak is the number of new tasks that failed in a row, with no
+	// success between them, after which a sender takes the target for
+	// unreachable. It then tries one task at a time, with a growing pause,
+	// until one succeeds. Retries of a task that failed before do not count:
+	// a version that can never be sent says nothing about the target.
+	downStreak = 5
+)
+
+// parkedTask is a task set aside for a retry.
+type parkedTask struct {
+	path   string
+	queued time.Time
+}
+
+// sender works through one queue of a target. A version that fails is set
+// aside and tried again later, so it does not hold back the versions of
+// other keys. The later versions of its own key wait behind it: the versions
+// of a key always arrive in order.
+type sender struct {
+	r     *Replicator
+	c     *counters
+	shard int
+	dir   string
 	// batch is the part of the queue read from the directory and not yet
-	// done, in order. The directory is read again only when it is used up:
-	// reading it for every task made a long queue slower the longer it got.
-	var batch []string
+	// looked at, in order. The directory is read again only when it is used
+	// up: reading it for every task made a long queue slower the longer it
+	// got.
+	batch []string
+	// held maps a key to its tasks that are set aside, oldest first. The
+	// first one failed (or is the next to try); the others arrived behind it.
+	held    map[string][]parkedTask
+	retryAt map[string]time.Time
+	parked  map[string]bool // the paths in held
+	oldest  time.Time       // the oldest queue time in held (zero: none)
+	// streak counts the new tasks that failed since the last success. With
+	// downStreak of them the target is taken for unreachable: probes counts
+	// the tries since then and probeAt is the time of the next one.
+	streak  int
+	probes  int
+	probeAt time.Time
+}
+
+func taskKey(t Task) string { return t.Bucket + "\x00" + t.Key }
+
+func (r *Replicator) worker(ctx context.Context, target string, shard int, wake chan struct{}) {
+	s := &sender{r: r, c: r.prepare(target), shard: shard, dir: r.queueDir(target, shard),
+		held: map[string][]parkedTask{}, retryAt: map[string]time.Time{}, parked: map[string]bool{}}
 	for {
-		wait := time.Minute
-		for {
-			if len(batch) == 0 {
-				if batch = listTasks(dir); len(batch) == 0 {
-					c.setHead(shard, time.Time{})
-					break
-				}
-			}
-			// Strict FIFO per shard keeps the versions of a key in order.
-			path := batch[0]
-			raw, err := os.ReadFile(path)
-			if errors.Is(err, fs.ErrNotExist) {
-				batch = batch[1:] // removed with its target
-				continue
-			}
-			var t Task
-			if err != nil || json.Unmarshal(raw, &t) != nil {
-				os.Remove(path)
-				c.queued.Add(-1)
-				batch = batch[1:]
-				continue
-			}
-			c.setHead(shard, t.Queued)
-			if d := time.Until(t.Next); d > 0 {
-				wait = d
-				break
-			}
-			err = r.process(ctx, t)
-			if ctx.Err() != nil {
-				return
-			}
-			if err == nil || errors.Is(err, errDrop) {
-				if os.Remove(path) == nil {
-					c.queued.Add(-1)
-				}
-				batch = batch[1:]
-				if err == nil {
-					c.completed.Add(1)
-				}
-				continue
-			}
-			c.failed.Add(1)
-			c.mu.Lock()
-			c.lastErr, c.lastErrAt = err.Error(), time.Now().UTC()
-			c.mu.Unlock()
-			r.o.Log.Warn("replication failed; retrying", "target", target, "bucket", t.Bucket, "key", t.Key, "err", err)
-			if t.Attempts == 0 && t.Op == "put" {
-				_ = r.o.Layer.SetReplicationStatus(ctx, t.Bucket, t.Key, t.VersionID, StatusFailed)
-			}
-			t.Attempts++
-			backoff := r.o.Backoff << min(t.Attempts-1, 12)
-			if backoff > 5*time.Minute {
-				backoff = 5 * time.Minute
-			}
-			t.Next = time.Now().Add(backoff)
-			t.LastError = err.Error()
-			raw, _ = json.Marshal(t)
-			_ = os.WriteFile(path, raw, 0o600)
+		wait, again := s.step(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if again {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -515,6 +520,233 @@ func (r *Replicator) worker(ctx context.Context, target string, shard int, wake 
 		case <-time.After(wait):
 		}
 	}
+}
+
+// step does one piece of work. again is false when there is nothing to do
+// for wait (or until the sender is woken).
+func (s *sender) step(ctx context.Context) (wait time.Duration, again bool) {
+	now := time.Now()
+	key, at, held := s.earliest()
+	if s.streak >= downStreak {
+		// The target looks unreachable. Sending the whole queue would fail
+		// the same way and mark every version FAILED, so one task at a time
+		// probes it: a new one if there is one (the tasks set aside may all
+		// be versions that can never be sent), else one that failed.
+		if d := s.probeAt.Sub(now); d > 0 {
+			return d, false
+		}
+		if len(s.parked) < maxParked {
+			if path, ok := s.next(); ok {
+				s.take(ctx, path)
+				return 0, true
+			}
+		}
+		if held {
+			s.retry(ctx, key)
+			return 0, true
+		}
+		s.streak, s.probes = 0, 0 // nothing left to probe with
+		return 0, true
+	}
+	if held && !at.After(now) {
+		s.retry(ctx, key)
+		return 0, true
+	}
+	if len(s.parked) < maxParked {
+		if path, ok := s.next(); ok {
+			s.take(ctx, path)
+			return 0, true
+		}
+	}
+	s.c.setHead(s.shard, s.oldest)
+	wait = time.Minute
+	if d := at.Sub(now); held && d < wait {
+		wait = d
+	}
+	return wait, false
+}
+
+// next returns the next task of the queue that is not set aside.
+func (s *sender) next() (string, bool) {
+	if len(s.batch) == 0 {
+		for _, p := range listTasks(s.dir) {
+			if !s.parked[p] {
+				s.batch = append(s.batch, p)
+			}
+		}
+		if len(s.batch) == 0 {
+			s.batch = nil
+			return "", false
+		}
+	}
+	p := s.batch[0]
+	s.batch = s.batch[1:]
+	return p, true
+}
+
+// load reads a task. ok is false when its file is gone (removed with its
+// target) or unreadable (then it is removed).
+func (s *sender) load(path string) (t Task, ok bool) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return t, false
+	}
+	if err != nil || json.Unmarshal(raw, &t) != nil {
+		if os.Remove(path) == nil {
+			s.c.queued.Add(-1)
+		}
+		return t, false
+	}
+	return t, true
+}
+
+// take handles a task that comes up in the queue.
+func (s *sender) take(ctx context.Context, path string) {
+	t, ok := s.load(path)
+	if !ok {
+		return
+	}
+	key := taskKey(t)
+	p := parkedTask{path: path, queued: t.Queued}
+	if _, held := s.held[key]; held {
+		s.park(key, p, time.Time{}) // behind the earlier versions of its key
+		return
+	}
+	if t.Next.After(time.Now()) {
+		s.park(key, p, t.Next) // it failed before a restart
+		return
+	}
+	head := t.Queued
+	if !s.oldest.IsZero() && s.oldest.Before(head) {
+		head = s.oldest
+	}
+	s.c.setHead(s.shard, head)
+	if !s.send(ctx, path, &t) && ctx.Err() == nil {
+		s.park(key, p, t.Next)
+		if s.streak++; s.streak == downStreak {
+			s.r.o.Log.Warn("replication target looks unreachable; trying one version at a time", "target", t.Target, "failedInARow", s.streak)
+		}
+		s.probed()
+	}
+}
+
+// probed sets the time of the next try after a failure while the target is
+// taken for unreachable.
+func (s *sender) probed() {
+	if s.streak >= downStreak {
+		s.probeAt = time.Now().Add(s.r.backoff(s.probes))
+		s.probes++
+	}
+}
+
+// retry tries the first task set aside for key again.
+func (s *sender) retry(ctx context.Context, key string) {
+	p := s.held[key][0]
+	t, ok := s.load(p.path)
+	if !ok {
+		s.unpark(key)
+		return
+	}
+	if s.send(ctx, p.path, &t) {
+		s.unpark(key)
+		if _, more := s.held[key]; more {
+			s.retryAt[key] = time.Time{} // the versions behind it go next
+		}
+		return
+	}
+	if ctx.Err() == nil {
+		s.retryAt[key] = t.Next
+		s.probed()
+	}
+}
+
+// send replicates one task. It returns true when the task is finished (sent,
+// or dropped because it can never succeed) and its file removed. After a
+// failure it returns false; the task and its file then hold the time of the
+// next try.
+func (s *sender) send(ctx context.Context, path string, t *Task) bool {
+	err := s.r.process(ctx, *t)
+	if ctx.Err() != nil {
+		return false
+	}
+	if err == nil || errors.Is(err, errDrop) {
+		if os.Remove(path) == nil {
+			s.c.queued.Add(-1)
+		}
+		if err == nil {
+			s.c.completed.Add(1)
+			s.streak, s.probes = 0, 0
+		}
+		return true
+	}
+	c, r := s.c, s.r
+	c.failed.Add(1)
+	c.mu.Lock()
+	c.lastErr, c.lastErrAt = err.Error(), time.Now().UTC()
+	c.mu.Unlock()
+	r.o.Log.Warn("replication failed; retrying", "target", t.Target, "bucket", t.Bucket, "key", t.Key, "err", err)
+	if t.Attempts == 0 && t.Op == "put" {
+		_ = r.o.Layer.SetReplicationStatus(ctx, t.Bucket, t.Key, t.VersionID, StatusFailed)
+	}
+	t.Attempts++
+	t.Next = time.Now().Add(r.backoff(t.Attempts - 1))
+	t.LastError = err.Error()
+	raw, _ := json.Marshal(t)
+	_ = os.WriteFile(path, raw, 0o600)
+	return false
+}
+
+// backoff returns the delay before try n+1 after n earlier retries: the
+// first delay doubled each time, up to 5 minutes.
+func (r *Replicator) backoff(n int) time.Duration {
+	d := r.o.Backoff << min(max(n, 0), 12)
+	if d > 5*time.Minute || d <= 0 {
+		d = 5 * time.Minute
+	}
+	return d
+}
+
+// park sets a task aside. at is when the first task of a key is tried again
+// (ignored for a task that goes behind others of its key).
+func (s *sender) park(key string, p parkedTask, at time.Time) {
+	if _, ok := s.held[key]; !ok {
+		s.retryAt[key] = at
+	}
+	s.held[key] = append(s.held[key], p)
+	s.parked[p.path] = true
+	s.c.retrying.Add(1)
+	if s.oldest.IsZero() || p.queued.Before(s.oldest) {
+		s.oldest = p.queued
+	}
+}
+
+// unpark forgets the first task set aside for key.
+func (s *sender) unpark(key string) {
+	l := s.held[key]
+	delete(s.parked, l[0].path)
+	s.c.retrying.Add(-1)
+	if len(l) == 1 {
+		delete(s.held, key)
+		delete(s.retryAt, key)
+	} else {
+		s.held[key] = l[1:]
+	}
+	s.oldest = time.Time{}
+	for _, l := range s.held {
+		if q := l[0].queued; s.oldest.IsZero() || q.Before(s.oldest) {
+			s.oldest = q
+		}
+	}
+}
+
+// earliest returns the key set aside whose next try comes first.
+func (s *sender) earliest() (key string, at time.Time, ok bool) {
+	for k, t := range s.retryAt {
+		if !ok || t.Before(at) {
+			key, at, ok = k, t, true
+		}
+	}
+	return key, at, ok
 }
 
 // errDrop marks tasks that cannot succeed and are removed.
@@ -552,6 +784,11 @@ func (r *Replicator) process(ctx context.Context, t Task) error {
 		return err
 	}
 	defer rd.Close()
+	if info.ReplicationStatus == StatusCompleted {
+		// Queued twice (by a resync and by its write, or again after a
+		// restart) and sent already.
+		return fmt.Errorf("%w: already replicated", errDrop)
+	}
 	t1 := time.Now()
 	_, err = cl.PutObject(ctx, t.DestBkt, t.Key, rd, info.Size, client.PutOptions{
 		ContentType: info.ContentType, Metadata: info.UserMeta, SysMeta: sysHeaders(info.SysMeta), Tags: info.Tags,
@@ -656,6 +893,7 @@ func (r *Replicator) Status() []TargetStatus {
 		c := r.prepare(t.ID)
 		st.Completed, st.Failed, st.Deferred = c.completed.Load(), c.failed.Load(), c.deferred.Load()
 		st.Queued = int(max(c.queued.Load(), 0))
+		st.Retrying = int(max(c.retrying.Load(), 0))
 		if n := float64(c.timed.Load()); n > 0 {
 			ms := func(ns int64) float64 { return float64(ns) / n / 1e6 }
 			st.AvgOpenMs, st.AvgSendMs, st.AvgMarkMs = ms(c.openNs.Load()), ms(c.sendNs.Load()), ms(c.markNs.Load())
@@ -705,24 +943,6 @@ func (r *Replicator) eachLatest(ctx context.Context, bucket string, fn func(stor
 		}
 		after = res.NextMarker
 	}
-}
-
-// Resync queues the latest version of every matching key that is not
-// replicated yet (all: every one).
-func (r *Replicator) Resync(ctx context.Context, bucket string, all bool) (int, error) {
-	n := 0
-	err := r.eachLatest(ctx, bucket, func(info storage.ObjectInfo, rule *Rule) error {
-		if info.ReplicationStatus == StatusReplica || !all && info.ReplicationStatus == StatusCompleted {
-			return nil
-		}
-		id, bkt, _ := ParseARN(rule.Destination.Bucket)
-		if err := r.o.Layer.SetReplicationStatus(ctx, bucket, info.Key, info.VersionID, StatusPending); err != nil {
-			return err
-		}
-		n++
-		return r.enqueue(Task{Target: id, Bucket: bucket, Key: info.Key, VersionID: info.VersionID, Op: "put", DestBkt: bkt})
-	})
-	return n, err
 }
 
 // Verify compares the latest version of every matching key with the
