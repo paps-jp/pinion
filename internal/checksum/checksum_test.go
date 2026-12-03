@@ -44,3 +44,23 @@ func TestComputeAndComposite(t *testing.T) {
 		t.Fatal("FromHeaderName")
 	}
 }
+
+func TestSameObject(t *testing.T) {
+	for _, tc := range []struct {
+		declared, computed string
+		want               bool
+	}{
+		{"PbFsQQ==", "PbFsQQ==", true},      // full object
+		{"PbFsQQ==-3", "PbFsQQ==-3", true},  // composite, as computed
+		{"PbFsQQ==", "PbFsQQ==-3", true},    // composite, declared without the part count
+		{"PbFsQQ==-2", "PbFsQQ==-3", false}, // other part count
+		{"PbFsQQ==-3", "PbFsQQ==", false},   // composite declared, full object computed
+		{"AAAAAA==", "PbFsQQ==-3", false},
+		{"AAAAAA==", "PbFsQQ==", false},
+		{"", "PbFsQQ==", false},
+	} {
+		if got := SameObject(tc.declared, tc.computed); got != tc.want {
+			t.Errorf("SameObject(%q, %q) = %v", tc.declared, tc.computed, got)
+		}
+	}
+}

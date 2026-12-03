@@ -173,6 +173,21 @@ func (c *BodyChecker) Checksums() map[string]string {
 	return map[string]string{c.algo: c.result}
 }
 
+// ObjectChecksum hands over the checksum declared in an x-amz-checksum-*
+// header (algorithm, base64 value) for a request where that header describes
+// the object and not the request body: CompleteMultipartUpload. The body is
+// then no longer compared with it. It must be called before the body is
+// read; it returns "", "" when no such header was sent. A checksum sent as a
+// trailer is always a checksum of the body and stays one.
+func (c *BodyChecker) ObjectChecksum() (algo, value string) {
+	if c.want == "" || c.fromTrailer || c.n > 0 {
+		return "", ""
+	}
+	algo, value = c.algo, c.want
+	c.want = ""
+	return algo, value
+}
+
 // PreferAlgorithm switches the computed algorithm to algo when the client
 // did not specify one (e.g. the multipart upload was created with a
 // checksum algorithm). It must be called before the body is read.

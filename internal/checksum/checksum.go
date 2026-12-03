@@ -126,3 +126,16 @@ func Composite(algo string, partChecksums []string) (string, bool) {
 	}
 	return Encode(h) + "-" + strconv.Itoa(len(partChecksums)), true
 }
+
+// SameObject reports whether the object checksum a client declared equals
+// the computed one. A composite checksum is computed with its "-N" suffix;
+// clients declare it with or without the suffix.
+func SameObject(declared, computed string) bool {
+	if declared == computed {
+		return true
+	}
+	if i := strings.LastIndexByte(computed, '-'); i >= 0 && !strings.Contains(declared, "-") {
+		return declared == computed[:i]
+	}
+	return false
+}
