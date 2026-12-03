@@ -13,6 +13,7 @@ import (
 	"hash/crc32"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
@@ -73,15 +74,52 @@ func ReadInline(r io.Reader, limit int64) (data []byte, rest io.Reader, inline b
 	if limit <= 0 {
 		return nil, r, false, nil
 	}
-	buf := make([]byte, limit+1)
-	n, err := io.ReadFull(r, buf)
+	bp := getInlineBuf(int(limit) + 1)
+	n, err := io.ReadFull(r, *bp)
 	switch {
 	case err == io.EOF || err == io.ErrUnexpectedEOF:
-		return buf[:n:n], nil, true, nil
+		data = bytes.Clone((*bp)[:n])
+		inlineBufs.Put(bp)
+		return data, nil, true, nil
 	case err != nil:
+		inlineBufs.Put(bp)
 		return nil, nil, false, err
 	}
-	return nil, io.MultiReader(bytes.NewReader(buf[:n]), r), false, nil
+	return nil, &prefixReader{bp: bp, buf: (*bp)[:n], rest: r}, false, nil
+}
+
+// inlineBufs holds the read buffers of ReadInline, so that a PUT does not
+// allocate one for every object.
+var inlineBufs sync.Pool
+
+func getInlineBuf(n int) *[]byte {
+	if bp, ok := inlineBufs.Get().(*[]byte); ok && cap(*bp) >= n {
+		*bp = (*bp)[:n]
+		return bp
+	}
+	b := make([]byte, n)
+	return &b
+}
+
+// prefixReader yields buf, then rest. It returns its buffer to the pool once
+// buf is consumed.
+type prefixReader struct {
+	bp   *[]byte
+	buf  []byte
+	rest io.Reader
+}
+
+func (p *prefixReader) Read(b []byte) (int, error) {
+	if p.bp != nil {
+		n := copy(b, p.buf)
+		p.buf = p.buf[n:]
+		if len(p.buf) == 0 {
+			inlineBufs.Put(p.bp)
+			p.bp, p.buf = nil, nil
+		}
+		return n, nil
+	}
+	return p.rest.Read(b)
 }
 
 // PartRef is one data file of a version. File is empty for inline data.

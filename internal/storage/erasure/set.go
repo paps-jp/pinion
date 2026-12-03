@@ -21,6 +21,7 @@
 package erasure
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -409,28 +410,38 @@ func (s *Set) vote(ctx context.Context, path string) fileVote {
 		return err
 	})
 	v.errs = errs
-	counts := map[string]int{}
+	// Group identical contents without copying them (a set has at most 16
+	// drives, and the copies usually all agree): rep is the first drive of
+	// each distinct content, count how many drives hold it.
+	var rep, count []int
 	for p, err := range errs {
 		switch {
 		case err == nil:
 			v.present[p] = true
-			counts[string(v.raws[p])]++
+			g := 0
+			for g < len(rep) && !bytes.Equal(v.raws[rep[g]], v.raws[p]) {
+				g++
+			}
+			if g == len(rep) {
+				rep, count = append(rep, p), append(count, 0)
+			}
+			count[g]++
 		case drive.IsNotFound(err):
 			v.missing++
 		default:
 			v.failed++
 		}
 	}
-	best, bestN := "", 0
-	for c, k := range counts {
-		if k > bestN || k == bestN && c > best {
-			best, bestN = c, k
+	best := -1
+	for g := range rep {
+		if best < 0 || count[g] > count[best] || count[g] == count[best] && bytes.Compare(v.raws[rep[g]], v.raws[rep[best]]) > 0 {
+			best = g
 		}
 	}
-	if bestN > 0 {
-		v.raw = []byte(best)
+	if best >= 0 {
+		v.raw = v.raws[rep[best]]
 		for p := range v.raws {
-			v.have[p] = v.present[p] && string(v.raws[p]) == best
+			v.have[p] = v.present[p] && bytes.Equal(v.raws[p], v.raw)
 		}
 	}
 	return v
