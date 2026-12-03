@@ -11,11 +11,13 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,9 +46,25 @@ type Options struct {
 	Log  *slog.Logger
 	// Backoff is the first retry delay (default 1s, doubling up to 5m).
 	Backoff time.Duration
-	// Shards is the number of ordered queues per target (default 4).
+	// Shards is the number of ordered queues per target, each with one
+	// sender (default 16, at most 256). The versions of a key always go to
+	// the same queue, so they arrive in order.
 	Shards int
+	// QueueLimit is the most tasks kept queued per target (default
+	// 1,000,000). Beyond it new versions are not queued: they stay PENDING
+	// and a resync replicates them later.
+	QueueLimit int
 }
+
+// Defaults and bounds of the queue layout.
+const (
+	DefaultShards     = 16
+	MaxShards         = 256
+	DefaultQueueLimit = 1_000_000
+	legacyShards      = 4 // queues written before the layout file existed
+	layoutFile        = "shards"
+	targetsTTL        = 2 * time.Second
+)
 
 // Task is one queued replication.
 type Task struct {
@@ -72,13 +90,38 @@ type TargetStatus struct {
 	LastErrorTime time.Time `json:"lastErrorTime,omitzero"`
 	// OldestSeconds is the age of the oldest queued task (replication lag).
 	OldestSeconds float64 `json:"oldestSeconds"`
+	// Deferred counts new versions left PENDING because the queue was full.
+	Deferred int64 `json:"deferred"`
+	// Workers is the number of senders of the target.
+	Workers int `json:"workers"`
+	// AvgOpenMs, AvgSendMs and AvgMarkMs are the mean times per replicated
+	// version since the server started: opening the source, sending it to
+	// the target, and recording COMPLETED on the source.
+	AvgOpenMs float64 `json:"avgOpenMs"`
+	AvgSendMs float64 `json:"avgSendMs"`
+	AvgMarkMs float64 `json:"avgMarkMs"`
 }
 
 type counters struct {
-	completed, failed atomic.Int64
-	mu                sync.Mutex
-	lastErr           string
-	lastErrAt         time.Time
+	completed, failed, deferred atomic.Int64
+	// timed versions and the time spent on them (see TargetStatus).
+	timed, openNs, sendNs, markNs atomic.Int64
+	// queued is the number of task files of the target; it is counted from
+	// the disk by prepare and kept current by enqueue and the workers.
+	queued    atomic.Int64
+	ready     atomic.Bool
+	prep      sync.Mutex
+	mu        sync.Mutex
+	lastErr   string
+	lastErrAt time.Time
+	lastFull  time.Time
+	// heads holds the queue time of the task each shard is working on.
+	heads map[int]time.Time
+}
+
+type cachedClient struct {
+	t Target
+	c *client.Client
 }
 
 // Replicator replicates object versions to targets.
@@ -89,6 +132,11 @@ type Replicator struct {
 	wake    map[string]chan struct{} // per target/shard
 	running map[string]bool
 	ctx     context.Context
+	// clients keeps one S3 client per target so connections are reused.
+	clients map[string]cachedClient
+	// cached targets (the store decrypts a file on every read).
+	tgts   []Target
+	tgtsAt time.Time
 }
 
 // New returns a replicator.
@@ -97,12 +145,19 @@ func New(o Options) *Replicator {
 		o.Backoff = time.Second
 	}
 	if o.Shards <= 0 {
-		o.Shards = 4
+		o.Shards = DefaultShards
+	}
+	if o.Shards > MaxShards {
+		o.Shards = MaxShards
+	}
+	if o.QueueLimit <= 0 {
+		o.QueueLimit = DefaultQueueLimit
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Replicator{o: o, stats: map[string]*counters{}, wake: map[string]chan struct{}{}, running: map[string]bool{}}
+	return &Replicator{o: o, stats: map[string]*counters{}, wake: map[string]chan struct{}{}, running: map[string]bool{},
+		clients: map[string]cachedClient{}}
 }
 
 func (r *Replicator) counters(id string) *counters {
@@ -110,23 +165,65 @@ func (r *Replicator) counters(id string) *counters {
 	defer r.mu.Unlock()
 	c, ok := r.stats[id]
 	if !ok {
-		c = &counters{}
+		c = &counters{heads: map[int]time.Time{}}
 		r.stats[id] = c
 	}
 	return c
 }
 
-func (r *Replicator) target(id string) (Target, bool) {
+// targets returns the targets, read from the store at most every
+// targetsTTL (other nodes of a cluster may change them).
+func (r *Replicator) targets() []Target {
+	r.mu.Lock()
+	if !r.tgtsAt.IsZero() && time.Since(r.tgtsAt) < targetsTTL {
+		ts := r.tgts
+		r.mu.Unlock()
+		return ts
+	}
+	r.mu.Unlock()
 	ts, err := r.o.Targets.Targets()
 	if err != nil {
-		return Target{}, false
+		return nil
 	}
-	for _, t := range ts {
+	r.mu.Lock()
+	r.tgts, r.tgtsAt = ts, time.Now()
+	r.mu.Unlock()
+	return ts
+}
+
+func (r *Replicator) forgetTargets() {
+	r.mu.Lock()
+	r.tgtsAt = time.Time{}
+	r.mu.Unlock()
+}
+
+func (r *Replicator) target(id string) (Target, bool) {
+	for _, t := range r.targets() {
 		if t.ID == id {
 			return t, true
 		}
 	}
 	return Target{}, false
+}
+
+// client returns the S3 client of a target, built once and reused until
+// the target changes.
+func (r *Replicator) client(t Target) (*client.Client, error) {
+	t.Created = time.Time{}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.clients[t.ID]; ok {
+		if c.t == t {
+			return c.c, nil
+		}
+		c.c.HTTP.CloseIdleConnections()
+	}
+	cl, err := Client(t)
+	if err != nil {
+		return nil, err
+	}
+	r.clients[t.ID] = cachedClient{t: t, c: cl}
+	return cl, nil
 }
 
 // Client returns an S3 client for a target.
@@ -159,6 +256,10 @@ func (r *Replicator) Wants(ctx context.Context, bucket, key string, tags map[str
 
 // ---------------------------------------------------------------- queue
 
+// The queue of a target is a directory per shard holding one JSON file per
+// task, named by its queue time. A "shards" file records how many shards
+// the directory was written for.
+
 func (r *Replicator) shard(key string) int {
 	h := fnv.New32a()
 	h.Write([]byte(key))
@@ -169,7 +270,93 @@ func (r *Replicator) queueDir(target string, shard int) string {
 	return filepath.Join(r.o.Dir, target, fmt.Sprintf("%02d", shard))
 }
 
+// prepare makes the queue of a target ready for this process: it moves the
+// tasks to their shard when the number of shards changed (so the versions of
+// a key stay in one queue, in order) and counts them. It runs once per
+// target, before any worker of the target starts.
+func (r *Replicator) prepare(target string) *counters {
+	c := r.counters(target)
+	if c.ready.Load() {
+		return c
+	}
+	c.prep.Lock()
+	defer c.prep.Unlock()
+	if c.ready.Load() {
+		return c
+	}
+	dir := filepath.Join(r.o.Dir, target)
+	n, err := r.relayout(dir)
+	if err != nil {
+		r.o.Log.Error("could not prepare the replication queue", "target", target, "err", err)
+	}
+	c.queued.Store(int64(n))
+	c.ready.Store(true)
+	return c
+}
+
+// relayout returns the number of queued tasks under dir after moving every
+// task to the shard its key belongs to with the current number of shards.
+func (r *Replicator) relayout(dir string) (int, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return 0, err
+	}
+	was, recorded := legacyShards, false
+	if raw, err := os.ReadFile(filepath.Join(dir, layoutFile)); err == nil {
+		was, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		recorded = true
+	}
+	subs, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	n, moved := 0, 0
+	for _, sub := range subs {
+		if !sub.IsDir() {
+			continue
+		}
+		sdir := filepath.Join(dir, sub.Name())
+		ents, err := os.ReadDir(sdir)
+		if err != nil {
+			return n, err
+		}
+		for _, e := range ents {
+			path := filepath.Join(sdir, e.Name())
+			if !strings.HasSuffix(e.Name(), ".json") {
+				os.Remove(path) // an unfinished write
+				continue
+			}
+			n++
+			if was == r.o.Shards {
+				continue
+			}
+			var t Task
+			if raw, err := os.ReadFile(path); err != nil || json.Unmarshal(raw, &t) != nil {
+				continue // the worker removes it
+			}
+			want := r.queueDir(t.Target, r.shard(t.Key))
+			if filepath.Clean(want) == filepath.Clean(sdir) {
+				continue
+			}
+			if err := os.MkdirAll(want, 0o700); err != nil {
+				return n, err
+			}
+			if err := os.Rename(path, filepath.Join(want, e.Name())); err != nil {
+				return n, err
+			}
+			moved++
+		}
+	}
+	if moved > 0 {
+		r.o.Log.Info("replication queue moved to the new number of senders", "dir", dir, "from", was, "to", r.o.Shards, "tasks", moved)
+	}
+	if was != r.o.Shards || !recorded {
+		return n, os.WriteFile(filepath.Join(dir, layoutFile), []byte(strconv.Itoa(r.o.Shards)+"\n"), 0o600)
+	}
+	return n, nil
+}
+
 func (r *Replicator) enqueue(t Task) error {
+	c := r.prepare(t.Target)
 	t.Queued = time.Now().UTC()
 	dir := r.queueDir(t.Target, r.shard(t.Key))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -185,6 +372,7 @@ func (r *Replicator) enqueue(t Task) error {
 	if err := os.Rename(filepath.Join(dir, name+".tmp"), filepath.Join(dir, name)); err != nil {
 		return err
 	}
+	c.queued.Add(1)
 	r.kick(t.Target, r.shard(t.Key))
 	return nil
 }
@@ -235,6 +423,7 @@ func (r *Replicator) Start(ctx context.Context) {
 	ents, _ := os.ReadDir(r.o.Dir)
 	for _, e := range ents {
 		if e.IsDir() {
+			r.prepare(e.Name())
 			for s := 0; s < r.o.Shards; s++ {
 				r.kick(e.Name(), s)
 			}
@@ -242,23 +431,47 @@ func (r *Replicator) Start(ctx context.Context) {
 	}
 }
 
+func (c *counters) setHead(shard int, at time.Time) {
+	c.mu.Lock()
+	if at.IsZero() {
+		delete(c.heads, shard)
+	} else {
+		c.heads[shard] = at
+	}
+	c.mu.Unlock()
+}
+
 func (r *Replicator) worker(ctx context.Context, target string, shard int, wake chan struct{}) {
 	dir := r.queueDir(target, shard)
+	c := r.prepare(target)
+	// batch is the part of the queue read from the directory and not yet
+	// done, in order. The directory is read again only when it is used up:
+	// reading it for every task made a long queue slower the longer it got.
+	var batch []string
 	for {
 		wait := time.Minute
 		for {
-			files := listTasks(dir)
-			if len(files) == 0 {
-				break
+			if len(batch) == 0 {
+				if batch = listTasks(dir); len(batch) == 0 {
+					c.setHead(shard, time.Time{})
+					break
+				}
 			}
 			// Strict FIFO per shard keeps the versions of a key in order.
-			path := files[0]
+			path := batch[0]
 			raw, err := os.ReadFile(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				batch = batch[1:] // removed with its target
+				continue
+			}
 			var t Task
 			if err != nil || json.Unmarshal(raw, &t) != nil {
 				os.Remove(path)
+				c.queued.Add(-1)
+				batch = batch[1:]
 				continue
 			}
+			c.setHead(shard, t.Queued)
 			if d := time.Until(t.Next); d > 0 {
 				wait = d
 				break
@@ -267,9 +480,11 @@ func (r *Replicator) worker(ctx context.Context, target string, shard int, wake 
 			if ctx.Err() != nil {
 				return
 			}
-			c := r.counters(target)
 			if err == nil || errors.Is(err, errDrop) {
-				os.Remove(path)
+				if os.Remove(path) == nil {
+					c.queued.Add(-1)
+				}
+				batch = batch[1:]
 				if err == nil {
 					c.completed.Add(1)
 				}
@@ -310,7 +525,7 @@ func (r *Replicator) process(ctx context.Context, t Task) error {
 	if !ok {
 		return fmt.Errorf("%w: target %s no longer exists", errDrop, t.Target)
 	}
-	cl, err := Client(tg)
+	cl, err := r.client(tg)
 	if err != nil {
 		return err
 	}
@@ -324,6 +539,7 @@ func (r *Replicator) process(ctx context.Context, t Task) error {
 		}
 		return err
 	}
+	t0 := time.Now()
 	rd, info, err := r.o.Open(ctx, t.Bucket, t.Key, t.VersionID)
 	if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrVersionNotFound) {
 		return fmt.Errorf("%w: version is gone", errDrop)
@@ -336,6 +552,7 @@ func (r *Replicator) process(ctx context.Context, t Task) error {
 		return err
 	}
 	defer rd.Close()
+	t1 := time.Now()
 	_, err = cl.PutObject(ctx, t.DestBkt, t.Key, rd, info.Size, client.PutOptions{
 		ContentType: info.ContentType, Metadata: info.UserMeta, SysMeta: sysHeaders(info.SysMeta), Tags: info.Tags,
 		Header: http.Header{HeaderReplica: {"1"}},
@@ -343,7 +560,16 @@ func (r *Replicator) process(ctx context.Context, t Task) error {
 	if err != nil {
 		return err
 	}
-	return r.o.Layer.SetReplicationStatus(ctx, t.Bucket, t.Key, t.VersionID, StatusCompleted)
+	t2 := time.Now()
+	if err := r.o.Layer.SetReplicationStatus(ctx, t.Bucket, t.Key, t.VersionID, StatusCompleted); err != nil {
+		return err
+	}
+	c := r.counters(t.Target)
+	c.timed.Add(1)
+	c.openNs.Add(int64(t1.Sub(t0)))
+	c.sendNs.Add(int64(t2.Sub(t1)))
+	c.markNs.Add(int64(time.Since(t2)))
+	return nil
 }
 
 // sysHeaders converts stored system metadata (lowercase) to header names.
@@ -386,9 +612,37 @@ func (r *Replicator) Emit(ctx context.Context, e ext.Event) {
 		return
 	}
 	id, bkt, _ := ParseARN(rule.Destination.Bucket)
+	if !r.KnownTarget(id) {
+		return // a rule kept from another server: nothing to send to until the target is added
+	}
+	if op == "put" && r.full(id) {
+		return // stays PENDING; a resync replicates it later
+	}
 	if err := r.enqueue(Task{Target: id, Bucket: e.Bucket, Key: e.Key, VersionID: e.VersionID, Op: op, DestBkt: bkt}); err != nil {
 		r.o.Log.Error("could not queue a replication", "bucket", e.Bucket, "key", e.Key, "err", err)
 	}
+}
+
+// full reports whether the queue of a target reached QueueLimit, counting
+// the version that is not queued because of it.
+func (r *Replicator) full(target string) bool {
+	c := r.prepare(target)
+	n := c.queued.Load()
+	if n < int64(r.o.QueueLimit) {
+		return false
+	}
+	c.deferred.Add(1)
+	c.mu.Lock()
+	warn := time.Since(c.lastFull) > time.Minute
+	if warn {
+		c.lastFull = time.Now()
+	}
+	c.mu.Unlock()
+	if warn {
+		r.o.Log.Warn("replication queue is full; new versions stay PENDING until a resync", "target", target, "queued", n, "limit", r.o.QueueLimit,
+			"deferred", c.deferred.Load())
+	}
+	return true
 }
 
 // ---------------------------------------------------------------- admin
@@ -398,26 +652,22 @@ func (r *Replicator) Status() []TargetStatus {
 	ts, _ := r.o.Targets.Targets()
 	out := make([]TargetStatus, 0, len(ts))
 	for _, t := range ts {
-		st := TargetStatus{Target: t.Redacted()}
-		c := r.counters(t.ID)
-		st.Completed, st.Failed = c.completed.Load(), c.failed.Load()
+		st := TargetStatus{Target: t.Redacted(), Workers: r.o.Shards}
+		c := r.prepare(t.ID)
+		st.Completed, st.Failed, st.Deferred = c.completed.Load(), c.failed.Load(), c.deferred.Load()
+		st.Queued = int(max(c.queued.Load(), 0))
+		if n := float64(c.timed.Load()); n > 0 {
+			ms := func(ns int64) float64 { return float64(ns) / n / 1e6 }
+			st.AvgOpenMs, st.AvgSendMs, st.AvgMarkMs = ms(c.openNs.Load()), ms(c.sendNs.Load()), ms(c.markNs.Load())
+		}
 		c.mu.Lock()
 		st.LastError, st.LastErrorTime = c.lastErr, c.lastErrAt
-		c.mu.Unlock()
-		for s := 0; s < r.o.Shards; s++ {
-			files := listTasks(r.queueDir(t.ID, s))
-			st.Queued += len(files)
-			if len(files) > 0 {
-				if raw, err := os.ReadFile(files[0]); err == nil {
-					var task Task
-					if json.Unmarshal(raw, &task) == nil {
-						if age := time.Since(task.Queued).Seconds(); age > st.OldestSeconds {
-							st.OldestSeconds = age
-						}
-					}
-				}
+		for _, at := range c.heads {
+			if age := time.Since(at).Seconds(); st.Queued > 0 && age > st.OldestSeconds {
+				st.OldestSeconds = age
 			}
 		}
+		c.mu.Unlock()
 		out = append(out, st)
 	}
 	return out
@@ -492,7 +742,7 @@ func (r *Replicator) Verify(ctx context.Context, bucket string, fn func(storage.
 				return fmt.Errorf("unknown target %s", id)
 			}
 			var err error
-			if cl, err = Client(tg); err != nil {
+			if cl, err = r.client(tg); err != nil {
 				return err
 			}
 			clients[id] = cl
@@ -564,6 +814,7 @@ func (r *Replicator) AddTarget(ctx context.Context, t Target) error {
 			out = append(out, o)
 		}
 	}
+	defer r.forgetTargets()
 	return r.o.Targets.SaveTargets(append(out, t))
 }
 
@@ -588,5 +839,12 @@ func (r *Replicator) RemoveTarget(id string) error {
 	if err := r.o.Targets.SaveTargets(out); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(r.o.Dir, id))
+	r.forgetTargets()
+	c := r.counters(id)
+	c.prep.Lock()
+	defer c.prep.Unlock()
+	err = os.RemoveAll(filepath.Join(r.o.Dir, id))
+	c.queued.Store(0)
+	c.ready.Store(false)
+	return err
 }

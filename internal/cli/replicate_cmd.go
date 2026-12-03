@@ -206,6 +206,12 @@ func (a *App) replicateStatus(alias string) error {
 	for _, t := range out.Targets {
 		lag := time.Duration(t.OldestSeconds * float64(time.Second)).Round(time.Second)
 		fmt.Fprintf(a.Stdout, "%-22s %-36s %-8d %-10d %-8d %s\n", t.ID, t.Endpoint+"/"+t.Bucket, t.Queued, t.Completed, t.Failed, lag)
+		if t.AvgSendMs > 0 {
+			fmt.Fprintf(a.Stdout, "  %d senders; per version: open %.0f ms, send %.0f ms, mark %.0f ms\n", t.Workers, t.AvgOpenMs, t.AvgSendMs, t.AvgMarkMs)
+		}
+		if t.Deferred > 0 {
+			fmt.Fprintf(a.Stdout, "  %d version(s) left PENDING while the queue was full; copy them with: pinion replicate resync %s/BUCKET\n", t.Deferred, name)
+		}
 		if t.LastError != "" {
 			fmt.Fprintf(a.Stdout, "  last error: %s\n", t.LastError)
 		}

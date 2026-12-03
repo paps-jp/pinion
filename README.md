@@ -181,7 +181,7 @@ pinion status local                          # show the protection level and the
   pinion verify --replica local/prod                                   # compare with the replica
   ```
 
-  Supports S3 Put, Get and DeleteBucketReplication (filtering by prefix and tags, replicating delete markers) and `x-amz-replication-status` (PENDING, COMPLETED, FAILED, REPLICA). Target credentials are stored encrypted with the root secret. The queue is kept on disk, so sending resumes after a restart. While a target is down, retries continue, and the lag and failure count are also visible in the metrics (`pinion_replication_*`). With several drives (protection level 1 or higher), enabling the trash and replication on every bucket gives protection level 3, and also using Object Lock gives protection level 4.
+  Supports S3 Put, Get and DeleteBucketReplication (filtering by prefix and tags, replicating delete markers) and `x-amz-replication-status` (PENDING, COMPLETED, FAILED, REPLICA). Target credentials are stored encrypted with the root secret. The queue is kept on disk, so sending resumes after a restart. Each target has 16 senders (`PINION_REPLICATION_WORKERS`); the versions of one key always use the same sender, so they arrive in order. While a target is down, retries continue, and the lag and failure count are also visible in the metrics (`pinion_replication_*`). With several drives (protection level 1 or higher), enabling the trash and replication on every bucket gives protection level 3, and also using Object Lock gives protection level 4.
 - **Server-side encryption (SSE)**: creates a separate key for each object and stores the data encrypted with AES-256-GCM in 64 KiB chunks (range reads are supported).
 
   ```sh

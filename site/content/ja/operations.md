@@ -486,6 +486,8 @@ pinion quota clear local/uploads               # 上限をなくす
 | `PINION_KMS_SECRET_KEY` | なし | SSE のマスター鍵（`名前:32 バイトの base64`）。全ノードで同じ値（[暗号化](/encryption/)） |
 | `PINION_FSYNC` | 開発モード以外はオン | `1` / `0` で fsync を強制的にオン・オフします |
 | `PINION_SCANNER_INTERVAL` | `1h` | ライフサイクルの走査の間隔 |
+| `PINION_REPLICATION_WORKERS` | `16` | レプリケーションの送り先ごとの送信の並列数（1〜256）。同じキーのバージョンは必ず同じ送り手を通ります |
+| `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | 送り先ごとに待ち行列へ置く件数の上限。超えた分は `PENDING` のまま残り、`pinion replicate resync` で送ります |
 | `PINION_PROMETHEUS_TOKEN`、`PINION_PROMETHEUS_AUTH_TYPE` | なし | メトリクスの認証 |
 | `PINION_LOG_FORMAT` | テキスト | `json` で JSON のログ |
 | `PINION_IDENTITY_OPENID_*` | なし | OpenID Connect（[ユーザーと権限](/iam/)） |

@@ -82,6 +82,12 @@ type Config struct {
 	AllowInsecureSSEC bool
 	// ReplicationBackoff is the first replication retry delay (tests).
 	ReplicationBackoff time.Duration
+	// ReplicationWorkers is the number of senders per replication target
+	// (0: replication.DefaultShards).
+	ReplicationWorkers int
+	// ReplicationQueueLimit is the most replications kept queued per target
+	// (0: replication.DefaultQueueLimit).
+	ReplicationQueueLimit int
 	// Telemetry exports OpenTelemetry traces, metrics and logs (optional).
 	Telemetry *otel.Telemetry
 	// OIDC enables AssumeRoleWithWebIdentity (optional).
@@ -380,7 +386,8 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		_, _ = tstore.Targets() // re-encrypts targets sealed with the old root password
 	}
 	repl := replication.New(replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
-		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff})
+		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff,
+		Shards: cfg.ReplicationWorkers, QueueLimit: cfg.ReplicationQueueLimit})
 	h.Replication = repl
 	h.Telemetry = cfg.Telemetry
 	if cfg.OIDC != nil {
