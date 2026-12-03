@@ -4,9 +4,12 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/replication"
@@ -18,16 +21,19 @@ type ReplicationAdmin interface {
 	Status() []replication.TargetStatus
 	AddTarget(ctx context.Context, t replication.Target) error
 	RemoveTarget(id string) error
-	Resync(ctx context.Context, bucket string, all bool) (int, error)
+	Resync(ctx context.Context, bucket string, o replication.ResyncOptions, wait time.Duration) (replication.ResyncStatus, error)
+	StopResync(bucket string) (replication.ResyncStatus, error)
+	Resyncs() []replication.ResyncStatus
 	Verify(ctx context.Context, bucket string, fn func(storage.HealItem)) error
 }
 
 // replication serves:
 //
-//	GET    /replication/targets           targets with their queue status (secrets redacted)
+//	GET    /replication/targets           targets with their queue status (secrets redacted) and the resyncs
 //	POST   /replication/targets           add a target {id, endpoint, bucket, accessKey, secretKey, region, insecure, ca}
 //	DELETE /replication/targets/ID        remove a target
-//	POST   /replication/resync?bucket=&all=1
+//	POST   /replication/resync?bucket=    start a resync; all=1, prefix=, since=RFC 3339, status=pending,failed, wait=SECONDS
+//	DELETE /replication/resync?bucket=    stop the running resync
 //	POST   /replication/verify?bucket=    compare with the replicas (a job: poll GET /heal)
 func (h *Handler) replication(w http.ResponseWriter, r *http.Request, id iam.Identity, name string, body io.Reader) error {
 	if err := h.allow(id, "admin:Replication"); err != nil {
@@ -39,7 +45,7 @@ func (h *Handler) replication(w http.ResponseWriter, r *http.Request, id iam.Ide
 	m := r.Method
 	switch {
 	case name == "targets" && m == http.MethodGet, name == "status" && m == http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"targets": h.Replication.Status()})
+		writeJSON(w, http.StatusOK, map[string]any{"targets": h.Replication.Status(), "resyncs": h.Replication.Resyncs()})
 		return nil
 	case name == "targets" && m == http.MethodPost:
 		var t replication.Target
@@ -58,12 +64,44 @@ func (h *Handler) replication(w http.ResponseWriter, r *http.Request, id iam.Ide
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	case name == "resync" && m == http.MethodPost:
-		b := r.URL.Query().Get("bucket")
-		n, err := h.Replication.Resync(r.Context(), b, r.URL.Query().Get("all") == "1")
-		if err != nil {
-			return errf(http.StatusBadRequest, "InvalidRequest", "The bucket needs a replication configuration (`pinion replicate add`).", "%v", err)
+		q := r.URL.Query()
+		b := q.Get("bucket")
+		o := replication.ResyncOptions{All: q.Get("all") == "1", Prefix: q.Get("prefix")}
+		var err error
+		if v := q.Get("since"); v != "" {
+			if o.Since, err = time.Parse(time.RFC3339, v); err != nil {
+				return errf(http.StatusBadRequest, "InvalidRequest", "", "since: expected an RFC 3339 time such as 2026-01-31T00:00:00Z")
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"bucket": b, "queued": n})
+		if o.Status, err = replication.ParseStatuses(q.Get("status")); err != nil {
+			return errf(http.StatusBadRequest, "InvalidRequest", "", "status: %v", err)
+		}
+		// A short resync answers with its result as it always did; a long
+		// one keeps running and the answer says so (state "running").
+		wait := resyncWait
+		if v := q.Get("wait"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 || n > 3600 {
+				return errf(http.StatusBadRequest, "InvalidRequest", "", "wait: expected a number of seconds from 0 to 3600")
+			}
+			wait = time.Duration(n) * time.Second
+		}
+		st, err := h.Replication.Resync(r.Context(), b, o, wait)
+		if errors.Is(err, replication.ErrResyncRunning) {
+			return errf(http.StatusConflict, "ResyncRunning", "Follow it with `pinion replicate status`, or stop it with `pinion replicate resync ALIAS/BUCKET --stop`.", "a resync of bucket %s is already running", b)
+		}
+		if err != nil {
+			return errf(http.StatusBadRequest, "InvalidRequest", "The bucket needs a replication configuration with a registered target (`pinion replicate add`).", "%v", err)
+		}
+		writeJSON(w, http.StatusOK, st)
+		return nil
+	case name == "resync" && m == http.MethodDelete:
+		b := r.URL.Query().Get("bucket")
+		st, err := h.Replication.StopResync(b)
+		if err != nil {
+			return errf(http.StatusNotFound, "NotFound", "", "no resync of bucket %s is running", b)
+		}
+		writeJSON(w, http.StatusOK, st)
 		return nil
 	case name == "verify" && m == http.MethodPost:
 		b := r.URL.Query().Get("bucket")
@@ -81,3 +119,7 @@ func (h *Handler) replication(w http.ResponseWriter, r *http.Request, id iam.Ide
 	}
 	return errf(http.StatusNotFound, "NotFound", "", "no such replication endpoint")
 }
+
+// resyncWait is how long POST /replication/resync waits for the resync to
+// finish before it answers that it is still running.
+const resyncWait = 5 * time.Second

@@ -385,9 +385,16 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	if cfg.RootPasswordOld != "" {
 		_, _ = tstore.Targets() // re-encrypts targets sealed with the old root password
 	}
-	repl := replication.New(replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
+	ropts := replication.Options{Layer: layer, Targets: tstore, Open: h.OpenPlain, Log: cfg.Log,
 		Dir: filepath.Join(root, ".pinion.sys", "replication"), Backoff: cfg.ReplicationBackoff,
-		Shards: cfg.ReplicationWorkers, QueueLimit: cfg.ReplicationQueueLimit})
+		Shards: cfg.ReplicationWorkers, QueueLimit: cfg.ReplicationQueueLimit}
+	if lay.takeover != nil {
+		// A resync looks only at the keys Pinion holds. Listing the MinIO
+		// keys would walk the whole deployment, and marking one of them
+		// copies it into the Pinion set.
+		ropts.ListContext = overlay.UpperOnly
+	}
+	repl := replication.New(ropts)
 	h.Replication = repl
 	h.Telemetry = cfg.Telemetry
 	if cfg.OIDC != nil {
@@ -839,6 +846,7 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 		w.Gauge("pinion_replication_lag_seconds", "Age of the oldest queued replication.", rs.OldestSeconds, "target", rs.ID)
 		w.Counter("pinion_replication_completed_total", "Versions replicated.", float64(rs.Completed), "target", rs.ID)
 		w.Counter("pinion_replication_failed_total", "Failed replication attempts.", float64(rs.Failed), "target", rs.ID)
+		w.Gauge("pinion_replication_retrying", "Queued versions set aside after a failure.", float64(rs.Retrying), "target", rs.ID)
 	}
 	t := in.Scanner.Totals()
 	w.Counter("pinion_lifecycle_expired_objects_total", "Current versions expired by lifecycle rules.", float64(t.ExpiredObjects))

@@ -32,11 +32,24 @@ type replStatus struct {
 		Queued    int     `json:"queued"`
 		Completed int64   `json:"completed"`
 		Deferred  int64   `json:"deferred"`
+		Retrying  int     `json:"retrying"`
 		Workers   int     `json:"workers"`
 		AvgOpenMs float64 `json:"avgOpenMs"`
 		AvgSendMs float64 `json:"avgSendMs"`
 		AvgMarkMs float64 `json:"avgMarkMs"`
 	} `json:"targets"`
+	Resyncs []replResync `json:"resyncs"`
+}
+
+// replResync is the answer of POST /replication/resync and an entry of
+// "resyncs" in the status.
+type replResync struct {
+	Bucket  string `json:"bucket"`
+	State   string `json:"state"`
+	Scanned int64  `json:"scanned"`
+	Queued  int64  `json:"queued"`
+	After   string `json:"after"`
+	Error   string `json:"error"`
 }
 
 // slowDest is a destination that takes a fixed time for every object write
@@ -45,8 +58,13 @@ type slowDest struct {
 	h     http.Handler
 	delay time.Duration
 	// gate, when set, holds object writes until it is closed.
-	gate     chan struct{}
-	down     atomic.Bool
+	gate chan struct{}
+	down atomic.Bool
+	// failKey, when set to a string, fails the writes of keys that contain
+	// it (the destination works for every other key).
+	failKey atomic.Value
+	// refused counts the object writes answered with an error.
+	refused  atomic.Int64
 	inFlight atomic.Int32
 	maxSeen  atomic.Int32
 	puts     atomic.Int64
@@ -54,11 +72,20 @@ type slowDest struct {
 }
 
 func (d *slowDest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	put := r.Method == http.MethodPut && strings.Count(strings.Trim(r.URL.Path, "/"), "/") >= 1
 	if d.down.Load() {
+		if put {
+			d.refused.Add(1)
+		}
 		http.Error(w, "down", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method == http.MethodPut && strings.Count(strings.Trim(r.URL.Path, "/"), "/") >= 1 {
+	if k, _ := d.failKey.Load().(string); put && k != "" && strings.Contains(r.URL.Path, k) {
+		d.refused.Add(1)
+		http.Error(w, "refused", http.StatusInternalServerError)
+		return
+	}
+	if put {
 		n := d.inFlight.Add(1)
 		for {
 			m := d.maxSeen.Load()
@@ -107,25 +134,12 @@ func replPairTB(t testing.TB, ctx context.Context, d *slowDest, cfg server.Confi
 	}
 
 	dir := t.TempDir()
-	cfg.Drives, cfg.RootUser, cfg.RootPassword, cfg.Region, cfg.Log = []string{dir}, testAK, testSK, "us-east-1", quiet
-	cfg.ReplicationBackoff = 50 * time.Millisecond
-	src, err := server.New(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src.Start(ctx)
-	ts := httptest.NewServer(src.Handler)
-	t.Cleanup(ts.Close)
-	c := userClient(ts.URL, testAK, testSK)
+	_, c, adm := startSource(t, ctx, dir, cfg)
 	if _, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("prod")}); err != nil {
 		t.Fatal(err)
 	}
 	c.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String("prod"),
 		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}})
-	adm, err := client.New(ts.URL, testAK, testSK, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := adm.Admin(ctx, http.MethodPost, "/replication/targets", nil, map[string]any{
 		"id": "dr-site", "endpoint": dst.URL, "bucket": "offsite", "accessKey": "dstadmin", "secretKey": "dstpassword1"}, nil); err != nil {
 		t.Fatal(err)
@@ -141,11 +155,33 @@ func replPairTB(t testing.TB, ctx context.Context, d *slowDest, cfg server.Confi
 	return c, dc, adm, dir
 }
 
+// startSource starts a single-drive source on dir (a new one, or one a
+// stopped server left) and returns it with an S3 and an admin client.
+func startSource(t testing.TB, ctx context.Context, dir string, cfg server.Config) (*server.Instance, *s3.Client, *client.Client) {
+	t.Helper()
+	cfg.Drives, cfg.RootUser, cfg.RootPassword, cfg.Region = []string{dir}, testAK, testSK, "us-east-1"
+	cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg.ReplicationBackoff = 50 * time.Millisecond
+	src, err := server.New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Start(ctx)
+	ts := httptest.NewServer(src.Handler)
+	t.Cleanup(ts.Close)
+	adm, err := client.New(ts.URL, testAK, testSK, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src, userClient(ts.URL, testAK, testSK), adm
+}
+
 func targetStatus(t *testing.T, adm *client.Client) (st struct {
 	Queued              int
 	Completed, Deferred int64
 	Workers             int
 	AvgSendMs           float64
+	Retrying            int
 }) {
 	t.Helper()
 	var out replStatus
@@ -153,7 +189,7 @@ func targetStatus(t *testing.T, adm *client.Client) (st struct {
 		t.Fatalf("replication status: %+v %v", out, err)
 	}
 	x := out.Targets[0]
-	st.Queued, st.Completed, st.Deferred, st.Workers, st.AvgSendMs = x.Queued, x.Completed, x.Deferred, x.Workers, x.AvgSendMs
+	st.Queued, st.Completed, st.Deferred, st.Workers, st.AvgSendMs, st.Retrying = x.Queued, x.Completed, x.Deferred, x.Workers, x.AvgSendMs, x.Retrying
 	return st
 }
 
