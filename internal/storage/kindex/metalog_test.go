@@ -356,7 +356,9 @@ func TestMetaLogConcurrent(t *testing.T) {
 	want := map[string][]byte{}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
+	ckDone := make(chan struct{})
 	go func() {
+		defer close(ckDone)
 		for {
 			select {
 			case <-stop:
@@ -408,6 +410,7 @@ func TestMetaLogConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	close(stop)
+	<-ckDone // no checkpoint of x may run while y replays the same files
 	checkStore(t, x, s, want, "live")
 	x.closeWALForTest()
 	s.crash()
