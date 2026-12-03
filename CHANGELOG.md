@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A server that may not open its own files now stops at startup with the cause and the fix. Data written by a server that ran as root, served by the official image (which runs as UID 65532), made the single-drive backend take the unreadable key index for a damaged one and rescan every key of the bucket to rebuild it, hours for hundreds of millions of keys, before failing the same way. A permission error on the index is now reported at once, and the message names the file, its owner and the server's user, and suggests `docker run --user 0:0` or `chown -R 65532:65532` on the data directory.
+
 ## v1.0.0-rc.12
 
 - Small objects are stored inside their metadata (`meta.json`) instead of in a data file: up to 32 KiB on a single drive and on sets of up to 4 drives, 128 KiB ÷ the drives of a set on wider sets (at least 4 KiB). A write then creates one file per drive instead of two and fsyncs half as often, and a read opens no data file. On an erasure set every drive keeps a full copy inside `meta.json`, so healing and the comparison of the copies cover the data as they already covered the metadata; a CRC-32C detects damage on a single drive. A key keeps at most 1 MiB of inline data over all its versions; further versions go to data files. `PINION_INLINE_MAX` sets the limit (`16KiB`, up to `1MiB`), and `0` turns it off. Metadata with inline data is `meta.json` v3, which older builds refuse to read; metadata without it stays v2. In a distributed deployment, set `PINION_INLINE_MAX=0` until every node runs this version.

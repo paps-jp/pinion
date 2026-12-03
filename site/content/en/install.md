@@ -224,6 +224,8 @@ docker run -d --name pinion -p 9000:9000 -p 9001:9001 \
 
 Named volumes take the owner of `/data` from the image, so they need no extra step.
 
+Data written by a server that ran as root (the binary started by root, or a container started with `--user 0:0`) cannot be opened by the image's user. The server then stops at startup with `permission denied`, names the file and its owner, and suggests the two fixes: start the container as the owner of the data (`--user 0:0`), or stop it and give the data to UID 65532 (`sudo chown -R 65532:65532 /srv/pinion/data`).
+
 ### Development and tests
 
 With `--dev`, the credentials are fixed to `pinionadmin` / `pinionadmin` and fsync (forcing writes to disk) is skipped for speed. In CI, `PINION_BUCKETS` creates buckets at startup.

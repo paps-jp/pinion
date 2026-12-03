@@ -1010,6 +1010,12 @@ func (s *Set) openIndex(bucket string) (*kindex.Index, error) {
 	if err == nil {
 		return idx, nil
 	}
+	if errors.Is(err, fs.ErrPermission) {
+		// Not damage: the server may not open its own files (for example
+		// data written as root, served by a non-root container). Rebuilding
+		// would rescan every key of the bucket and fail the same way.
+		return nil, fmt.Errorf("open the key index of bucket %s: %w", bucket, err)
+	}
 	if !errors.Is(err, kindex.ErrNoIndex) {
 		fmt.Fprintf(os.Stderr, "pinion: rebuilding the key index of bucket %s: %v\n", bucket, err)
 	}
