@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A server that may not open its own files now stops at startup with the cause and the fix. Data written by a server that ran as root, served by the official image (which runs as UID 65532), made the single-drive backend take the unreadable key index for a damaged one and rescan every key of the bucket to rebuild it, hours for hundreds of millions of keys, before failing the same way. A permission error on the index is now reported at once, and the message names the file, its owner and the server's user, and suggests `docker run --user 0:0` or `chown -R 65532:65532` on the data directory.
+- `GET /pools` of the admin API (`pinion pool status`) no longer reads the progress of a running decommission while the decommission updates it (a data race that could report torn values).
 
 ## v1.0.0-rc.12
 
