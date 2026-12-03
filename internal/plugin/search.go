@@ -88,9 +88,10 @@ func (t *TextSearch) Search(ctx context.Context, req SearchTextRequest) (SearchT
 	return r, nil
 }
 
-// IndexStatus returns the state of the plugin's indexes (bucket "" for all).
-func (t *TextSearch) IndexStatus(ctx context.Context, bucket string) ([]BucketIndexStatus, error) {
-	out, err := t.call(ctx, "IndexStatus", (&IndexStatusRequest{Bucket: bucket}).Marshal())
+// IndexStatus returns the state of the plugin's indexes (req.Bucket "" for
+// all).
+func (t *TextSearch) IndexStatus(ctx context.Context, req IndexStatusRequest) ([]BucketIndexStatus, error) {
+	out, err := t.call(ctx, "IndexStatus", req.Marshal())
 	if err != nil {
 		return nil, err
 	}

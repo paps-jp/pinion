@@ -78,7 +78,7 @@ type retryPlugin struct {
 	sent chan []string
 }
 
-func (p *retryPlugin) IndexStatus(context.Context, string) ([]plugin.BucketIndexStatus, error) {
+func (p *retryPlugin) IndexStatus(context.Context, plugin.IndexStatusRequest) ([]plugin.BucketIndexStatus, error) {
 	return []plugin.BucketIndexStatus{{Bucket: "docs", BackfillDone: true, Retry: 3}}, nil
 }
 

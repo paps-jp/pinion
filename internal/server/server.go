@@ -432,6 +432,10 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 			}
 			return nil
 		}}
+		if keys != nil {
+			in.Text.KMS = keys
+		}
+		in.Text.ExternalKMS = cfg.KMSPlugin != ""
 		notifyTargets = append(notifyTargets, in.Text.Target())
 		if cfg.KMSPlugin != "" {
 			k, err := pm.KMS(cfg.KMSPlugin)

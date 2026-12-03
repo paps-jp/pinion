@@ -59,6 +59,9 @@ type IndexRequest struct {
 	BackfillBucket string
 	BackfillAfter  string
 	BackfillDone   bool
+	// IndexKeys holds the index key of every bucket of the request whose
+	// index is to be encrypted (see SearchTextRequest.IndexKey).
+	IndexKeys map[string][]byte
 	// Settings is the bucket's text search settings (JSON): {"bundles":
 	// [...]} names the objects that are bundles of documents.
 	Settings string
@@ -84,6 +87,11 @@ type SearchTextRequest struct {
 	PerObject        int  // documents of a bundle per object (0: 10)
 	Dedupe           bool // keep the newest bundle document of a key
 	PerGroup         int  // bundle documents kept per group, best first (0: no limit)
+	// IndexKey is set when Pinion encrypts the bucket's index (its objects
+	// are encrypted by default): 32 bytes to encrypt everything the plugin
+	// writes about the bucket. It is the bucket's: an index made with
+	// another key, or plain, must not be used. Keep it in memory only.
+	IndexKey []byte
 }
 
 // DocumentHit is a document of a bundle that holds the term.
@@ -106,7 +114,8 @@ type CountRequest struct {
 	By                       []string // "day", "group"
 	TZ                       string   // IANA time zone of the days ("": UTC)
 	Limit                    int
-	Dedupe                   bool // count a document key once in each row
+	Dedupe                   bool   // count a document key once in each row
+	IndexKey                 []byte // see SearchTextRequest.IndexKey
 }
 
 // CountRow is a count of documents.
@@ -155,7 +164,10 @@ type SearchTextResponse struct {
 }
 
 // IndexStatusRequest asks for one bucket ("" for all).
-type IndexStatusRequest struct{ Bucket string }
+type IndexStatusRequest struct {
+	Bucket    string
+	IndexKeys map[string][]byte // see IndexRequest.IndexKeys
+}
 
 // SkipCount counts objects not indexed for one reason.
 type SkipCount struct {
@@ -187,6 +199,7 @@ type ListSkippedRequest struct {
 	RetryOnly      bool
 	After          string
 	Limit          int
+	IndexKey       []byte // see SearchTextRequest.IndexKey
 }
 
 // SkippedObject is an object that is not indexed.
@@ -206,6 +219,7 @@ func (r *ListSkippedRequest) Marshal() []byte {
 	e.bool(3, r.RetryOnly)
 	e.str(4, r.After)
 	e.int(5, int64(r.Limit))
+	e.bytes(6, r.IndexKey)
 	return e.b
 }
 
@@ -223,6 +237,8 @@ func (r *ListSkippedRequest) Unmarshal(b []byte) error {
 			r.After = string(f.b)
 		case 5:
 			r.Limit = int(int32(f.u))
+		case 6:
+			r.IndexKey = clone(f.b)
 		}
 		return nil
 	})
@@ -332,6 +348,7 @@ func (r *IndexRequest) Marshal() []byte {
 	e.str(4, r.BackfillAfter)
 	e.bool(5, r.BackfillDone)
 	e.str(6, r.Settings)
+	e.bytesMap(7, r.IndexKeys)
 	return e.b
 }
 
@@ -355,6 +372,8 @@ func (r *IndexRequest) Unmarshal(b []byte) error {
 			r.BackfillDone = f.u != 0
 		case 6:
 			r.Settings = string(f.b)
+		case 7:
+			return bytesMapEntry(f.b, &r.IndexKeys)
 		}
 		return nil
 	})
@@ -395,6 +414,7 @@ func (r *SearchTextRequest) Marshal() []byte {
 	e.int(11, int64(r.PerObject))
 	e.bool(12, r.Dedupe)
 	e.int(13, int64(r.PerGroup))
+	e.bytes(14, r.IndexKey)
 	return e.b
 }
 
@@ -428,6 +448,8 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.Dedupe = f.u != 0
 		case 13:
 			r.PerGroup = int(int32(f.u))
+		case 14:
+			r.IndexKey = clone(f.b)
 		}
 		return nil
 	})
@@ -546,6 +568,7 @@ func (r *CountRequest) Marshal() []byte {
 	e.str(7, r.TZ)
 	e.int(8, int64(r.Limit))
 	e.bool(9, r.Dedupe)
+	e.bytes(10, r.IndexKey)
 	return e.b
 }
 
@@ -571,6 +594,8 @@ func (r *CountRequest) Unmarshal(b []byte) error {
 			r.Limit = int(int32(f.u))
 		case 9:
 			r.Dedupe = f.u != 0
+		case 10:
+			r.IndexKey = clone(f.b)
 		}
 		return nil
 	})
@@ -697,14 +722,18 @@ func (r *SearchTextResponse) Unmarshal(b []byte) error {
 func (r *IndexStatusRequest) Marshal() []byte {
 	e := &encoder{}
 	e.str(1, r.Bucket)
+	e.bytesMap(2, r.IndexKeys)
 	return e.b
 }
 
 // Unmarshal decodes the message.
 func (r *IndexStatusRequest) Unmarshal(b []byte) error {
 	return decode(b, func(f field) error {
-		if f.num == 1 {
+		switch f.num {
+		case 1:
 			r.Bucket = string(f.b)
+		case 2:
+			return bytesMapEntry(f.b, &r.IndexKeys)
 		}
 		return nil
 	})

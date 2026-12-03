@@ -101,6 +101,40 @@ func putMap(e *proto.Encoder, num int, m map[string]string) {
 	}
 }
 
+// putBytesMap encodes a map<string, bytes> field.
+func putBytesMap(e *proto.Encoder, num int, m map[string][]byte) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		e.Message(num, func(x *proto.Encoder) {
+			x.String(1, k)
+			x.BytesField(2, m[k])
+		})
+	}
+}
+
+func getBytesMapEntry(b []byte, m *map[string][]byte) error {
+	var k string
+	var v []byte
+	err := proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			k = f.String()
+		case 2:
+			v = cloneBytes(f.B)
+		}
+		return nil
+	})
+	if *m == nil {
+		*m = map[string][]byte{}
+	}
+	(*m)[k] = v
+	return err
+}
+
 func getMapEntry(b []byte, m *map[string]string) error {
 	var k, v string
 	err := proto.Decode(b, func(f proto.Field) error {

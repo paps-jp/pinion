@@ -24,6 +24,9 @@ type IndexRequest struct {
 	BackfillDone   bool
 	// Settings is the bucket's text search settings (JSON).
 	Settings string
+	// IndexKeys holds the index key of every bucket of the request whose
+	// index is encrypted (see SearchTextRequest.IndexKey).
+	IndexKeys map[string][]byte
 }
 
 // IndexResponse is IndexObjects' output.
@@ -49,6 +52,10 @@ type SearchTextRequest struct {
 	// PerGroup bounds the bundle documents kept per group, best first
 	// (0: no limit).
 	PerGroup int
+	// IndexKey encrypts the bucket's index (32 bytes; none: a plain
+	// index). It is the bucket's: an index made with another key, or
+	// plain, is rebuilt. Keep it in memory only.
+	IndexKey []byte
 }
 
 // DocumentHit is a document of a bundle that holds the term.
@@ -72,6 +79,10 @@ type CountRequest struct {
 	Limit                    int
 	// Dedupe counts a document key once in each row.
 	Dedupe bool
+	// IndexKey encrypts the bucket's index (32 bytes; none: a plain
+	// index). It is the bucket's: an index made with another key, or
+	// plain, is rebuilt. Keep it in memory only.
+	IndexKey []byte
 }
 
 // CountRow is a count of documents.
@@ -122,7 +133,12 @@ type SearchTextResponse struct {
 }
 
 // IndexStatusRequest is IndexStatus' input.
-type IndexStatusRequest struct{ Bucket string }
+type IndexStatusRequest struct {
+	Bucket string
+	// IndexKeys holds the index key of every bucket of the request whose
+	// index is encrypted (see SearchTextRequest.IndexKey).
+	IndexKeys map[string][]byte
+}
 
 // SkipCount counts objects not indexed for one reason.
 type SkipCount struct {
@@ -154,6 +170,10 @@ type ListSkippedRequest struct {
 	RetryOnly      bool
 	After          string
 	Limit          int
+	// IndexKey encrypts the bucket's index (32 bytes; none: a plain
+	// index). It is the bucket's: an index made with another key, or
+	// plain, is rebuilt. Keep it in memory only.
+	IndexKey []byte
 }
 
 // SkippedObject is an object that is not indexed.
@@ -173,6 +193,7 @@ func (r *ListSkippedRequest) Marshal() []byte {
 	e.Bool(3, r.RetryOnly)
 	e.String(4, r.After)
 	e.Int64(5, int64(r.Limit))
+	e.BytesField(6, r.IndexKey)
 	return e.Bytes()
 }
 
@@ -190,6 +211,8 @@ func (r *ListSkippedRequest) Unmarshal(b []byte) error {
 			r.After = f.String()
 		case 5:
 			r.Limit = int(int32(f.U))
+		case 6:
+			r.IndexKey = cloneBytes(f.B)
 		}
 		return nil
 	})
@@ -297,6 +320,7 @@ func (r *IndexRequest) Marshal() []byte {
 	e.String(4, r.BackfillAfter)
 	e.Bool(5, r.BackfillDone)
 	e.String(6, r.Settings)
+	putBytesMap(e, 7, r.IndexKeys)
 	return e.Bytes()
 }
 
@@ -320,6 +344,8 @@ func (r *IndexRequest) Unmarshal(b []byte) error {
 			r.BackfillDone = f.Bool()
 		case 6:
 			r.Settings = f.String()
+		case 7:
+			return getBytesMapEntry(f.B, &r.IndexKeys)
 		}
 		return nil
 	})
@@ -360,6 +386,7 @@ func (r *SearchTextRequest) Marshal() []byte {
 	e.Int64(11, int64(r.PerObject))
 	e.Bool(12, r.Dedupe)
 	e.Int64(13, int64(r.PerGroup))
+	e.BytesField(14, r.IndexKey)
 	return e.Bytes()
 }
 
@@ -393,6 +420,8 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.Dedupe = f.Bool()
 		case 13:
 			r.PerGroup = int(int32(f.U))
+		case 14:
+			r.IndexKey = cloneBytes(f.B)
 		}
 		return nil
 	})
@@ -511,6 +540,7 @@ func (r *CountRequest) Marshal() []byte {
 	e.String(7, r.TZ)
 	e.Int64(8, int64(r.Limit))
 	e.Bool(9, r.Dedupe)
+	e.BytesField(10, r.IndexKey)
 	return e.Bytes()
 }
 
@@ -536,6 +566,8 @@ func (r *CountRequest) Unmarshal(b []byte) error {
 			r.Limit = int(int32(f.U))
 		case 9:
 			r.Dedupe = f.Bool()
+		case 10:
+			r.IndexKey = cloneBytes(f.B)
 		}
 		return nil
 	})
@@ -662,14 +694,18 @@ func (r *SearchTextResponse) Unmarshal(b []byte) error {
 func (r *IndexStatusRequest) Marshal() []byte {
 	e := proto.NewEncoder(16)
 	e.String(1, r.Bucket)
+	putBytesMap(e, 2, r.IndexKeys)
 	return e.Bytes()
 }
 
 // Unmarshal decodes the message.
 func (r *IndexStatusRequest) Unmarshal(b []byte) error {
 	return proto.Decode(b, func(f proto.Field) error {
-		if f.Num == 1 {
+		switch f.Num {
+		case 1:
 			r.Bucket = f.String()
+		case 2:
+			return getBytesMapEntry(f.B, &r.IndexKeys)
 		}
 		return nil
 	})

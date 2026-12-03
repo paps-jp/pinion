@@ -72,7 +72,7 @@ type Plugin interface {
 	Name() string
 	Index(ctx context.Context, req plugin.IndexRequest) error
 	Search(ctx context.Context, req plugin.SearchTextRequest) (plugin.SearchTextResponse, error)
-	IndexStatus(ctx context.Context, bucket string) ([]plugin.BucketIndexStatus, error)
+	IndexStatus(ctx context.Context, req plugin.IndexStatusRequest) ([]plugin.BucketIndexStatus, error)
 	DropIndex(ctx context.Context, bucket string) error
 	ListSkipped(ctx context.Context, req plugin.ListSkippedRequest) (plugin.ListSkippedResponse, error)
 	Count(ctx context.Context, req plugin.CountRequest) (plugin.CountResponse, error)
@@ -94,6 +94,12 @@ type Feeder struct {
 	MaxObject int64
 	// Clustered refuses Enable (a cluster needs a plugin on every node).
 	Clustered bool
+	// KMS makes the keys of encrypted buckets' indexes and opens their
+	// objects (encrypt.go); without it, encrypted buckets are refused.
+	KMS KMS
+	// ExternalKMS is set when a KMS plugin issues the keys of new objects:
+	// encrypted buckets are refused.
+	ExternalKMS bool
 	// Retry is the first delay after a failed backfill (default 5s).
 	Retry time.Duration
 
@@ -109,7 +115,7 @@ type Feeder struct {
 var (
 	ErrNoPlugin  = errors.New("the text search plugin (pinion-search-text) is not loaded")
 	ErrClustered = errors.New("text search works on a single node for now; this server is part of a cluster")
-	ErrEncrypted = errors.New("the bucket encrypts its objects (default encryption); its index would not be encrypted")
+	ErrEncrypted = errors.New("the bucket encrypts its objects (default encryption), and its index cannot be encrypted")
 )
 
 // Target returns the internal notification target that queues the events
@@ -232,9 +238,13 @@ func (f *Feeder) deliver(ctx context.Context, payload []byte) error {
 		if p == nil {
 			return ErrNoPlugin
 		}
+		ikey, err := f.indexKey(ctx, bucket)
+		if err != nil {
+			return err
+		}
 		l := f.lock(bucket)
 		l.Lock()
-		it, err := f.item(ctx, bucket, key)
+		it, err := f.item(ctx, bucket, key, ikey != nil)
 		if err != nil && ctx.Err() == nil {
 			if !f.readFailed(bucket, key) {
 				l.Unlock()
@@ -248,7 +258,7 @@ func (f *Feeder) deliver(ctx context.Context, payload []byte) error {
 		if err == nil {
 			var settings string
 			if settings, err = f.settings(ctx, bucket); err == nil {
-				err = p.Index(ctx, plugin.IndexRequest{Items: []plugin.IndexItem{it}, Settings: settings})
+				err = p.Index(ctx, plugin.IndexRequest{Items: []plugin.IndexItem{it}, Settings: settings, IndexKeys: keyOf(bucket, ikey)})
 			}
 		}
 		l.Unlock()
@@ -259,8 +269,10 @@ func (f *Feeder) deliver(ctx context.Context, payload []byte) error {
 	return nil
 }
 
-// item reads the current version of an object as an IndexItem.
-func (f *Feeder) item(ctx context.Context, bucket, key string) (plugin.IndexItem, error) {
+// item reads the current version of an object as an IndexItem. With
+// sealed (the index is encrypted) an encrypted object is decrypted when it
+// can be; otherwise it is skipped.
+func (f *Feeder) item(ctx context.Context, bucket, key string, sealed bool) (plugin.IndexItem, error) {
 	it := plugin.IndexItem{Bucket: bucket, Key: key}
 	obj, err := f.Layer.OpenObject(ctx, bucket, key, "")
 	if errors.Is(err, storage.ErrObjectNotFound) || errors.Is(err, storage.ErrBucketNotFound) {
@@ -279,10 +291,16 @@ func (f *Feeder) item(ctx context.Context, bucket, key string) (plugin.IndexItem
 	it.VersionID, it.ETag, it.ContentType, it.Size = oi.VersionID, oi.ETag, oi.ContentType, oi.Size
 	it.ModifiedUnixNano = oi.ModTime.UnixNano()
 	switch {
-	case oi.Encryption != nil:
+	case oi.Encryption != nil && (!sealed || !f.openable(oi.Encryption)):
 		it.Skipped = SkipEncrypted
 	case oi.Size > f.maxObject():
 		it.Skipped = SkipTooLarge
+	case oi.Encryption != nil:
+		body, err := f.plainBody(bucket, key, obj)
+		if err != nil {
+			return it, err
+		}
+		it.Body = body
 	default:
 		rd, err := obj.Reader(0, oi.Stored())
 		if err != nil {
@@ -345,7 +363,7 @@ func (f *Feeder) Resume(ctx context.Context) {
 	if len(on) == 0 {
 		return
 	}
-	sts, err := p.IndexStatus(ctx, "")
+	sts, err := p.IndexStatus(ctx, plugin.IndexStatusRequest{IndexKeys: f.indexKeys(ctx, on)})
 	if err != nil {
 		f.log().Warn("text index status", "err", err)
 		return
@@ -415,13 +433,17 @@ func (f *Feeder) send(ctx context.Context, bucket string, keys []string) error {
 	if err != nil {
 		return err
 	}
+	ikey, err := f.indexKey(ctx, bucket)
+	if err != nil {
+		return err
+	}
 	l := f.lock(bucket)
 	for len(keys) > 0 {
 		l.Lock()
-		req := plugin.IndexRequest{Settings: settings}
+		req := plugin.IndexRequest{Settings: settings, IndexKeys: keyOf(bucket, ikey)}
 		size := 0
 		for len(keys) > 0 && (size == 0 || size < batchBytes) {
-			it, err := f.item(ctx, bucket, keys[0])
+			it, err := f.item(ctx, bucket, keys[0], ikey != nil)
 			if err != nil {
 				if ctx.Err() != nil || !f.readFailed(bucket, keys[0]) {
 					l.Unlock()
@@ -448,9 +470,13 @@ func (f *Feeder) resendSkipped(ctx context.Context, bucket string) error {
 	if p == nil {
 		return ErrNoPlugin
 	}
+	ikey, err := f.indexKey(ctx, bucket)
+	if err != nil {
+		return err
+	}
 	after := ""
 	for {
-		r, err := p.ListSkipped(ctx, plugin.ListSkippedRequest{Bucket: bucket, RetryOnly: true, After: after, Limit: 100})
+		r, err := p.ListSkipped(ctx, plugin.ListSkippedRequest{Bucket: bucket, RetryOnly: true, After: after, Limit: 100, IndexKey: ikey})
 		if err != nil {
 			return err
 		}
@@ -525,7 +551,11 @@ func (f *Feeder) Skipped(ctx context.Context, bucket, reason, after string, limi
 	if p == nil {
 		return plugin.ListSkippedResponse{}, ErrNoPlugin
 	}
-	return p.ListSkipped(ctx, plugin.ListSkippedRequest{Bucket: bucket, Reason: reason, After: after, Limit: limit})
+	ikey, err := f.indexKey(ctx, bucket)
+	if err != nil {
+		return plugin.ListSkippedResponse{}, err
+	}
+	return p.ListSkipped(ctx, plugin.ListSkippedRequest{Bucket: bucket, Reason: reason, After: after, Limit: limit, IndexKey: ikey})
 }
 
 func (f *Feeder) startBackfill(bucket string) {
@@ -583,7 +613,11 @@ func (f *Feeder) Backfill(ctx context.Context, bucket string) error {
 	if p == nil {
 		return ErrNoPlugin
 	}
-	sts, err := p.IndexStatus(ctx, bucket)
+	ikey, err := f.indexKey(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	sts, err := p.IndexStatus(ctx, plugin.IndexStatusRequest{Bucket: bucket, IndexKeys: keyOf(bucket, ikey)})
 	if err != nil {
 		return err
 	}
@@ -611,9 +645,12 @@ func (f *Feeder) Backfill(ctx context.Context, bucket string) error {
 		if err != nil {
 			return err
 		}
+		if ikey, err = f.indexKey(ctx, bucket); err != nil {
+			return err
+		}
 		l := f.lock(bucket)
 		l.Lock()
-		req := plugin.IndexRequest{BackfillBucket: bucket, Settings: settings}
+		req := plugin.IndexRequest{BackfillBucket: bucket, Settings: settings, IndexKeys: keyOf(bucket, ikey)}
 		size := 0
 		cut := false
 		for _, oi := range page.Objects {
@@ -621,7 +658,7 @@ func (f *Feeder) Backfill(ctx context.Context, bucket string) error {
 				cut = true
 				break
 			}
-			it, err := f.item(ctx, bucket, oi.Key)
+			it, err := f.item(ctx, bucket, oi.Key, ikey != nil)
 			if err != nil {
 				if ctx.Err() != nil || !f.readFailed(bucket, oi.Key) {
 					l.Unlock()
@@ -725,14 +762,11 @@ func (f *Feeder) Check(ctx context.Context, bucket string) error {
 	if f.plugin() == nil {
 		return ErrNoPlugin
 	}
-	cfg, err := f.Layer.GetBucketConfig(ctx, bucket)
-	if err != nil {
+	if _, err := f.Layer.GetBucketConfig(ctx, bucket); err != nil {
 		return err
 	}
-	if len(cfg.Encryption) > 0 {
-		return ErrEncrypted
-	}
-	return nil
+	_, err := f.indexKey(ctx, bucket)
+	return err
 }
 
 // EnableOptions are the settings of Enable.
@@ -917,7 +951,13 @@ func (f *Feeder) Status(ctx context.Context, bucket string) ([]BucketStatus, err
 	}
 	byName := map[string]plugin.BucketIndexStatus{}
 	if p := f.plugin(); p != nil {
-		sts, err := p.IndexStatus(ctx, bucket)
+		var on []string
+		for _, n := range names {
+			if f.Enabled(n) {
+				on = append(on, n)
+			}
+		}
+		sts, err := p.IndexStatus(ctx, plugin.IndexStatusRequest{Bucket: bucket, IndexKeys: f.indexKeys(ctx, on)})
 		if err != nil {
 			return nil, err
 		}
@@ -976,7 +1016,13 @@ func (f *Feeder) Indexing(ctx context.Context, buckets []string) []string {
 	if p == nil {
 		return nil
 	}
-	sts, err := p.IndexStatus(ctx, "")
+	var on []string
+	for _, b := range buckets {
+		if f.Enabled(b) {
+			on = append(on, b)
+		}
+	}
+	sts, err := p.IndexStatus(ctx, plugin.IndexStatusRequest{IndexKeys: f.indexKeys(ctx, on)})
 	if err != nil {
 		return nil
 	}
@@ -1014,6 +1060,11 @@ func (f *Feeder) ask(ctx context.Context, req plugin.SearchTextRequest) (plugin.
 	if p == nil {
 		return plugin.SearchTextResponse{}, ErrNoPlugin
 	}
+	ikey, err := f.indexKey(ctx, req.Bucket)
+	if err != nil {
+		return plugin.SearchTextResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	req.IndexKey = ikey
 	r, err := p.Search(ctx, req)
 	if err != nil {
 		return r, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -1120,7 +1171,11 @@ func (f *Feeder) Count(ctx context.Context, q CountQuery) ([]CountRow, bool, err
 	if !f.Enabled(q.Bucket) {
 		return nil, false, ErrNotEnabled
 	}
-	req := plugin.CountRequest{Bucket: q.Bucket, Term: q.Term, Verify: q.Verify, By: q.By, TZ: q.TZ, Limit: q.Limit, Dedupe: q.Dedupe}
+	ikey, err := f.indexKey(ctx, q.Bucket)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	req := plugin.CountRequest{Bucket: q.Bucket, Term: q.Term, Verify: q.Verify, By: q.By, TZ: q.TZ, Limit: q.Limit, Dedupe: q.Dedupe, IndexKey: ikey}
 	if !q.From.IsZero() {
 		req.FromUnixNano = q.From.UnixNano()
 	}

@@ -119,6 +119,9 @@ message IndexRequest {
   // The bucket's text search settings (JSON), such as {"bundles": [...]}:
   // which objects are bundles of documents (JSON Lines) and how to read them.
   string settings = 6;
+  // The index key of every bucket of the request whose index is encrypted
+  // (see SearchTextRequest.index_key).
+  map<string, bytes> index_keys = 7;
 }
 
 message IndexResponse {
@@ -139,6 +142,11 @@ message SearchTextRequest {
   int32 per_object = 11;           // documents of a bundle returned per object (0: 10)
   bool dedupe = 12;                // of bundle documents with the same key, keep the newest
   int32 per_group = 13;            // bundle documents kept per group, best first (0: no limit)
+  // Set when Pinion encrypts the bucket's index (its objects are encrypted
+  // by default): 32 bytes to encrypt everything the plugin writes about the
+  // bucket. It is the bucket's: an index made with another key, or plain,
+  // must not be used. Keep it in memory only.
+  bytes index_key = 14;
 }
 
 // A document of a bundle that holds the term.
@@ -191,6 +199,7 @@ message CountRequest {
   string tz = 7;                   // IANA time zone of the days ("": UTC)
   int32 limit = 8;
   bool dedupe = 9;                 // a document key once in each row
+  bytes index_key = 10;            // see SearchTextRequest.index_key
 }
 
 message CountRow {
@@ -215,6 +224,7 @@ message SearchTextResponse {
 
 message IndexStatusRequest {
   string bucket = 1;               // empty: every bucket the plugin has an index of
+  map<string, bytes> index_keys = 2; // see IndexRequest.index_keys
 }
 
 message SkipCount {
@@ -243,6 +253,7 @@ message ListSkippedRequest {
   bool retry_only = 3;             // only objects to send again (see retry)
   string after = 4;
   int32 limit = 5;
+  bytes index_key = 6;             // see SearchTextRequest.index_key
 }
 
 message SkippedObject {

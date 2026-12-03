@@ -487,7 +487,7 @@ func textIndexErr(err error) error {
 		return errf(http.StatusNotImplemented, "NotImplemented", "Text search will support clusters in a later release.", "%v", err)
 	case errors.Is(err, textindex.ErrEncrypted):
 		return errf(http.StatusConflict, "BucketEncrypted",
-			"Buckets with default encryption cannot be indexed until the index can be encrypted too.", "%v", err)
+			"The index of a bucket with default encryption is encrypted with a key from the built-in KMS (PINION_KMS_SECRET_KEY); keys issued by a KMS plugin are not supported yet.", "%v", err)
 	}
 	var ae *apiError
 	if errors.As(err, &ae) || errors.Is(err, storage.ErrBucketNotFound) {

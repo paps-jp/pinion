@@ -14,6 +14,7 @@
 package index
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +139,9 @@ type manifest struct {
 	// Tokens is the version of the tokens (ngram.Version) the index was
 	// made with; another version rebuilds it.
 	Tokens int `json:"tokens,omitempty"`
+	// KeyCheck is the check value of the key of an encrypted index
+	// (crypt.go); an index made with another key, or plain, is rebuilt.
+	KeyCheck string `json:"keyCheck,omitempty"`
 }
 
 // loc is where the entries of an object are: n entries from doc on.
@@ -154,6 +158,8 @@ type Bucket struct {
 	name, dir string
 	log       *slog.Logger
 	now       func() time.Time
+	// key encrypts the index (nil: plain); kept while the bucket is open.
+	key []byte
 
 	write   sync.Mutex // serializes changes: Apply, merge swaps, resets
 	mergeMu sync.Mutex // one merge at a time (its inputs stay open until it swaps)
@@ -182,11 +188,11 @@ type cached struct {
 	ms  []Match
 }
 
-func openBucket(name, dir string, log *slog.Logger, now func() time.Time) (*Bucket, error) {
+func openBucket(name, dir string, log *slog.Logger, now func() time.Time, key []byte) (*Bucket, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	b := &Bucket{name: name, dir: dir, log: log, now: now}
+	b := &Bucket{name: name, dir: dir, log: log, now: now, key: key}
 	b.reset()
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -206,9 +212,21 @@ func openBucket(name, dir string, log *slog.Logger, now func() time.Time) (*Buck
 		b.man.NextSeq, b.seq = m.NextSeq, m.NextSeq // new segment names stay new
 		return b, b.startOver()
 	}
+	if m.KeyCheck != keyCheck(key) {
+		switch {
+		case m.KeyCheck == "":
+			b.log.Warn("text index not encrypted; rebuilding it encrypted", "bucket", name)
+		case len(key) == 0:
+			b.log.Warn("text index encrypted, and the bucket's is not to be; rebuilding the index", "bucket", name)
+		default:
+			b.log.Warn("text index encrypted with another key; rebuilding the index", "bucket", name)
+		}
+		b.man.NextSeq, b.seq = m.NextSeq, m.NextSeq
+		return b, b.startOver()
+	}
 	b.man.NextSeq, b.seq = m.NextSeq, m.NextSeq
 	for _, sm := range m.Segments {
-		s, err := openSegment(filepath.Join(dir, sm.File))
+		s, err := openSegment(filepath.Join(dir, sm.File), key)
 		if err != nil {
 			for _, o := range b.segs {
 				o.close()
@@ -241,7 +259,7 @@ func (b *Bucket) startOver() error {
 
 // reset empties the in-memory state (callers hold the locks or own b).
 func (b *Bucket) reset() {
-	b.man = manifest{Version: manifestVersion, NextSeq: b.man.NextSeq, Tokens: ngram.Version}
+	b.man = manifest{Version: manifestVersion, NextSeq: b.man.NextSeq, Tokens: ngram.Version, KeyCheck: keyCheck(b.key)}
 	b.segs = nil
 	b.live = map[string]loc{}
 	b.objects, b.documents = 0, 0
@@ -512,7 +530,7 @@ func (b *Bucket) ApplyWith(items []Item, bf *Backfill, o ApplyOptions) error {
 		meta = segMeta{File: fmt.Sprintf("seg-%016x.ngp", seq), Level: 0, Day: b.day(), Docs: len(docs)}
 		path := filepath.Join(b.dir, meta.File)
 		tmp := path + ".tmp"
-		if err := writeSegment(tmp, docs, rows); err != nil {
+		if err := writeSegment(tmp, docs, rows, b.key); err != nil {
 			os.Remove(tmp)
 			return err
 		}
@@ -520,7 +538,7 @@ func (b *Bucket) ApplyWith(items []Item, bf *Backfill, o ApplyOptions) error {
 			os.Remove(tmp)
 			return err
 		}
-		s, err := openSegment(path)
+		s, err := openSegment(path, b.key)
 		if err != nil {
 			os.Remove(path)
 			return err
@@ -1272,7 +1290,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	name := fmt.Sprintf("seg-%016x.ngp", seq)
 	path := filepath.Join(b.dir, name)
 	tmp := path + ".tmp"
-	if err := mergeSegments(tmp, ins, keep, docs); err != nil {
+	if err := mergeSegments(tmp, ins, keep, docs, b.key); err != nil {
 		os.Remove(tmp)
 		return false, err
 	}
@@ -1294,7 +1312,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		os.Remove(tmp)
 		return false, err
 	}
-	out, err := openSegment(path)
+	out, err := openSegment(path, b.key)
 	if err != nil {
 		os.Remove(path)
 		return false, err
@@ -1386,9 +1404,53 @@ func validBucket(name string) bool {
 	return !strings.ContainsAny(name, `/\:*?"<>|`+"\x00")
 }
 
-// Bucket returns the index of a bucket; with create false it returns nil
-// when there is none.
+// Bucket returns the plain index of a bucket (BucketKey).
 func (s *Store) Bucket(name string, create bool) (*Bucket, error) {
+	return s.BucketKey(name, create, nil)
+}
+
+// BucketKey returns the index of a bucket, encrypted with key (nil: plain);
+// with create false it returns nil when there is none. The key of a call
+// is the bucket's: an index open with another key is closed and opened
+// again, and one made with another key (or plain) is rebuilt.
+func (s *Store) BucketKey(name string, create bool, key []byte) (*Bucket, error) {
+	if !validBucket(name) {
+		return nil, fmt.Errorf("invalid bucket name %q", name)
+	}
+	if err := checkKey(key); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bucketLocked(name, create, key)
+}
+
+func (s *Store) bucketLocked(name string, create bool, key []byte) (*Bucket, error) {
+	if b, ok := s.buckets[name]; ok {
+		if bytes.Equal(b.key, key) {
+			return b, nil
+		}
+		b.close()
+		delete(s.buckets, name)
+	}
+	dir := filepath.Join(s.dir, dirName(name))
+	if !create {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, nil
+		}
+	}
+	b, err := openBucket(name, dir, s.log, func() time.Time { return s.Now() }, bytes.Clone(key))
+	if err != nil {
+		return nil, err
+	}
+	s.buckets[name] = b
+	return b, nil
+}
+
+// BucketAsIs returns the index of a bucket as it is open, or opens a plain
+// one; it returns nil for an encrypted index that is not open (it opens
+// only with its key) and when there is none.
+func (s *Store) BucketAsIs(name string) (*Bucket, error) {
 	if !validBucket(name) {
 		return nil, fmt.Errorf("invalid bucket name %q", name)
 	}
@@ -1397,18 +1459,14 @@ func (s *Store) Bucket(name string, create bool) (*Bucket, error) {
 	if b, ok := s.buckets[name]; ok {
 		return b, nil
 	}
-	dir := filepath.Join(s.dir, dirName(name))
-	if !create {
-		if _, err := os.Stat(dir); err != nil {
+	raw, err := os.ReadFile(filepath.Join(s.dir, dirName(name), "manifest.json"))
+	if err == nil {
+		var m manifest
+		if json.Unmarshal(raw, &m) == nil && m.KeyCheck != "" {
 			return nil, nil
 		}
 	}
-	b, err := openBucket(name, dir, s.log, func() time.Time { return s.Now() })
-	if err != nil {
-		return nil, err
-	}
-	s.buckets[name] = b
-	return b, nil
+	return s.bucketLocked(name, false, nil)
 }
 
 // Names lists the buckets with an index.

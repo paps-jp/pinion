@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"container/list"
+	"crypto/cipher"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -23,7 +24,9 @@ import (
 
 // A segment file (.ngp, format version 3; versions 1 and 2 are read too):
 //
-//	header   "PNGP" uint32(version) uint64(0)
+//	header   "PNGP" uint32(version) uint64(0), or the 8-byte salt of an
+//	         encrypted segment (crypt.go: every part and the footer are
+//	         then sealed with AES-GCM)
 //	texts    (version 2) the extracted text of the documents, about
 //	         textBlockSize per deflated block: per document uvarint(number
 //	         of fields), then byte(field) uvarint(length) UTF-8 ...
@@ -140,6 +143,8 @@ type writer struct {
 	off int64
 	fw  *flate.Writer
 	buf bytes.Buffer
+	// aead seals the parts of an encrypted segment.
+	aead cipher.AEAD
 
 	chunks []chunkMeta
 	groups []groupMeta
@@ -165,16 +170,29 @@ type writer struct {
 	gStart uint64
 }
 
-func newWriter(path string) (*writer, error) {
+// newWriter starts a segment file; with a key it is encrypted.
+func newWriter(path string, key []byte) (*writer, error) {
+	if err := checkKey(key); err != nil {
+		return nil, err
+	}
+	var h [16]byte
+	copy(h[:], headerMagic)
+	binary.LittleEndian.PutUint32(h[4:], formatVersion)
+	var aead cipher.AEAD
+	if len(key) > 0 {
+		salt := newSalt()
+		copy(h[8:], salt[:])
+		var err error
+		if aead, err = segmentAEAD(key, salt[:]); err != nil {
+			return nil, err
+		}
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	fw, _ := flate.NewWriter(io.Discard, flateLevel)
-	w := &writer{f: f, bw: bufio.NewWriterSize(f, 1<<20), fw: fw}
-	var h [16]byte
-	copy(h[:], headerMagic)
-	binary.LittleEndian.PutUint32(h[4:], formatVersion)
+	w := &writer{f: f, bw: bufio.NewWriterSize(f, 1<<20), fw: fw, aead: aead}
 	if err := w.write(h[:]); err != nil {
 		f.Close()
 		return nil, err
@@ -188,7 +206,8 @@ func (w *writer) write(b []byte) error {
 	return err
 }
 
-// part deflates raw and writes it; it returns offset, length and CRC.
+// part deflates raw (and seals it in an encrypted segment) and writes it;
+// it returns offset, length and CRC.
 func (w *writer) part(raw []byte) (int64, uint32, uint32, error) {
 	w.buf.Reset()
 	w.fw.Reset(&w.buf)
@@ -200,6 +219,9 @@ func (w *writer) part(raw []byte) (int64, uint32, uint32, error) {
 	}
 	off := w.off
 	b := w.buf.Bytes()
+	if w.aead != nil {
+		b = w.aead.Seal(nil, partNonce(off), b, nil)
+	}
 	return off, uint32(len(b)), crc32.Checksum(b, castagnoli), w.write(b)
 }
 
@@ -408,6 +430,9 @@ func (w *writer) finish() error {
 			u(uint64(c.crc))
 		}
 		off := w.off
+		if w.aead != nil {
+			ft = w.aead.Seal(nil, partNonce(off), ft, nil)
+		}
 		if err := w.write(ft); err != nil {
 			return err
 		}
@@ -436,9 +461,10 @@ func (w *writer) abort() {
 	os.Remove(name)
 }
 
-// writeSegment writes docs and their sorted rows to path.
-func writeSegment(path string, docs []Doc, rows []Row) error {
-	w, err := newWriter(path)
+// writeSegment writes docs and their sorted rows to path (encrypted with
+// a key).
+func writeSegment(path string, docs []Doc, rows []Row, key []byte) error {
+	w, err := newWriter(path, key)
 	if err != nil {
 		return err
 	}
@@ -483,13 +509,17 @@ type segment struct {
 	texts    []chunkMeta
 	nrows    uint64
 	version  uint32
+	// aead opens the parts of an encrypted segment.
+	aead cipher.AEAD
 }
 
 func corrupt(path, what string) error {
 	return fmt.Errorf("%w: %s: %s", ErrCorrupt, path, what)
 }
 
-func openSegment(path string) (*segment, error) {
+// openSegment opens a segment file; an encrypted one needs its key, and
+// with a key a plain one is refused.
+func openSegment(path string, key []byte) (*segment, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -499,7 +529,7 @@ func openSegment(path string) (*segment, error) {
 		f.Close()
 		return nil, err
 	}
-	s, err := readSegment(path, f, st.Size())
+	s, err := readSegment(path, f, st.Size(), key)
 	if err != nil {
 		f.Close()
 		return nil, err
@@ -508,7 +538,7 @@ func openSegment(path string) (*segment, error) {
 	return s, nil
 }
 
-func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
+func readSegment(path string, f io.ReaderAt, size int64, key []byte) (*segment, error) {
 	if size < 16+trailerLen {
 		return nil, corrupt(path, "too short")
 	}
@@ -522,6 +552,20 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 	version := binary.LittleEndian.Uint32(h[4:])
 	if version < 1 || version > formatVersion {
 		return nil, corrupt(path, fmt.Sprintf("format version %d (this release reads 1 to %d)", version, formatVersion))
+	}
+	var aead cipher.AEAD
+	switch salt := h[8:16]; {
+	case binary.LittleEndian.Uint64(salt) == 0:
+		if len(key) > 0 {
+			return nil, corrupt(path, "not encrypted")
+		}
+	case len(key) == 0:
+		return nil, corrupt(path, "encrypted, and no key was given")
+	default:
+		var err error
+		if aead, err = segmentAEAD(key, salt); err != nil {
+			return nil, err
+		}
 	}
 	var tr [trailerLen]byte
 	if _, err := f.ReadAt(tr[:], size-trailerLen); err != nil {
@@ -541,7 +585,13 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 	if crc32.Checksum(ft, castagnoli) != binary.LittleEndian.Uint32(tr[12:]) {
 		return nil, corrupt(path, "footer checksum")
 	}
-	s := &segment{path: path, f: f, size: size, version: version}
+	if aead != nil {
+		var err error
+		if ft, err = aead.Open(ft[:0], partNonce(foff), ft, nil); err != nil {
+			return nil, corrupt(path, "footer does not open with the key")
+		}
+	}
+	s := &segment{path: path, f: f, size: size, version: version, aead: aead}
 	bad := false
 	u := func() uint64 {
 		v, n := binary.Uvarint(ft)
@@ -803,6 +853,12 @@ func (s *segment) readPart(off int64, l, crc uint32) ([]byte, error) {
 	}
 	if crc32.Checksum(b, castagnoli) != crc {
 		return nil, corrupt(s.path, "checksum")
+	}
+	if s.aead != nil {
+		var err error
+		if b, err = s.aead.Open(b[:0], partNonce(off), b, nil); err != nil {
+			return nil, corrupt(s.path, "part does not open with the key")
+		}
 	}
 	r := flate.NewReader(bytes.NewReader(b))
 	defer r.Close()
@@ -1260,8 +1316,8 @@ func (it *rowIter) next() {
 
 // mergeSegments writes the documents of ins kept by keep (keep[i][d] is the
 // new number of document d of ins[i], or -1) into path.
-func mergeSegments(path string, ins []*segment, keep [][]int32, docs []Doc) error {
-	w, err := newWriter(path)
+func mergeSegments(path string, ins []*segment, keep [][]int32, docs []Doc, key []byte) error {
+	w, err := newWriter(path, key)
 	if err != nil {
 		return err
 	}

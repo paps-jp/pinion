@@ -193,7 +193,7 @@
       "get": {"summary": "Text search state of a bucket", "x-iam-action": "admin:TextIndex",
         "responses": {"200": {"description": "Bucket", "content": {"application/json": {"schema": {"type": "object", "properties": {"buckets": {"type": "array", "items": {"$ref": "#/components/schemas/TextIndexStatus"}}}}}}},
           "404": {"$ref": "#/components/responses/Error"}}},
-      "put": {"summary": "Enable text search for a bucket: its objects are indexed in the background by the text search plugin (search/v1). Refused for buckets with default encryption (BucketEncrypted) and in clusters. With bundles, objects matching a rule are read as JSON Lines, a document a line; new bundles of an enabled bucket rebuild its index, and a request without them keeps the bucket's",
+      "put": {"summary": "Enable text search for a bucket: its objects are indexed in the background by the text search plugin (search/v1). Refused in clusters, and for buckets with default encryption whose index cannot be encrypted (BucketEncrypted: the server has no KMS key, or a KMS plugin issues the keys); the index of a bucket with default encryption by the built-in KMS is encrypted. With bundles, objects matching a rule are read as JSON Lines, a document a line; new bundles of an enabled bucket rebuild its index, and a request without them keeps the bucket's",
         "x-iam-action": "admin:TextIndex",
         "parameters": [{"name": "dryRun", "in": "query", "schema": {"type": "boolean"}, "description": "Only return the estimate"}],
         "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "properties": {"bundles": {"type": "array", "maxItems": 32, "items": {"$ref": "#/components/schemas/TextBundle"}}}}}}},

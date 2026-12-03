@@ -296,7 +296,7 @@ func Conformance(ctx context.Context, dir string, log *slog.Logger) ([]Result, e
 			return err
 		})
 		check("search/v1: reports the index and the backfill", func() error {
-			sts, err := ts.IndexStatus(ctx, bucket)
+			sts, err := ts.IndexStatus(ctx, IndexStatusRequest{Bucket: bucket})
 			if err != nil {
 				return err
 			}
@@ -309,7 +309,7 @@ func Conformance(ctx context.Context, dir string, log *slog.Logger) ([]Result, e
 			if err := ts.DropIndex(ctx, bucket); err != nil {
 				return err
 			}
-			sts, err := ts.IndexStatus(ctx, bucket)
+			sts, err := ts.IndexStatus(ctx, IndexStatusRequest{Bucket: bucket})
 			if err == nil && len(sts) != 0 && sts[0].BackfillDone {
 				err = fmt.Errorf("still there after DropIndex: %+v", sts)
 			}

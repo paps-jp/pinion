@@ -421,24 +421,29 @@ func FuzzSegment(f *testing.F) {
 	dir := f.TempDir()
 	path := filepath.Join(dir, "seed.ngp")
 	docs, rows := build([]Item{{Key: "a", ContentType: "text/plain", Body: []byte("請求書 invoice total")}, {Key: "b", Removed: true}}, ApplyOptions{})
-	if err := writeSegment(path, docs, rows); err != nil {
-		f.Fatal(err)
+	key := bytes.Repeat([]byte{7}, KeySize)
+	for _, k := range [][]byte{nil, key} {
+		if err := writeSegment(path, docs, rows, k); err != nil {
+			f.Fatal(err)
+		}
+		seed, _ := os.ReadFile(path)
+		f.Add(seed)
 	}
-	seed, _ := os.ReadFile(path)
-	f.Add(seed)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		s, err := readSegment("fuzz", bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return
-		}
-		defer s.close()
-		defer forgetCaches(s)
-		for _, term := range []string{"請求書", "invoice total", "zz"} {
-			s.match(ngram.Query(term))
-		}
-		it := newRowIter(s)
-		for n := 0; it.valid && n < 1<<20; n++ {
-			it.next()
+		for _, k := range [][]byte{nil, key} {
+			s, err := readSegment("fuzz", bytes.NewReader(data), int64(len(data)), k)
+			if err != nil {
+				continue
+			}
+			for _, term := range []string{"請求書", "invoice total", "zz"} {
+				s.match(ngram.Query(term))
+			}
+			it := newRowIter(s)
+			for n := 0; it.valid && n < 1<<20; n++ {
+				it.next()
+			}
+			s.close()
+			forgetCaches(s)
 		}
 	})
 }

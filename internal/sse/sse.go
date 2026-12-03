@@ -251,6 +251,10 @@ func (d *DecryptReader) Read(p []byte) (int, error) {
 
 // ---------------------------------------------------------------- key sealing
 
+// ObjectAAD is the associated data an object's data key is sealed with:
+// its bucket, key and SSE-KMS encryption context.
+func ObjectAAD(bucket, key, context string) string { return bucket + "/" + key + "\x00" + context }
+
 // Seal encrypts a data key and nonce base with a key-encryption key bound to
 // the associated data (e.g. "bucket/key").
 func Seal(kek []byte, key [32]byte, base [12]byte, aad string) ([]byte, error) {

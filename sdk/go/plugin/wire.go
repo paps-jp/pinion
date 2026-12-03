@@ -68,6 +68,20 @@ func (e *encoder) strMap(num int, m map[string]string) {
 	}
 }
 
+func (e *encoder) bytesMap(num int, m map[string][]byte) {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		e.msg(num, func(x *encoder) {
+			x.str(1, k)
+			x.bytes(2, m[k])
+		})
+	}
+}
+
 type field struct {
 	num int
 	u   uint64
@@ -130,6 +144,25 @@ func mapEntry(b []byte, m *map[string]string) error {
 	})
 	if *m == nil {
 		*m = map[string]string{}
+	}
+	(*m)[k] = v
+	return err
+}
+
+func bytesMapEntry(b []byte, m *map[string][]byte) error {
+	var k string
+	var v []byte
+	err := decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			k = string(f.b)
+		case 2:
+			v = clone(f.b)
+		}
+		return nil
+	})
+	if *m == nil {
+		*m = map[string][]byte{}
 	}
 	(*m)[k] = v
 	return err

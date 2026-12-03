@@ -79,7 +79,7 @@ func (h *Handler) IndexObjects(r *plugin.IndexRequest) *plugin.IndexResponse {
 		}
 	}
 	for _, name := range order {
-		b, err := h.Store.Bucket(name, true)
+		b, err := h.Store.BucketKey(name, true, r.IndexKeys[name])
 		if err != nil {
 			return &plugin.IndexResponse{Error: err.Error()}
 		}
@@ -109,7 +109,7 @@ var errSearch = errors.New("the text index could not be read; it is being rebuil
 
 // SearchText returns candidates in key order.
 func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextResponse, error) {
-	b, err := h.Store.Bucket(r.Bucket, false)
+	b, err := h.Store.BucketKey(r.Bucket, false, r.IndexKey)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (h *Handler) Count(r *plugin.CountRequest) *plugin.CountResponse {
 		}
 	}
 	out := &plugin.CountResponse{}
-	b, err := h.Store.Bucket(r.Bucket, false)
+	b, err := h.Store.BucketKey(r.Bucket, false, r.IndexKey)
 	if err != nil || b == nil {
 		return out
 	}
@@ -319,7 +319,15 @@ func (h *Handler) IndexStatus(r *plugin.IndexStatusRequest) *plugin.IndexStatusR
 	}
 	out := &plugin.IndexStatusResponse{}
 	for _, n := range names {
-		b, err := h.Store.Bucket(n, false)
+		// A bucket without a key in the request is reported as it is: an
+		// encrypted index opens only with its key.
+		var b *index.Bucket
+		var err error
+		if key, ok := r.IndexKeys[n]; ok {
+			b, err = h.Store.BucketKey(n, false, key)
+		} else {
+			b, err = h.Store.BucketAsIs(n)
+		}
 		if err != nil || b == nil {
 			continue
 		}
@@ -344,7 +352,7 @@ func (h *Handler) IndexStatus(r *plugin.IndexStatusRequest) *plugin.IndexStatusR
 // ListSkipped lists the objects of a bucket that are not indexed.
 func (h *Handler) ListSkipped(r *plugin.ListSkippedRequest) *plugin.ListSkippedResponse {
 	out := &plugin.ListSkippedResponse{}
-	b, err := h.Store.Bucket(r.Bucket, false)
+	b, err := h.Store.BucketKey(r.Bucket, false, r.IndexKey)
 	if err != nil || b == nil {
 		return out
 	}
