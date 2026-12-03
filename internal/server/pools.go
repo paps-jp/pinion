@@ -331,6 +331,13 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 	m.mu.Lock()
 	reg := *m.reg
 	reg.Pools = append([]erasure.PoolEntry(nil), m.reg.Pools...)
+	for i, e := range reg.Pools {
+		// A running decommission updates its progress in place.
+		if e.Decommission != nil {
+			d := *e.Decommission
+			reg.Pools[i].Decommission = &d
+		}
+	}
 	m.mu.Unlock()
 	var out []PoolStatus
 	for _, e := range reg.Pools {

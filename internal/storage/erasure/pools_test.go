@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,26 @@ import (
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
-// twoPools builds a cluster layer of two pools of one 4-drive set each.
+// sameFree reports the same free space on every drive, so that placement
+// by free space does not depend on the disk the tests run on.
+type sameFree struct{ drive.Drive }
+
+func (d sameFree) Info(ctx context.Context) (drive.Info, error) {
+	info, err := d.Drive.Info(ctx)
+	if err == nil {
+		info.Total, info.Free = 1<<40, 1<<39
+	}
+	return info, err
+}
+
+func (d sameFree) SetIdentity(path, id string) {
+	if i, ok := d.Drive.(interface{ SetIdentity(path, id string) }); ok {
+		i.SetIdentity(path, id)
+	}
+}
+
+// twoPools builds a cluster layer of two pools of one 4-drive set each,
+// with the same free space.
 func twoPools(t *testing.T) (*storage.ClusterLayer, [2]*Set) {
 	t.Helper()
 	ctx := context.Background()
@@ -32,7 +52,7 @@ func twoPools(t *testing.T) (*storage.ClusterLayer, [2]*Set) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ds = append(ds, l)
+			ds = append(ds, sameFree{l})
 			eps = append(eps, dir)
 		}
 		if _, err := LoadPoolOptions(ctx, ds, 4, 2, PoolOptions{CanFormat: true, Pool: p, DeploymentID: dep, Version: FormatPools}); err != nil {
@@ -103,7 +123,15 @@ func TestPoolsPlacementAndDrain(t *testing.T) {
 		}
 	}
 	if in[0] == 0 || in[1] == 0 {
-		t.Fatalf("all keys in one pool: %v", in)
+		var free []string
+		for p, s := range sets {
+			for _, d := range s.drives {
+				_, err := d.Info(ctx)
+				free = append(free, fmt.Sprintf("pool %d %s: %v", p, d, err))
+			}
+			free = append(free, fmt.Sprintf("pool %d: %d bytes free", p, s.FreeBytes(ctx)))
+		}
+		t.Fatalf("all keys in one pool: %v\n%s", in, strings.Join(free, "\n"))
 	}
 	// A new version stays with the key.
 	var k0 string
