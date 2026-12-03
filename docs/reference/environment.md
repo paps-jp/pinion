@@ -27,6 +27,8 @@
 | `PINION_TRASH_DEFAULT` | | Enable the trash (e.g. `7d`) on every new bucket. |
 | `PINION_MINIO_TAKEOVER` | | Drives of a stopped MinIO deployment to serve in place (`--minio-takeover`; ellipses such as `/minio{1...4}` allowed). Changes go to the Pinion data directory; the MinIO files are only read. |
 | `PINION_SCANNER_INTERVAL` | | Lifecycle scan period (Go duration, default `1h`). |
+| `PINION_REPLICATION_WORKERS` | | Senders per replication target, 1 to 256 (default `16`). Versions of one key always use the same sender, so they arrive in order. Raise it when `pinion replicate status` shows the queue growing. |
+| `PINION_REPLICATION_QUEUE_LIMIT` | | Most replications kept queued per target (default `1000000`). Beyond it new versions stay `PENDING` and are replicated by `pinion replicate resync`. |
 | `PINION_CORS_ALLOW_ALL` | | `1` answers every cross-origin request (development only). |
 | `PINION_PROMETHEUS_TOKEN` | | Bearer token required by the metrics endpoints. |
 | `PINION_PROMETHEUS_AUTH_TYPE` | `MINIO_PROMETHEUS_AUTH_TYPE` | `public` disables metrics authentication. |

@@ -14,7 +14,8 @@ import (
 )
 
 const replicateUsage = `replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2 [--id NAME] [--prefix P] [--delete-markers]
-       pinion replicate ls ALIAS[/BUCKET] | rm ALIAS/BUCKET | status ALIAS | resync ALIAS/BUCKET [--all]
+       pinion replicate ls ALIAS[/BUCKET] | rm ALIAS/BUCKET | status ALIAS
+       pinion replicate resync ALIAS/BUCKET [--all] [--prefix P] [--since TIME|DURATION] [--status pending,failed] [--stop]
        pinion replicate target rm ALIAS ID`
 
 // runReplicate manages one-way replication to another S3 server.
@@ -25,6 +26,9 @@ func runReplicate(a *App, args []string) error {
 	prefix := fl.String("prefix", "")
 	markers := fl.Bool("delete-markers")
 	all := fl.Bool("all")
+	since := fl.String("since", "")
+	status := fl.String("status", "")
+	stop := fl.Bool("stop")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -79,15 +83,49 @@ func runReplicate(a *App, args []string) error {
 		if err != nil {
 			return err
 		}
-		var out map[string]any
+		if t.Bucket == "" || t.Key != "" {
+			return usagef("expected ALIAS/BUCKET")
+		}
 		q := "/replication/resync?bucket=" + url.QueryEscape(t.Bucket)
+		var out replication.ResyncStatus
+		if *stop {
+			if err := t.c.Admin(a.Ctx, http.MethodDelete, q, nil, nil, &out); err != nil {
+				return err
+			}
+			a.emit(out, fmt.Sprintf("Resync of `%s` stopped: %d key(s) looked at, %d version(s) queued (they stay queued).", t, out.Scanned, out.Queued))
+			return nil
+		}
 		if *all {
 			q += "&all=1"
+		}
+		if *prefix != "" {
+			q += "&prefix=" + url.QueryEscape(*prefix)
+		}
+		if *since != "" {
+			at, err := sinceTime(*since, time.Now())
+			if err != nil {
+				return err
+			}
+			q += "&since=" + url.QueryEscape(at.UTC().Format(time.RFC3339))
+		}
+		if *status != "" {
+			if _, err := replication.ParseStatuses(*status); err != nil {
+				return usagef("--status: %v", err)
+			}
+			q += "&status=" + url.QueryEscape(*status)
 		}
 		if err := t.c.Admin(a.Ctx, http.MethodPost, q, nil, nil, &out); err != nil {
 			return err
 		}
-		a.emit(out, fmt.Sprintf("%v version(s) of `%s` queued for replication.", out["queued"], t))
+		msg := fmt.Sprintf("%d version(s) of `%s` queued for replication.", out.Queued, t)
+		switch out.State {
+		case replication.ResyncRunning:
+			msg = fmt.Sprintf("The resync of `%s` runs in the background: %d key(s) looked at, %d version(s) queued so far.\nFollow it with: pinion replicate status %s",
+				t, out.Scanned, out.Queued, t.Alias)
+		case replication.ResyncFailed:
+			msg = fmt.Sprintf("The resync of `%s` failed after %d version(s) were queued: %s", t, out.Queued, out.Error)
+		}
+		a.emit(out, msg)
 		return nil
 	case "target":
 		if len(pos) != 4 || pos[1] != "rm" {
@@ -190,6 +228,7 @@ func (a *App) replicateStatus(alias string) error {
 	}
 	var out struct {
 		Targets []replication.TargetStatus `json:"targets"`
+		Resyncs []replication.ResyncStatus `json:"resyncs,omitempty"`
 	}
 	if err := c.Admin(a.Ctx, http.MethodGet, "/replication/status", nil, nil, &out); err != nil {
 		return err
@@ -206,9 +245,43 @@ func (a *App) replicateStatus(alias string) error {
 	for _, t := range out.Targets {
 		lag := time.Duration(t.OldestSeconds * float64(time.Second)).Round(time.Second)
 		fmt.Fprintf(a.Stdout, "%-22s %-36s %-8d %-10d %-8d %s\n", t.ID, t.Endpoint+"/"+t.Bucket, t.Queued, t.Completed, t.Failed, lag)
+		if t.AvgSendMs > 0 {
+			fmt.Fprintf(a.Stdout, "  %d senders; per version: open %.0f ms, send %.0f ms, mark %.0f ms\n", t.Workers, t.AvgOpenMs, t.AvgSendMs, t.AvgMarkMs)
+		}
+		if t.Deferred > 0 {
+			fmt.Fprintf(a.Stdout, "  %d version(s) left PENDING while the queue was full; copy them with: pinion replicate resync %s/BUCKET\n", t.Deferred, name)
+		}
+		if t.Retrying > 0 {
+			fmt.Fprintf(a.Stdout, "  %d queued version(s) are set aside after a failure and tried again\n", t.Retrying)
+		}
 		if t.LastError != "" {
 			fmt.Fprintf(a.Stdout, "  last error: %s\n", t.LastError)
 		}
 	}
+	for _, rs := range out.Resyncs {
+		line := fmt.Sprintf("resync of %s: %s, %d key(s) looked at, %d version(s) queued", rs.Bucket, rs.State, rs.Scanned, rs.Queued)
+		if rs.State == replication.ResyncRunning && rs.After != "" {
+			line += ", at " + rs.After
+		}
+		if rs.Error != "" {
+			line += ": " + rs.Error
+		}
+		fmt.Fprintln(a.Stdout, line)
+	}
 	return nil
+}
+
+// sinceTime reads the value of --since: an RFC 3339 time, a date
+// (2006-01-02, midnight UTC) or how long ago ("72h", "30m").
+func sinceTime(v string, now time.Time) (time.Time, error) {
+	if at, err := time.Parse(time.RFC3339, v); err == nil {
+		return at, nil
+	}
+	if at, err := time.Parse(time.DateOnly, v); err == nil {
+		return at, nil
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return now.Add(-d), nil
+	}
+	return time.Time{}, usagef("--since %q: expected a time (2026-01-31T00:00:00Z), a date (2026-01-31) or how long ago (72h)", v)
 }

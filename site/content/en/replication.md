@@ -104,9 +104,29 @@ Rules apply only to versions written after they are set. Send older objects with
 ```sh
 pinion replicate resync local/prod          # send latest versions not replicated yet
 pinion replicate resync local/prod --all    # send everything again, including what was already replicated
+pinion replicate resync local/prod --status pending,failed    # only what replication marked and did not send
+pinion replicate resync local/prod --prefix photos/ --since 72h
+pinion replicate resync local/prod --stop   # stop the running resync
 ```
 
+| Option | Meaning |
+|---|---|
+| `--all` | Also sends versions that are `COMPLETED` |
+| `--status LIST` | Sends only versions with one of these statuses: `none` (no status: written before the rule), `pending`, `failed`, `completed`. Cannot be combined with `--all` |
+| `--prefix P` | Only keys that start with `P` |
+| `--since TIME` | Only versions last modified at or after `TIME`: an RFC 3339 time, a date (`2026-01-31`) or how long ago (`72h`) |
+| `--stop` | Stops the running resync of the bucket. What it queued stays queued |
+
 Only the latest version of each matching key is sent; older versions are not. Use `--all` after data was lost on the destination or the destination was rebuilt. Versions that arrived from another server (status `REPLICA`) are never sent.
+
+A resync runs on the server, one per bucket.
+
+- **Short or long**: the command waits a few seconds. A short resync answers with the number of versions it queued. A long one keeps running in the background, and `pinion replicate status` shows how far it is.
+- **Restart**: it walks the keys in order and remembers the last key it finished, so a restarted server continues there.
+- **Queue**: it keeps the queue short (at most 50,000 versions, or half of `PINION_REPLICATION_QUEUE_LIMIT` if that is less) and waits for the senders. The versions written meanwhile are still queued.
+- **Twice**: a version that is queued twice is sent once.
+
+On a server started with `--minio-takeover`, a resync looks only at the objects Pinion holds: those written or changed since the takeover, and those already converted (`pinion admin convert`). The objects still served from the MinIO drives are not sent.
 
 ## Check the status
 
@@ -124,7 +144,7 @@ aws --endpoint-url https://pinion.example.com:9000 s3api head-object --bucket pr
 # "ReplicationStatus": "COMPLETED"
 ```
 
-`pinion replicate status` shows, per destination, the number of queued versions (`QUEUED`), versions sent (`COMPLETED`), failed attempts (`FAILED`) and the age of the oldest queued version (`LAG`). The last error, if any, is shown on a `last error:` line. `--output json` gives the same data (the destination's secret key is never shown).
+`pinion replicate status` shows, per destination, the number of queued versions (`QUEUED`), versions sent (`COMPLETED`), failed attempts (`FAILED`) and the age of the oldest queued version (`LAG`). The last error, if any, is shown on a `last error:` line. When versions are set aside after a failure, a line gives their number (`retrying` in JSON). The last resync of each bucket has a line of its own: its state (`running`, `finished`, `stopped` or `failed`), the keys looked at and the versions queued. `--output json` gives the same data (the destination's secret key is never shown).
 
 The same values are exported as Prometheus metrics (`/pinion/metrics`), with the target ID in the `target` label.
 
@@ -134,6 +154,7 @@ The same values are exported as Prometheus metrics (`/pinion/metrics`), with the
 | `pinion_replication_lag_seconds` | gauge | Age of the oldest queued version (seconds) |
 | `pinion_replication_completed_total` | counter | Versions replicated |
 | `pinion_replication_failed_total` | counter | Failed attempts |
+| `pinion_replication_retrying` | gauge | Queued versions set aside after a failure |
 
 A `pinion_replication_lag_seconds` that keeps growing means the destination is down or the credentials stopped working. It makes a good alert.
 
@@ -190,11 +211,13 @@ To replicate to an AWS S3 bucket outside `us-east-1`, register the destination a
 ## Queue and retries
 
 - The queue is stored as files in `.pinion.sys/replication/` in the data directory (the first drive on multi-drive servers) of the server that received the write. After a restart, sending resumes where it stopped.
-- Each destination has four ordered queues, and versions of the same key are sent in the order they were written.
-- A failed version is retried with a delay starting at 1 second and doubling up to 5 minutes, until it succeeds. There is no limit on the number of attempts.
+- Each destination has 16 senders (`PINION_REPLICATION_WORKERS`), each with an ordered queue. Versions of the same key always use the same sender and are sent in the order they were written.
+- A failed version is set aside and retried with a delay starting at 1 second and doubling up to 5 minutes, until it succeeds. There is no limit on the number of attempts. Meanwhile the sender goes on with the versions of other keys. Later versions of the same key wait behind the failed one.
+- When 5 new versions in a row fail, a sender takes the destination for unreachable. It then tries one version at a time, with the same growing delay, and sends normally again after the first success. The rest of its queue stays `PENDING` and is not tried.
+- A sender sets aside at most 1,000 versions. With that many it only retries them until one succeeds.
 - A task is dropped when its target is removed, or when the source version is gone before it is sent.
 
-While a destination is down, the versions written in the meantime pile up in the queue. Watch the free disk space and `pinion_replication_queued`.
+While a destination is down, the versions written in the meantime pile up in the queue, up to `PINION_REPLICATION_QUEUE_LIMIT` (1,000,000 per destination). Beyond it new versions stay `PENDING` without a queue entry. Send them with `pinion replicate resync ALIAS/BUCKET --status pending` once the destination is back. Watch the free disk space and `pinion_replication_queued`.
 
 ## Protection levels
 
@@ -234,6 +257,8 @@ Removed replication target dr-prod-copy.
 | `cannot reach ... with these credentials` | The source server cannot reach the destination, or the key lacks permissions. Check that the destination bucket exists and that the URL is reachable from the source server |
 | `QUEUED` and `LAG` keep growing | The destination is down or the key does not work. Look at the `last error:` line of `pinion replicate status` |
 | `pinion verify --replica` reports `missing` | Not sent yet, or the object predates the rule. Run `pinion replicate resync` and check `pinion replicate status` |
+| `a resync of bucket ... is already running` | A bucket has one resync at a time. Follow it with `pinion replicate status`, or stop it with `pinion replicate resync ALIAS/BUCKET --stop` |
+| A few versions stay `FAILED` while everything else is sent | The destination refuses those objects. See the `last error:` line of `pinion replicate status`. They are retried every 5 minutes and do not hold back other keys |
 | Deletes do not reach the destination | Check that `--delete-markers` was given. Deletes with a `versionId` are never replicated |
 | `No replication targets.` is shown and replication stopped | The root password may have been changed without `PINION_ROOT_PASSWORD_OLD`. Start once with the old password in it |
 

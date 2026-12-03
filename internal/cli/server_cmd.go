@@ -31,6 +31,7 @@ import (
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
+	"github.com/paps-jp/pinion/internal/replication"
 	"github.com/paps-jp/pinion/internal/server"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/topology"
@@ -344,6 +345,17 @@ func runServer(a *App, args []string) error {
 			return usagef("PINION_HEAL_INTERVAL: %v", err)
 		}
 	}
+	replWorkers, replQueue := 0, 0
+	if v := a.env("PINION_REPLICATION_WORKERS"); v != "" {
+		if replWorkers, err = strconv.Atoi(v); err != nil || replWorkers < 1 || replWorkers > replication.MaxShards {
+			return usagef("PINION_REPLICATION_WORKERS: expected a number from 1 to %d", replication.MaxShards)
+		}
+	}
+	if v := a.env("PINION_REPLICATION_QUEUE_LIMIT"); v != "" {
+		if replQueue, err = strconv.Atoi(v); err != nil || replQueue < 1 {
+			return usagef("PINION_REPLICATION_QUEUE_LIMIT: expected a number of 1 or more")
+		}
+	}
 	parity := 0
 	if v := a.env("PINION_STORAGE_CLASS_STANDARD", "MINIO_STORAGE_CLASS_STANDARD"); v != "" {
 		if parity, err = erasure.ParseStorageClass(v); err != nil {
@@ -410,6 +422,7 @@ func runServer(a *App, args []string) error {
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
 		MetricsToken:  a.env("PINION_PROMETHEUS_TOKEN"),
