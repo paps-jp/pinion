@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Faster small writes on a single drive (Linux, with fsync). A write used to fsync twice: the key index's WAL (shared by concurrent writers) and its own `meta.json`. The WAL record now carries the new `meta.json` (small objects are inside it), so the shared fsync alone makes the write durable, and `meta.json` is synced later with the file system (`syncfs`) by a checkpoint every 30 seconds. On a btrfs SSD with live load, 64 concurrent 4 KiB PUTs went from 417 to 680 per second over 40 seconds that include a checkpoint (2 to 3 times in shorter runs; 1 writer: 21–31 → 57–61 per second). A start after a crash replays the log before anything reads the metadata. While a server uses the log, the drive's `format.json` says version 4 and older builds refuse it; a clean stop goes back to version 3. `PINION_META_LOG=off` turns it off.
+- The server now closes its storage when it stops: indexes finish their background work (and checkpoint the meta log), so the next start has nothing to recover.
+- An uploaded part and a deleted bucket are durable once acknowledged: their directory is synced after the rename (single drive, with fsync).
+
 - A server that may not open its own files now stops at startup with the cause and the fix. Data written by a server that ran as root, served by the official image (which runs as UID 65532), made the single-drive backend take the unreadable key index for a damaged one and rescan every key of the bucket to rebuild it, hours for hundreds of millions of keys, before failing the same way. A permission error on the index is now reported at once, and the message names the file, its owner and the server's user, and suggests `docker run --user 0:0` or `chown -R 65532:65532` on the data directory.
 - `GET /pools` of the admin API (`pinion pool status`) no longer reads the progress of a running decommission while the decommission updates it (a data race that could report torn values).
 

@@ -39,6 +39,13 @@ type Format struct {
 // index. Erasure pools use their own v3 (internal/storage/erasure).
 const formatVersion = 3
 
+// formatVersionLog marks a drive whose key index WALs may hold metadata
+// changes not yet in meta.json (the meta log, internal/storage/kindex). A
+// server with the meta log sets it while it runs and goes back to v3 after
+// a clean stop, so a build without the replay refuses the drive only
+// after a crash.
+const formatVersionLog = 4
+
 // ErrMinIOData is returned when a drive contains MinIO data.
 var ErrMinIOData = errors.New("this directory contains MinIO data (.minio.sys): start Pinion on an empty data directory and " +
 	"serve the MinIO data in place with --minio-takeover DIR, or copy it with `pinion migrate import`")
@@ -72,9 +79,9 @@ func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (F
 			return Format{}, fmt.Errorf("%w: drive %s is part of an erasure-coded pool; start the server with all drives of the pool",
 				storage.ErrUnsupportedFormat, root)
 		}
-		if f.Version > formatVersion {
+		if f.Version > formatVersionLog {
 			return Format{}, fmt.Errorf("%w: drive %s was written by a newer Pinion (format v%d, this build supports v%d); upgrade Pinion",
-				storage.ErrUnsupportedFormat, root, f.Version, formatVersion)
+				storage.ErrUnsupportedFormat, root, f.Version, formatVersionLog)
 		}
 		if deploymentID != "" && f.DeploymentID != deploymentID {
 			return Format{}, fmt.Errorf("drive %s belongs to deployment %s, expected %s", root, f.DeploymentID, deploymentID)
@@ -112,8 +119,38 @@ func writeFormat(root string, f Format) error {
 	}
 	raw, _ := json.MarshalIndent(f, "", "  ")
 	tmp := filepath.Join(root, sysDirName, "format.json.tmp")
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	fh, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
 		return err
 	}
-	return renameRetry(tmp, filepath.Join(root, sysDirName, "format.json"))
+	_, err = fh.Write(raw)
+	if err == nil {
+		err = fh.Sync()
+	}
+	if cerr := fh.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := renameRetry(tmp, filepath.Join(root, sysDirName, "format.json")); err != nil {
+		return err
+	}
+	// The version guards the meta log: it must be on disk before the log
+	// is used.
+	return syncDirs(filepath.Join(root, sysDirName))
+}
+
+// setFormatVersion records the format version of the drive.
+func (s *Set) setFormatVersion(v int) error {
+	if s.format.Version == v {
+		return nil
+	}
+	f := s.format
+	f.Version = v
+	if err := writeFormat(s.root, f); err != nil {
+		return err
+	}
+	s.format = f
+	return nil
 }

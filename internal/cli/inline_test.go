@@ -4,6 +4,17 @@ package cli
 
 import "testing"
 
+func TestParseMetaLog(t *testing.T) {
+	for v, off := range map[string]bool{"": false, "on": false, "1": false, "off": true, "OFF": true, "0": true, "false": true} {
+		if got, err := parseMetaLog(v); err != nil || got != off {
+			t.Errorf("%q: %v %v, want off=%v", v, got, err, off)
+		}
+	}
+	if _, err := parseMetaLog("sometimes"); err == nil {
+		t.Error("an unknown value was accepted")
+	}
+}
+
 func TestParseInlineMax(t *testing.T) {
 	for v, want := range map[string]int64{"": 0, "0": -1, "off": -1, "OFF": -1, "4096": 4096, "16KiB": 16 << 10, "1MiB": 1 << 20} {
 		if got, err := parseInlineMax(v); err != nil || got != want {

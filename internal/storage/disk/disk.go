@@ -61,6 +61,11 @@ type Options struct {
 	// InlineMax is the largest object stored inside meta.json instead of a
 	// data file: 0 is the default (objmeta.DefaultInlineMax), negative off.
 	InlineMax int64
+	// NoMetaLog syncs each meta.json on its own. By default, with Fsync on
+	// Linux, a metadata change is made durable by the key index's WAL
+	// (group commit, the new meta.json in the record) and meta.json is
+	// synced later with the file system (kindex meta log).
+	NoMetaLog bool
 	// Now overrides the clock (tests).
 	Now func() time.Time
 }
@@ -71,6 +76,11 @@ type Set struct {
 	opts      Options
 	format    Format
 	inlineMax int64
+	// mlog: metadata changes go through the meta log of the key index.
+	mlog bool
+	// fsSync shares one file system sync (syncfs) among the checkpoints
+	// of the buckets (nil without Fsync or off Linux).
+	fsSync *groupSync
 
 	mu      sync.RWMutex
 	buckets map[string]*bucket
@@ -120,6 +130,10 @@ func Open(root string, drive topology.Drive, deploymentID string, opts Options) 
 	}
 	s := &Set{root: root, opts: opts, format: f, buckets: map[string]*bucket{}, uploads: map[string]*storage.UploadInfo{},
 		inlineMax: objmeta.InlineLimit(opts.InlineMax, 1)}
+	if opts.Fsync && syncFSSupported {
+		s.fsSync = newGroupSync(func() error { return syncFS(root) })
+		s.mlog = !opts.NoMetaLog
+	}
 	for _, d := range []string{s.tmpDir(), s.mpDir(), s.bucketsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -135,6 +149,16 @@ func Open(root string, drive topology.Drive, deploymentID string, opts Options) 
 		return nil, err
 	}
 	if err := s.loadUploads(); err != nil {
+		return nil, err
+	}
+	// Every bucket's index replayed its meta log above: the drive is at
+	// rest (v3) until this server uses the meta log.
+	v := formatVersion
+	if s.mlog {
+		v = formatVersionLog
+	}
+	if err := s.setFormatVersion(v); err != nil {
+		s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -331,6 +355,11 @@ func (s *Set) DeleteBucket(_ context.Context, name string) error {
 	trash := filepath.Join(s.tmpDir(), "rb-"+topology.NewID())
 	if err := renameRetry(s.bucketDir(name), trash); err != nil {
 		return err
+	}
+	if s.opts.Fsync {
+		if err := syncDirs(s.bucketsDir()); err != nil {
+			return err
+		}
 	}
 	delete(s.buckets, name)
 	_ = os.RemoveAll(trash)
@@ -532,13 +561,17 @@ func (s *Set) commitLocked(b *bucket, key string, v version, opts storage.PutOpt
 		return storage.ObjectInfo{}, err
 	}
 	dir := s.objDir(b.info.Name, key)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dirs, err := mkdirKey(dir)
+	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
 	for src, name := range moves {
 		if err := renameRetry(src, filepath.Join(dir, name)); err != nil {
 			return storage.ObjectInfo{}, err
 		}
+	}
+	if err := s.syncKeyDirs(dirs, moves); err != nil {
+		return storage.ObjectInfo{}, err
 	}
 	if err := s.saveMetaLocked(b, dir, m); err != nil {
 		for _, name := range moves {
@@ -563,22 +596,16 @@ func removeData(dir string, removed, kept []version) {
 // remain and no MinIO key underneath has to stay hidden) and updates the
 // index.
 func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
+	if s.mlog {
+		return s.saveMetaLogged(b, dir, m)
+	}
 	t, err := b.idx.Log(m.Key) // before the change, so a crash cannot hide it from the index
 	if err != nil {
 		return err
 	}
 	if len(m.Versions) == 0 && !m.LowerHidden {
-		trash := filepath.Join(s.tmpDir(), "rm-"+topology.NewID())
-		if err := renameRetry(dir, trash); err == nil {
-			_ = os.RemoveAll(trash)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			// The directory cannot be moved (on Windows, a reader may hold a
-			// data file open). Removing meta.json is enough to delete the
-			// object; leftovers are collected at the next startup.
-			if err := os.Remove(filepath.Join(dir, metaFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			_ = os.RemoveAll(dir)
+		if err := s.removeKey(dir); err != nil {
+			return err
 		}
 		return b.idx.Del(t, m.Key)
 	}
@@ -586,10 +613,155 @@ func (s *Set) saveMetaLocked(b *bucket, dir string, m *objMeta) error {
 	if err != nil {
 		return err
 	}
-	if err := s.writeRaw(filepath.Join(dir, metaFile), raw); err != nil {
+	if err := s.writeAtomic(filepath.Join(dir, metaFile), raw, s.opts.Fsync); err != nil {
 		return err
 	}
 	return b.idx.Put(t, objmeta.EntryOf(m))
+}
+
+// saveMetaLogged is saveMetaLocked with the meta log: the WAL record
+// carries the new meta.json (or the removal), so once the group commit
+// returns the change survives a crash, and meta.json is written without
+// its own fsync (the index's checkpoint syncs the file system). A
+// meta.json too large for the log is synced on its own, with its
+// directories. Data files moved into the key directory must be durable
+// already (syncKeyDirs).
+func (s *Set) saveMetaLogged(b *bucket, dir string, m *objMeta) error {
+	if len(m.Versions) == 0 && !m.LowerHidden {
+		t, err := b.idx.LogGone(m.Key)
+		if err != nil {
+			return err
+		}
+		if err := s.removeKey(dir); err != nil {
+			b.idx.Abort(t)
+			return err
+		}
+		return b.idx.Del(t, m.Key)
+	}
+	raw, err := objmeta.Marshal(m)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, metaFile)
+	if len(raw) > kindex.MetaLogMax {
+		t, err := b.idx.LogSum(m.Key, raw)
+		if err != nil {
+			return err
+		}
+		err = s.writeAtomic(path, raw, true)
+		if err == nil {
+			err = syncDirs(keyDirs(dir)...)
+		}
+		if err != nil {
+			b.idx.Abort(t)
+			return err
+		}
+		return b.idx.Put(t, objmeta.EntryOf(m))
+	}
+	t, err := b.idx.LogMeta(m.Key, raw)
+	if err != nil {
+		return err
+	}
+	if err := s.writeAtomic(path, raw, false); err != nil {
+		b.idx.Abort(t)
+		return err
+	}
+	return b.idx.Put(t, objmeta.EntryOf(m))
+}
+
+// removeKey deletes the directory of a key (its meta.json and data files).
+func (s *Set) removeKey(dir string) error {
+	trash := filepath.Join(s.tmpDir(), "rm-"+topology.NewID())
+	if err := renameRetry(dir, trash); err == nil {
+		_ = os.RemoveAll(trash)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// The directory cannot be moved (on Windows, a reader may hold a
+		// data file open). Removing meta.json is enough to delete the
+		// object; leftovers are collected at the next startup.
+		if err := os.Remove(filepath.Join(dir, metaFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		_ = os.RemoveAll(dir)
+	}
+	return nil
+}
+
+// keyDirs returns the directory of a key with its parents up to the
+// bucket's objects directory: the directories whose entries hold the key.
+func keyDirs(dir string) []string {
+	shard := filepath.Dir(dir)
+	return []string{dir, shard, filepath.Dir(shard)}
+}
+
+// mkdirKey creates the directory of a key. It returns the directories
+// whose entries changed: the key's, and its parents that gained it.
+func mkdirKey(dir string) ([]string, error) {
+	dirs := []string{dir}
+	if _, err := os.Stat(dir); err == nil {
+		return dirs, nil
+	}
+	shard := filepath.Dir(dir)
+	dirs = append(dirs, shard)
+	if _, err := os.Stat(shard); err != nil {
+		dirs = append(dirs, filepath.Dir(shard))
+	}
+	return dirs, os.MkdirAll(dir, 0o755)
+}
+
+// syncKeyDirs makes the data files just moved into a key's directory (the
+// directories of mkdirKey) durable before the meta log records the
+// change: the log carries only meta.json. With the meta log off,
+// meta.json's own fsync has done it.
+func (s *Set) syncKeyDirs(dirs []string, moves map[string]string) error {
+	if !s.mlog || len(moves) == 0 {
+		return nil
+	}
+	return syncDirs(dirs...)
+}
+
+// readMetaRaw returns the meta.json of a key, or nil when it has none
+// (meta log replay).
+func (s *Set) readMetaRaw(bucket, key string) ([]byte, error) {
+	raw, err := os.ReadFile(filepath.Join(s.objDir(bucket, key), metaFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return raw, err
+}
+
+// applyMeta writes the meta.json of a key replayed from the meta log (raw
+// nil: removes the key) and deletes the data files it does not reference.
+// The replay syncs the file system afterwards; without syncfs the file is
+// synced here.
+func (s *Set) applyMeta(bucket, key string, raw []byte) error {
+	dir := s.objDir(bucket, key)
+	if raw == nil {
+		return s.removeKey(dir)
+	}
+	m, err := objmeta.Parse(raw, dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := s.writeAtomic(filepath.Join(dir, metaFile), raw, s.opts.Fsync && s.fsSync == nil); err != nil {
+		return err
+	}
+	referenced := map[string]bool{metaFile: true}
+	for _, v := range m.Versions {
+		for _, p := range v.Parts {
+			referenced[p.File] = true
+		}
+	}
+	if files, err := os.ReadDir(dir); err == nil {
+		for _, f := range files {
+			if !referenced[f.Name()] {
+				_ = os.Remove(filepath.Join(dir, f.Name()))
+			}
+		}
+	}
+	return nil
 }
 
 func readMeta(dir string) (*objMeta, error) {
@@ -919,12 +1091,12 @@ func (s *Set) writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return s.writeRaw(path, raw)
+	return s.writeAtomic(path, raw, s.opts.Fsync)
 }
 
-// writeRaw replaces the file at path with raw atomically (fsynced when the
-// set is).
-func (s *Set) writeRaw(path string, raw []byte) error {
+// writeAtomic replaces the file at path with raw atomically, fsyncing the
+// file first when fsync is set.
+func (s *Set) writeAtomic(path string, raw []byte, fsync bool) error {
 	tmp := path + ".tmp-" + topology.NewID()
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -935,7 +1107,7 @@ func (s *Set) writeRaw(path string, raw []byte) error {
 		os.Remove(tmp)
 		return err
 	}
-	if s.opts.Fsync {
+	if fsync {
 		if err := f.Sync(); err != nil {
 			f.Close()
 			os.Remove(tmp)
@@ -982,8 +1154,18 @@ func (s *Set) BucketUsage(bucket string) (objects, bytes int64, err error) {
 func (s *Set) indexDir(bucket string) string { return filepath.Join(s.bucketDir(bucket), "index") }
 
 func (s *Set) indexOptions(bucket string) kindex.Options {
+	var durable func() error
+	if s.fsSync != nil {
+		durable = s.fsSync.Wait
+	}
 	return kindex.Options{
-		Fsync: s.opts.Fsync,
+		Fsync:   s.opts.Fsync,
+		MetaLog: s.mlog,
+		Durable: durable,
+		// A meta log left by a crash is replayed even with the meta log
+		// off now.
+		ReadMeta:  func(key string) ([]byte, error) { return s.readMetaRaw(bucket, key) },
+		ApplyMeta: func(key string, raw []byte) error { return s.applyMeta(bucket, key, raw) },
 		// The WAL names keys whose meta.json may have changed: their
 		// entries are re-read from meta.json, the source of truth.
 		Load: func(key string) (objmeta.Entry, bool, error) {
@@ -1034,8 +1216,22 @@ func (s *Set) openIndex(bucket string) (*kindex.Index, error) {
 func (s *Set) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var first error
 	for _, b := range s.buckets {
-		b.idx.Close()
+		if b.idx == nil {
+			continue
+		}
+		// With the meta log, Close checkpoints: the WALs then hold key
+		// records only.
+		if err := b.idx.Close(); err != nil && first == nil {
+			first = fmt.Errorf("close the key index of bucket %s: %w", b.info.Name, err)
+		}
+	}
+	if first != nil {
+		return first // the drive stays v4: the next start replays the log
+	}
+	if s.mlog {
+		return s.setFormatVersion(formatVersion)
 	}
 	return nil
 }

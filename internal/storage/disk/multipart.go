@@ -121,6 +121,13 @@ func (s *Set) PutObjectPart(_ context.Context, bucket, key, id string, n int, r 
 	if err := s.writeJSON(filepath.Join(dir, fmt.Sprintf("part-%05d.json", n)), pf); err != nil {
 		return storage.PartInfo{}, err
 	}
+	if s.opts.Fsync {
+		// The renames of the part and its record: an acknowledged part
+		// must survive a crash.
+		if err := syncDirs(dir); err != nil {
+			return storage.PartInfo{}, err
+		}
+	}
 	if old != nil {
 		_ = os.Remove(filepath.Join(dir, old.File))
 	}

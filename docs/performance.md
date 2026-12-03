@@ -191,3 +191,29 @@ warp (Docker Desktop, concurrency 20, 30 seconds, one run each). A first run sho
 Single warp runs on Docker Desktop vary widely: the same configuration measured 460 and 1,430 obj/s for PUT 16 KiB on one drive, and 1,518 and 787 obj/s for PUT 4 KiB on 4 drives with inline data, in the two runs. The Go benchmarks above are the reliable comparison; measure concurrent PUTs on a Linux host with real drives before deciding on the next step.
 
 What remains: a small PUT still fsyncs once per drive and request. Batching the fsyncs of concurrent writes (group commit, or a per-drive log of `meta.json` records with CRCs that is fsynced once per batch before the requests are acknowledged) is the next candidate; see the warp results with concurrency first. The rename of `meta.json` into place is not followed by an fsync of the directory.
+
+### 2026-12-04: the meta log (one shared fsync per small write)
+
+A small PUT on a single drive fsynced twice: the key index's WAL (one fsync shared by concurrent writers) and its own `meta.json` (one per request). Measured on the production host (Linux, btrfs on SSD, shared with live load; `PutParallel/4KiB/fsync`, `-cpu` = concurrent writers), per second:
+
+| Writers | `meta.json` fsynced (before) | `meta.json` not fsynced (ceiling) |
+|---|---|---|
+| 1 | 10–27 | 46–60 |
+| 64 | 489–539 | 1,124–1,455 |
+
+Two ways to remove the second fsync were tried:
+
+- **A shared `syncfs` instead of the file's fsync** (writers wait for one file system sync together): 1–58 per second with 64 writers. On btrfs a `syncfs` commits the whole 22 TB file system, other writers' data included, and takes about a second. Rejected.
+- **The meta log** (kept): the WAL record carries the new `meta.json`, so the WAL's group commit alone makes the write durable; `meta.json` is written without its own fsync, and a checkpoint every 30 seconds (or 256 MiB of records) runs `syncfs` in the background and rewrites the covered segments as plain key records. A start after a crash replays the log (see `docs/disk-format.md`).
+
+Meta log off → on, same host and benchmark (`PINION_BENCH_META_LOG=0` turns it off):
+
+| Run | 1 writer | 16 writers | 64 writers |
+|---|---|---|---|
+| 3 s (no checkpoint during the run) | 21–31 → 57–61 | 186–248 → 431–487 | 236–451 → 1,397–1,520 |
+| 15 s | 29 → 36–44 | 208 → 241–382 | 390 → 784–991 |
+| 40 s, with a checkpoint | | | 417 → 680 |
+
+The checkpoint's `syncfs` stalls writers while btrfs commits, so the sustained gain (1.6 times with 64 writers over 40 seconds) is lower than the short runs. Checkpoints every 5 seconds did worse than every 15 or 30 seconds; 30 seconds matches btrfs's own commit interval.
+
+What remains: erasure sets still fsync `meta.json` on each drive per request; the same log would need a per-drive WAL there.

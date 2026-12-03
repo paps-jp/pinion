@@ -140,13 +140,17 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 		versions = append(versions, v)
 	}
 	dir := s.objDir(bucket, key)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dirs, err := mkdirKey(dir)
+	if err != nil {
 		return err
 	}
 	for tmp, name := range moves {
 		if err := renameRetry(tmp, filepath.Join(dir, name)); err != nil {
 			return err
 		}
+	}
+	if err := s.syncKeyDirs(dirs, moves); err != nil {
+		return err
 	}
 	m.Versions, m.LowerHidden = versions, true
 	if err := s.saveMetaLocked(b, dir, m); err != nil {
