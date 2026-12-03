@@ -435,7 +435,7 @@ func runServer(a *App, args []string) error {
 	})
 	if err != nil {
 		_ = mainSrv.Close()
-		return err
+		return explainPermission(err)
 	}
 	gate.Ready(inst.Handler)
 	url := localURL(ln.Addr().String())

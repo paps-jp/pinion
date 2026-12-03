@@ -91,7 +91,7 @@ go build -o pinion ./cmd/pinion
     <a class="card" href="/encryption/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
       <h3>Encryption</h3><p>SSE-S3, SSE-KMS and SSE-C with AES-256-GCM and a key per object. External KMS through a plugin.</p></a>
     <a class="card" href="/distributed/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div>
-      <h3>Distributed</h3><p>Erasure coding across drives and nodes, with automatic healing of lost or damaged data.</p></a>
+      <h3>Distributed</h3><p>Erasure coding across drives and nodes, with automatic healing of lost or damaged data. Add drives as a pool, and retire old disks without stopping.</p></a>
     <a class="card" href="/replication/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M7 7h10l-3-3M17 17H7l3 3"/></svg></div>
       <h3>Replication</h3><p>Asynchronous copies to another Pinion, MinIO, AWS S3 or R2 for disaster recovery.</p></a>
     <a class="card" href="/iam/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 11h4M19 9v4"/></svg></div>
@@ -105,7 +105,7 @@ go build -o pinion ./cmd/pinion
     <a class="card" href="/migration/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h12M12 6l6 6-6 6"/></svg></div>
       <h3>Move from MinIO</h3><p>Copy over S3, import stopped drives, or take over a MinIO deployment in place, even with hundreds of millions of objects.</p></a>
     <a class="card" href="/operations/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
-      <h3>Easy to operate</h3><p>TLS, Prometheus, OpenTelemetry, <code>pinion doctor</code> diagnostics and declarative configuration.</p></a>
+      <h3>Easy to operate</h3><p>TLS, Prometheus, OpenTelemetry, bucket quotas, <code>pinion doctor</code> diagnostics and declarative configuration. Small objects are stored with their metadata for fast reads and writes.</p></a>
   </div>
 </section>
 
