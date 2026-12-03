@@ -201,6 +201,12 @@ func TestIndexRandom(t *testing.T) {
 // closeWALForTest releases the WAL file of an index abandoned without
 // Close (a simulated crash), so Windows lets the next Open use the files.
 func (x *Index) closeWALForTest() {
+	select {
+	case <-x.stop:
+	default:
+		close(x.stop) // no checkpoint runs after the "crash"
+	}
+	x.bg.Wait()
 	x.walMu.Lock()
 	x.walOpen = false
 	x.walMu.Unlock()

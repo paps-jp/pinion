@@ -30,6 +30,9 @@ type BackendOptions struct {
 	// a data file (0: the backend's default, negative: off). Backends that
 	// do not store inline data ignore it.
 	InlineMax int64
+	// NoMetaLog makes the single-drive backend sync each meta.json on its
+	// own instead of logging it in the key index's WAL (PINION_META_LOG=off).
+	NoMetaLog bool
 }
 
 // BackendFactory opens the backend for one set.

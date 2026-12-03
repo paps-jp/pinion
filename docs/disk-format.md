@@ -1,4 +1,4 @@
-# Single-drive on-disk format (format v3)
+# Single-drive on-disk format (format v3; v4 while the meta log is in use)
 
 This is what Pinion running on one drive (`pinion server /data`) writes to the data directory. The multi-drive erasure coding format is a separate one (`internal/storage/erasure`).
 
@@ -31,14 +31,31 @@ The list of a bucket's keys (key, size, ETag, modification time, version ID, Con
 |---|---|
 | `manifest.json` | The list of live runs (oldest first), the totals of keys and bytes, and the next number |
 | `run-<number>.idx` | Entries sorted by key, split into blocks of about 64KiB, each with a CRC32C. At the end: the first key of each block, a Bloom filter (10 bits per entry), the count and a CRC |
-| `wal-<number>.log` | The names of the keys changed since the last flush (each with its length, the key and a CRC32C) |
+| `wal-<number>.log` | The keys changed since the last flush. A plain segment holds key names (each with its length, the key and a CRC32C). A meta log segment starts with `PNMLOG1\n` and holds records of a kind, a key and a payload, each with its length and a CRC32C (see below) |
 
 ### Writes
 
-1. Before the write, the key's name is appended to the WAL (and fsynced when `Fsync` is on).
-2. `meta.json` is written.
+1. Before the write, the key's name is appended to the WAL (and fsynced when `Fsync` is on). Concurrent writers share one fsync (group commit).
+2. `meta.json` is written (fsynced on its own).
 3. The change is applied to the in-memory table.
 4. When the in-memory table exceeds 250,000 entries, it is flushed as a new run file, and the WALs before it are deleted.
+
+### Meta log (Linux, with fsync)
+
+On Linux with fsync on, the WAL record carries the change itself, so a small write needs one shared fsync instead of two. `PINION_META_LOG=off` turns it off.
+
+| Record | Meaning |
+|---|---|
+| `F` | The key's new `meta.json` (up to 256 KiB; small objects are inside it) |
+| `G` | The key's `meta.json` is removed |
+| `R` | CRC32C and length of a larger `meta.json`, written and fsynced on its own with its directories |
+| `A` | The key's previous record did not happen (its writer failed after logging it) |
+| `K` | The key changed and its `meta.json` on disk is current |
+
+- **Writes**: the record is appended and the group commit returns; then `meta.json` is written without its own fsync, and the write is acknowledged. Data files moved into the key's directory (larger objects) are made durable first by syncing the directory.
+- **Checkpoint**: every 30 seconds or 256 MiB of records, the current segment is closed. Once the writers of the older segments are done, the file system is synced (`syncfs`) and those segments are rewritten as plain key segments. A clean stop runs a last checkpoint.
+- **Replay**: when a bucket's index opens, before anything reads `meta.json` (and before a rebuild), the meta log is replayed. For each key the last record that was not aborted decides: `F` rewrites `meta.json` if it differs (and removes data files it does not reference), `G` removes the key, `R` is checked against the file (if it did not land, the record before it decides). Then the file system is synced and the segments are rewritten as plain ones.
+- **Format v4**: while a server uses the meta log, `format.json` says version 4, and it goes back to 3 after a clean stop. Builds without the replay refuse a v4 drive, so after a crash only a build that replays the log opens it.
 
 ### Merges
 
@@ -53,7 +70,8 @@ The list of a bucket's keys (key, size, ETag, modification time, version ID, Con
 
 ### After a failure
 
-- Only the keys named in the WAL are applied, after rereading their `meta.json`. The WAL's contents themselves are not trusted, so a truncated tail is ignored.
+- The meta log, if any, is replayed first (see above).
+- Then only the keys named in the WAL are applied, after rereading their `meta.json`. A truncated tail of the WAL is ignored.
 - When the index is corrupt or missing (written by v2), the bucket is scanned once to rebuild it.
 
 ### File handling
@@ -64,3 +82,4 @@ Run files and WALs are open only while they are read or written. Because they ar
 
 - Format v3 is upgraded from v2 once, when the drive is opened. The upgrade cannot be undone.
 - Older Pinion builds that only know v2 refuse to open a v3 drive. This prevents them from writing without updating the index and getting out of sync.
+- Format v4 marks a drive whose WAL may hold meta log records (a server with the meta log is running, or stopped without a clean shutdown). It goes back to v3 after a clean stop, so earlier v3 builds still open the drive then.

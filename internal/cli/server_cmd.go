@@ -323,6 +323,10 @@ func runServer(a *App, args []string) error {
 	if v := a.env("PINION_FSYNC"); v != "" {
 		fsync = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "on")
 	}
+	noMetaLog, err := parseMetaLog(a.env("PINION_META_LOG"))
+	if err != nil {
+		return err
+	}
 	inlineMax, err := parseInlineMax(a.env("PINION_INLINE_MAX"))
 	if err != nil {
 		return err
@@ -426,7 +430,7 @@ func runServer(a *App, args []string) error {
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
-		Fsync: fsync, InlineMax: inlineMax, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		Fsync: fsync, InlineMax: inlineMax, NoMetaLog: noMetaLog, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
@@ -437,6 +441,10 @@ func runServer(a *App, args []string) error {
 		_ = mainSrv.Close()
 		return explainPermission(err)
 	}
+	// After the HTTP servers stop: the storage flushes its indexes and,
+	// with the meta log, checkpoints it, so the next start has nothing to
+	// replay.
+	defer inst.Close()
 	gate.Ready(inst.Handler)
 	url := localURL(ln.Addr().String())
 	if tlsCfg != nil {
@@ -824,6 +832,19 @@ func (a *App) telemetry(log *slog.Logger) *otel.Telemetry {
 		return nil
 	}
 	return otel.New(cfg, log)
+}
+
+// parseMetaLog parses PINION_META_LOG: empty or on for the default (the
+// meta log where it is supported), off to sync each meta.json on its own.
+// It returns whether the meta log is off.
+func parseMetaLog(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "on", "1", "true":
+		return false, nil
+	case "off", "0", "false":
+		return true, nil
+	}
+	return false, fmt.Errorf("PINION_META_LOG=%q: use on or off", v)
 }
 
 // parseInlineMax parses PINION_INLINE_MAX: empty for the default, 0 or off

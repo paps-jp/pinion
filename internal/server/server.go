@@ -146,6 +146,9 @@ type Config struct {
 	// InlineMax is the largest object stored inside meta.json instead of a
 	// data file (0: the default for the set size, negative: off).
 	InlineMax int64
+	// NoMetaLog turns off the meta log of the single-drive backend
+	// (PINION_META_LOG=off): each meta.json is then synced on its own.
+	NoMetaLog bool
 	EventLog  bool
 	Log       *slog.Logger
 }
@@ -630,7 +633,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			if err != nil {
 				return nil, err
 			}
-			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax})
+			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax, NoMetaLog: cfg.NoMetaLog})
 			if err != nil {
 				return nil, err
 			}
