@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Signed trailers (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER`) in the form minio-go sends them are accepted: the trailing header ends with `\n\r\n`, which was read as the end of the trailers before the `x-amz-trailer-signature` line, so the request was refused with `SignatureDoesNotMatch` ("The trailer signature does not match the calculated signature."). That stopped multipart uploads of files of known size from minio-go with trailing headers over plain HTTP. The signature is verified as before; a signed stream without a signature line is refused.
+
 ## v1.0.0-rc.11
 
 - Pools: a deployment grows by adding drives as a new pool (`pinion server /data{1...4} /data{5...8}`; the drives of the existing pools are recognized from their formats). Every key lives in one pool with all its versions; new keys go to a pool picked by free space. `pinion admin pool decommission ALIAS N` drains a pool in the background, moving every key with its versions unchanged (IDs, dates, ETags, metadata, tags, Object Lock, encryption) to the other pools while S3 traffic continues; it resumes after a restart, and once the pool is `decommissioned` its drives can be removed from the command line. `pinion admin pool ls|cancel` and the admin API (`/pinion/admin/v1/pools`) report and control it. Adding a pool writes `.pinion.sys/pools.json` and raises the on-disk format to v4 (older builds refuse such drives). Single server with local drives only for now; no rebalancing.
