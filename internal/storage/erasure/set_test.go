@@ -86,11 +86,15 @@ type rig struct {
 	drives []*flaky
 	set    *Set
 	parity int
+	// inlineMax is Options.InlineMax. The rig turns inline data off by
+	// default so that small test objects exercise the erasure-coded data
+	// files; inline_test.go turns it on.
+	inlineMax int64
 }
 
 func newRig(t *testing.T, n, parity int) *rig {
 	t.Helper()
-	r := &rig{t: t, parity: parity}
+	r := &rig{t: t, parity: parity, inlineMax: -1}
 	base := t.TempDir()
 	for i := 0; i < n; i++ {
 		r.dirs = append(r.dirs, filepath.Join(base, "d"+string(rune('a'+i))))
@@ -116,7 +120,7 @@ func (r *rig) open() {
 	if _, err := LoadPool(ctx, ds, len(ds), r.parity); err != nil {
 		r.t.Fatal(err)
 	}
-	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000})
+	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax})
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -21,6 +21,7 @@
 package erasure
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -57,6 +58,10 @@ type Options struct {
 	Parity int
 	// BlockSize overrides the erasure block size (tests).
 	BlockSize int
+	// InlineMax is the largest object stored inside meta.json (a full copy
+	// on every drive) instead of erasure-coded data files: 0 is the default
+	// (objmeta.DefaultInlineMax for the set's drive count), negative off.
+	InlineMax int64
 	// Now overrides the clock (tests).
 	Now func() time.Time
 	Log *slog.Logger
@@ -79,10 +84,11 @@ type Options struct {
 
 // Set is an erasure-coded storage.SetBackend.
 type Set struct {
-	index  int
-	drives []drive.Drive
-	opts   Options
-	coders sync.Map // "k+m" -> *ec.Coder
+	inlineMax int64 // resolved Options.InlineMax (0: off)
+	index     int
+	drives    []drive.Drive
+	opts      Options
+	coders    sync.Map // "k+m" -> *ec.Coder
 
 	mu      sync.RWMutex
 	buckets map[string]*bucket
@@ -126,7 +132,8 @@ func Open(ctx context.Context, index int, drives []drive.Drive, opts Options) (*
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{}}
+	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{},
+		inlineMax: objmeta.InlineLimit(opts.InlineMax, n)}
 	s.heal.init()
 	s.each(ctx, func(_ int, d drive.Drive) error {
 		if err := d.Remove(ctx, tmpDir); err != nil {
@@ -403,28 +410,38 @@ func (s *Set) vote(ctx context.Context, path string) fileVote {
 		return err
 	})
 	v.errs = errs
-	counts := map[string]int{}
+	// Group identical contents without copying them (a set has at most 16
+	// drives, and the copies usually all agree): rep is the first drive of
+	// each distinct content, count how many drives hold it.
+	var rep, count []int
 	for p, err := range errs {
 		switch {
 		case err == nil:
 			v.present[p] = true
-			counts[string(v.raws[p])]++
+			g := 0
+			for g < len(rep) && !bytes.Equal(v.raws[rep[g]], v.raws[p]) {
+				g++
+			}
+			if g == len(rep) {
+				rep, count = append(rep, p), append(count, 0)
+			}
+			count[g]++
 		case drive.IsNotFound(err):
 			v.missing++
 		default:
 			v.failed++
 		}
 	}
-	best, bestN := "", 0
-	for c, k := range counts {
-		if k > bestN || k == bestN && c > best {
-			best, bestN = c, k
+	best := -1
+	for g := range rep {
+		if best < 0 || count[g] > count[best] || count[g] == count[best] && bytes.Compare(v.raws[rep[g]], v.raws[rep[best]]) > 0 {
+			best = g
 		}
 	}
-	if bestN > 0 {
-		v.raw = []byte(best)
+	if best >= 0 {
+		v.raw = v.raws[rep[best]]
 		for p := range v.raws {
-			v.have[p] = v.present[p] && string(v.raws[p]) == best
+			v.have[p] = v.present[p] && bytes.Equal(v.raws[p], v.raw)
 		}
 	}
 	return v

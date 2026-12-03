@@ -15,7 +15,7 @@ import (
 //	go test -run '^$' -bench Set -benchmem ./internal/storage/disk/
 func BenchmarkSet(b *testing.B) {
 	storagebench.Run(b, func(b *testing.B, fsync bool) storage.SetBackend {
-		s, err := Open(b.TempDir(), topology.Drive{}, "", Options{Fsync: fsync})
+		s, err := Open(b.TempDir(), topology.Drive{}, "", Options{Fsync: fsync, InlineMax: storagebench.InlineMax()})
 		if err != nil {
 			b.Fatal(err)
 		}

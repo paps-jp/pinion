@@ -81,7 +81,7 @@ func TestConcurrentOverwrites(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			body := bytes.Repeat([]byte{byte('a' + i)}, 10000)
+			body := bytes.Repeat([]byte{byte('a' + i)}, 40000) // larger than inline data
 			if _, err := s.PutObject(ctx, "bkt", "same", bytes.NewReader(body), storage.PutOptions{}); err != nil {
 				t.Error(err)
 			}
@@ -89,7 +89,7 @@ func TestConcurrentOverwrites(t *testing.T) {
 	}
 	wg.Wait()
 	got := readAll(t, s, "bkt", "same")
-	if len(got) != 10000 || strings.Trim(got, got[:1]) != "" {
+	if len(got) != 40000 || strings.Trim(got, got[:1]) != "" {
 		t.Fatalf("torn write: %d bytes", len(got))
 	}
 	// Only one data file may remain after the startup GC.

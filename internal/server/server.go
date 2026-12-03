@@ -141,10 +141,13 @@ type Config struct {
 	// NotifyMaxAttempts before an event goes to the dead-letter queue.
 	NotifyMaxAttempts int
 	// Hooks run before writes.
-	Hooks    []ext.WriteHook
-	Fsync    bool
-	EventLog bool
-	Log      *slog.Logger
+	Hooks []ext.WriteHook
+	Fsync bool
+	// InlineMax is the largest object stored inside meta.json instead of a
+	// data file (0: the default for the set size, negative: off).
+	InlineMax int64
+	EventLog  bool
+	Log       *slog.Logger
 }
 
 // Instance is an assembled server.
@@ -627,7 +630,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			if err != nil {
 				return nil, err
 			}
-			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync})
+			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax})
 			if err != nil {
 				return nil, err
 			}
@@ -721,7 +724,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 	}
 	var backends []storage.SetBackend
 	for si := 0; si < info.Sets; si++ {
-		o := erasure.Options{Parity: parity, Log: cfg.Log}
+		o := erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax}
 		if cl != nil {
 			set := si
 			o.Distributed = true

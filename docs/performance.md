@@ -157,3 +157,37 @@ What remains (next candidates):
 - A single-stream PUT is capped by MD5 (the ETag, which can only be computed serially) and by S3's body checks (CRC64NVME, plus MD5 again when `Content-MD5` is present). This is why `S3/Put/16MiB` does not change.
 - The speed of the multiplication itself (about 1.5 GB/s on 1 CPU) is the limit of table lookups in pure Go. Going further needs SIMD (assembly, or waiting for `simd/archsimd` to become official).
 - Reading from parity instead of waiting for a slow drive (hedging) and read timeouts are not implemented yet.
+
+### 2026-12-03: small objects inside meta.json (inline data)
+
+Changes:
+
+- An object of at most 32 KiB (on sets of up to 4 drives; 128 KiB ÷ drives on wider sets, at least 4 KiB) is stored inside `meta.json` instead of a data file. A PUT writes and fsyncs one file per drive instead of two, and a GET reads the data together with the metadata. On an erasure set every drive keeps a full copy (see `docs/disk-format.md`).
+- `PINION_BENCH_INLINE=0` turns inline data off in the benchmarks, for comparisons like the one below. The shared suite gained a 16 KiB size.
+
+Medians of `-count 5`, inline off → on, on the same machine (Windows, NTFS, the 4 drives are directories on one NVMe SSD):
+
+| Benchmark | Single drive | Erasure 2+2 (4 drives) |
+|---|---|---|
+| `Put/4KiB/fsync` | 5.73 → 2.85 ms (−50%) | 10.04 → 3.20 ms (−68%) |
+| `Put/16KiB/fsync` | 5.37 → 3.09 ms (−42%) | 9.09 → 3.42 ms (−62%) |
+| `Put/4KiB/nosync` | 3.38 → 1.44 ms (−57%) | 4.34 → 2.20 ms (−49%) |
+| `PutParallel/4KiB/fsync` | 1.49 → 0.98 ms (−34%) | 3.67 → 1.86 ms (−49%) |
+| `Get/4KiB` | 199 → 107 µs (−46%) | 488 → 223 µs (−54%) |
+| `GetParallel/4KiB` | 64.7 → 36.5 µs (−44%) | 173 → 111 µs (−36%) |
+| Allocations, `Put/4KiB` | 77 → 59 | 376 → 173 |
+| `Put/64KiB/fsync` (over the limit, data files either way) | 5.84 → 5.24 ms | 10.4 → 8.3 ms |
+
+The 64 KiB rows take the same path in both runs; their differences show the run-to-run variance of fsync on this machine, not an effect of the change.
+
+warp (Docker Desktop, concurrency 20, 30 seconds, one run each). A first run showed GET and STAT of 4 KiB on 4 drives 30% slower with inline data: every read compared the copies of `meta.json`, now about 5.5 KiB instead of 0.5 KiB, by converting each to a string map key, and every PUT allocated a 32 KiB read buffer. The vote now compares the copies in place and the buffer comes from a pool (STAT allocations 69 → 39 KB). The second run, off → on:
+
+| Workload | 1 drive | 4 drives (EC 2+2) |
+|---|---|---|
+| PUT 4 KiB | 1,666 → 2,002 obj/s (p50 12.0 → 8.9 ms) | 753 → 787 obj/s (p50 27.1 → 25.4 ms) |
+| GET 4 KiB | 23,252 → 33,054 obj/s | 13,927 → 16,240 obj/s |
+| STAT 4 KiB | 16,690 → 36,007 obj/s | 24,789 → 22,735 obj/s |
+
+Single warp runs on Docker Desktop vary widely: the same configuration measured 460 and 1,430 obj/s for PUT 16 KiB on one drive, and 1,518 and 787 obj/s for PUT 4 KiB on 4 drives with inline data, in the two runs. The Go benchmarks above are the reliable comparison; measure concurrent PUTs on a Linux host with real drives before deciding on the next step.
+
+What remains: a small PUT still fsyncs once per drive and request. Batching the fsyncs of concurrent writes (group commit, or a per-drive log of `meta.json` records with CRCs that is fsynced once per batch before the requests are acknowledged) is the next candidate; see the warp results with concurrency first. The rename of `meta.json` into place is not followed by an fsync of the directory.

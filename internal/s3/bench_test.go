@@ -28,6 +28,7 @@ import (
 //
 //	PINION_BENCH_DRIVES=4   drives (default 1; 4 or more form an erasure set)
 //	PINION_BENCH_FSYNC=0    disable fsync (default on, like the server)
+//	PINION_BENCH_INLINE=0   store small objects in data files (default inline)
 //
 //	go test -run '^$' -bench S3 -benchmem ./internal/s3/
 func BenchmarkS3(b *testing.B) {
@@ -134,8 +135,9 @@ func startBenchServer(b *testing.B) *client.Client {
 	}
 	inst, err := server.New(context.Background(), server.Config{
 		Drives: drives, RootUser: testAK, RootPassword: testSK, Region: "us-east-1",
-		Fsync: os.Getenv("PINION_BENCH_FSYNC") != "0",
-		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Fsync:     os.Getenv("PINION_BENCH_FSYNC") != "0",
+		InlineMax: storagebench.InlineMax(),
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		b.Fatal(err)

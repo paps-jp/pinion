@@ -10,6 +10,7 @@ With a single drive, losing that disk loses the data. Give Pinion two or more dr
 - **Erasure sets**: drives are grouped into erasure sets (sets) of 2 to 16 drives. The set size is the largest number from 2 to 16 that divides the drive count: 8 drives make one set of 8, 32 drives make two sets of 16.
 - **Placement**: each object goes to one set chosen from its key, and its fragments are written to every drive of that set.
 - **Encoding**: data is Reed–Solomon encoded in 1 MiB blocks. With a set of N drives and parity P, each block becomes N − P data fragments and P parity fragments.
+- **Small objects**: an object of at most 128 KiB ÷ N (between 4 KiB and 32 KiB; 32 KiB on 4 drives) is not encoded. A full copy is stored inside `meta.json` on every drive of the set, so a write creates one file per drive instead of two and a read opens no data file. A CRC-32C and the comparison of the copies between drives detect damage, and healing copies `meta.json` to the drives that lack it. `PINION_INLINE_MAX` changes the limit, and `0` turns it off.
 - **Corruption detection**: every block of a fragment carries a SHA-256. When a read finds a corrupt block (bitrot), Pinion rebuilds the data from the other fragments, returns it, and queues the object for healing.
 - **Read quorum**: N − P drives of the set must be readable.
 - **Write quorum**: N − P drives, or N − P + 1 when data and parity are equal (N = 2P).
@@ -110,7 +111,7 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
 
 ## Plan the capacity
 
-Usable capacity is raw capacity × (N − P) ÷ N, a little less in practice because of metadata.
+Usable capacity is raw capacity × (N − P) ÷ N, a little less in practice because of metadata. Small objects kept inside `meta.json` take a full copy on every drive, up to 128 KiB per object across the set.
 
 With the default parity (failures are counted per set):
 
@@ -429,7 +430,7 @@ A server with one drive (`pinion server /data`) uses a format of its own (format
   .pinion.sys/config/          IAM, KMS, replication, approvals and other settings
   buckets/bkt-<name>/bucket.json                          bucket settings
   buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json  every version of a key
-  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>     data
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>     data (objects of up to 32 KiB are inside meta.json)
   buckets/bkt-<name>/index/                               key index
 ```
 

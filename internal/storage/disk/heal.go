@@ -77,6 +77,12 @@ func (s *Set) verifyKey(bucketName, key string, deep bool) storage.HealItem {
 		// (MD5 of the part MD5s, "-", part count) instead.
 		var sums []byte
 		unknown := 0
+		if v.IsInline() {
+			if _, err := v.InlineData(); err != nil {
+				problems = append(problems, err.Error())
+			}
+			continue
+		}
 		for _, p := range v.Parts {
 			path := filepath.Join(dir, p.File)
 			fi, err := os.Stat(path)

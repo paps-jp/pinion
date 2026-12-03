@@ -485,6 +485,7 @@ pinion quota clear local/uploads               # 上限をなくす
 | `PINION_HEAL_INTERVAL` | `24h` | 定期的な全体の修復の間隔。`0` で止めます |
 | `PINION_KMS_SECRET_KEY` | なし | SSE のマスター鍵（`名前:32 バイトの base64`）。全ノードで同じ値（[暗号化](/encryption/)） |
 | `PINION_FSYNC` | 開発モード以外はオン | `1` / `0` で fsync を強制的にオン・オフします |
+| `PINION_INLINE_MAX` | 128 KiB ÷ set のドライブ数（4〜32 KiB） | データのファイルではなく `meta.json` の中に置くオブジェクトの上限（`16KiB` などの大きさ、`1MiB` まで）。`0` ですべてデータのファイルに置きます |
 | `PINION_SCANNER_INTERVAL` | `1h` | ライフサイクルの走査の間隔 |
 | `PINION_REPLICATION_WORKERS` | `16` | レプリケーションの送り先ごとの送信の並列数（1〜256）。同じキーのバージョンは必ず同じ送り手を通ります |
 | `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | 送り先ごとに待ち行列へ置く件数の上限。超えた分は `PENDING` のまま残り、`pinion replicate resync` で送ります |

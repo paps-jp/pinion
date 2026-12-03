@@ -11,6 +11,8 @@
 #   PINION_IMAGE=pinion:dev scripts/bench.sh
 #   DURATION=1m CONCURRENT=64 scripts/bench.sh
 #   WORKLOADS="put:4KiB get:1MiB" scripts/bench.sh
+#   SERVER_ENV="PINION_INLINE_MAX=0" scripts/bench.sh
+#                                           # extra variables for the server (space separated)
 #   TARGET=host:9000 ACCESS_KEY=... SECRET_KEY=... scripts/bench.sh
 #                                           # an existing server (e.g. for comparison)
 #
@@ -70,9 +72,14 @@ else
   if [ "$drives" -gt 1 ]; then
     data="/data/d{1...$drives}"
   fi
+  envargs=
+  for kv in ${SERVER_ENV:-}; do
+    envargs="$envargs -e $kv"
+  done
   docker rm -f pinion-bench >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086 # envargs is a list of -e options
   docker run -d --name pinion-bench --network "$net" --network-alias pinion \
-    -e PINION_ROOT_USER=$ak -e PINION_ROOT_PASSWORD=$sk \
+    -e PINION_ROOT_USER=$ak -e PINION_ROOT_PASSWORD=$sk $envargs \
     "$image" server "$data" >/dev/null
   trap 'docker rm -f pinion-bench >/dev/null 2>&1 || true' EXIT
   host=pinion:9000
