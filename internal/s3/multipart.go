@@ -190,7 +190,41 @@ func (q *request) uploadPartCopy() error {
 	return q.writeXML(http.StatusOK, res)
 }
 
+// completeChecksum checks the object checksum headers of a
+// CompleteMultipartUpload request against the upload and returns the
+// checksum the backend has to compare (nil when there is nothing to
+// compare: no header, or an upload created without a checksum algorithm,
+// whose parts were verified one by one as they arrived).
+func completeChecksum(u storage.UploadInfo, algo, value, typ string) (map[string]string, error) {
+	typ = strings.ToUpper(typ)
+	if typ != "" && typ != checksum.TypeFullObject && typ != checksum.TypeComposite {
+		return nil, s3err.InvalidRequest.WithMessage("Value for x-amz-checksum-type header is invalid.")
+	}
+	if u.ChecksumAlgorithm == "" {
+		return nil, nil
+	}
+	if algo != "" && algo != u.ChecksumAlgorithm {
+		return nil, s3err.InvalidRequest.WithMessage("Checksum Type mismatch occurred, expected checksum Type: %s, actual checksum Type: %s.",
+			strings.ToLower(u.ChecksumAlgorithm), strings.ToLower(algo))
+	}
+	uploadType := u.ChecksumType
+	if uploadType == "" {
+		uploadType = checksum.DefaultType(u.ChecksumAlgorithm)
+	}
+	if typ != "" && typ != uploadType {
+		return nil, s3err.BadDigest.WithMessage("The x-amz-checksum-type you specified (%s) is not the checksum type of the multipart upload (%s).", typ, uploadType).
+			WithHint("Send the checksum type the upload was created with, or leave the header out.")
+	}
+	if algo == "" {
+		return nil, nil
+	}
+	return map[string]string{algo: value}, nil
+}
+
 func (q *request) completeMultipartUpload() error {
+	// On this request an x-amz-checksum-* header is the checksum of the
+	// whole object, not of the XML body.
+	wantAlgo, want := q.auth.Body.ObjectChecksum()
 	var req completeMultipartUpload
 	if err := readXMLBody(q.auth.Body, &req); err != nil {
 		return err
@@ -208,8 +242,15 @@ func (q *request) completeMultipartUpload() error {
 	}
 	if u, err := q.s.Layer.GetUpload(q.ctx(), q.bucket, q.key, q.uploadID()); err == nil {
 		opts.ReplicationStatus = q.replicationStatus(q.key, u.Tags)
+		if opts.WantChecksums, err = completeChecksum(u, wantAlgo, want, q.r.Header.Get("X-Amz-Checksum-Type")); err != nil {
+			return err
+		}
 	}
 	oi, err := q.s.Layer.CompleteMultipartUpload(q.ctx(), q.bucket, q.key, q.uploadID(), parts, opts)
+	if errors.Is(err, storage.ErrChecksumMismatch) {
+		return s3err.BadDigest.WithMessage("The %s you specified did not match the calculated checksum.", checksum.HeaderName(wantAlgo)).
+			WithHint("The parts listed in the request do not add up to the object checksum sent with it. The upload is kept: complete it again with the right checksum, or abort it.")
+	}
 	repeat := false
 	if errors.Is(err, storage.ErrUploadNotFound) {
 		oi, repeat = q.s.completed.lookup(q.uploadID(), q.bucket, q.key, parts)

@@ -404,6 +404,9 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 			sumv, ok = checksum.Composite(algo, partSums)
 		}
 		if ok {
+			if want, declared := opts.WantChecksums[algo]; declared && !checksum.SameObject(want, sumv) {
+				return storage.ObjectInfo{}, storage.ErrChecksumMismatch
+			}
 			v.Checksums = map[string]string{algo: sumv}
 			v.ChecksumType = typ
 		}
