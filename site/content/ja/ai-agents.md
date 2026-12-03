@@ -110,7 +110,7 @@ claude mcp add pinion -- pinion mcp agent
 | `list_buckets` | バケットの一覧 |
 | `list_objects` | オブジェクトと共通のプレフィックスの一覧。`delimiter` の既定は `/`（フォルダーのように見る）、`""` で平らな一覧。`max` の既定は 100、上限 1000 |
 | `search_objects` | キー・サイズ・更新日時・Content-Type・ユーザーメタデータ・タグで検索します（下の「メタデータ検索」）。中身の検索が有効なバケットでは `text:語` で中身も探せます（束の中で当たった文書は物の下に並びます。`perObject`、`perGroup`）。`limit` の既定は 50、上限 1000。続きは `after` で取ります |
-| `count_documents` | 中身の検索が有効なバケットの文書の数を数えます（束は 1 行 1 文書、それ以外は 1 物 1 文書）。`text:` の語・期間で絞り、日（時間帯を指定）とまとまりごとに分けられます。バケット全体の `s3:GetObject` が要ります |
+| `count_documents` | 中身の検索が有効なバケットの文書の数を数えます（束は 1 行 1 文書、それ以外は 1 物 1 文書）。`text:` の語・期間で絞り、日（時間帯を指定）とまとまりごとに分けられます。バケット全体の `s3:GetObject` が要ります（一部に Deny があると数えられません） |
 | `stat_object` | サイズ、ETag、Content-Type、メタデータ、タグの数 |
 | `get_object_text` | UTF-8 のテキストを読みます。`maxBytes` の既定は 64 KiB、上限 1 MiB。バイナリは読まず、`presign_get` を使うよう返します |
 | `list_versions` | バージョンと削除マーカーの一覧（最大 1000 件） |

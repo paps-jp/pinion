@@ -156,7 +156,7 @@
           "dedupe": {"type": "boolean", "default": true, "description": "Bundles: of the documents with the same document key, only the newest"}}}}}},
         "responses": {"200": {"description": "Matches", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchResult"}}}},
           "400": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}},
-    "/search/count": {"post": {"summary": "Count the documents of a bucket with text search (the lines of bundles, one per other object), optionally only those holding one text: term, split by day and group, the largest counts first. Needs s3:ListBucket on the bucket and s3:GetObject on all of its objects (bucket/*); the term is never logged",
+    "/search/count": {"post": {"summary": "Count the documents of a bucket with text search (the lines of bundles, one per other object), optionally only those holding one text: term, split by day and group, the largest counts first. Needs s3:ListBucket on the bucket and s3:GetObject on every object of it (bucket/*), with no Deny or condition that may reach a part of it (counts tell about every object); the term is never logged",
       "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["bucket"], "properties": {"bucket": {"type": "string"},
         "q": {"type": "string", "description": "Empty (every document) or one text: term, e.g. text:invoice; everything after text: is the term, spaces too (text:new york)"},
         "verify": {"type": "boolean", "description": "Check each document against its text (slower); otherwise the N-grams alone decide"},

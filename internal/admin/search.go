@@ -94,6 +94,18 @@ func (h *Handler) canRead(id iam.Identity, bucket, key string) bool {
 	return h.IAM.Authorize(id, iam.Request{Action: "s3:GetObject", Resource: "arn:aws:s3:::" + bucket + "/" + key}) == iam.Allow
 }
 
+// canCount reports whether id may count the documents of a bucket: counts
+// tell about the contents of every object, so the IAM policies must allow
+// listing the bucket and reading each of its objects whatever the request,
+// with no Deny that may reach a part of it (iam.Store.AllowsAll).
+func (h *Handler) canCount(id iam.Identity, bucket string) bool {
+	if id.Root || h.IAM == nil {
+		return true
+	}
+	return h.IAM.AllowsAll(id, "s3:ListBucket", "arn:aws:s3:::"+bucket) &&
+		h.IAM.AllowsAll(id, "s3:GetObject", "arn:aws:s3:::"+bucket+"/*")
+}
+
 const queryExample = "Example: tag.project=x AND size>1GB AND modified<7d AND key^logs/ (text:WORD searches contents)"
 
 // search serves GET /search?q=&bucket=&limit=&after=. Results are limited
@@ -253,8 +265,8 @@ const countRows = 1000
 // searchCount serves POST /search/count: the number of documents of a
 // bucket (bundle documents, one per other object), optionally holding a
 // text: term, split by day and group. It needs s3:ListBucket on the
-// bucket and s3:GetObject on all of its objects (counts tell about
-// contents). The term is never logged or returned.
+// bucket and s3:GetObject on every object of it (canCount: counts tell
+// about contents). The term is never logged or returned.
 func (h *Handler) searchCount(w http.ResponseWriter, r *http.Request, id iam.Identity, body io.Reader) error {
 	var req countRequest
 	if err := decode(body, &req); err != nil {
@@ -284,8 +296,9 @@ func (h *Handler) searchCount(w http.ResponseWriter, r *http.Request, id iam.Ide
 	if _, err := h.Layer.BucketInfo(r.Context(), req.Bucket); err != nil {
 		return err
 	}
-	if !h.canList(id, req.Bucket) || !h.canRead(id, req.Bucket, "*") {
-		return errf(http.StatusForbidden, "AccessDenied", "Counting needs s3:ListBucket on the bucket and s3:GetObject on all of its objects (BUCKET/*).",
+	if !h.canCount(id, req.Bucket) {
+		return errf(http.StatusForbidden, "AccessDenied",
+			"Counting needs s3:ListBucket on the bucket and s3:GetObject on every object of it (BUCKET/*), with no Deny or condition on a part of it. Searching still shows the objects you may read.",
 			"%s may not count %s", id.Username, req.Bucket)
 	}
 	if h.Text == nil {

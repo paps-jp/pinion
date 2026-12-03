@@ -162,6 +162,14 @@ func (m *Manager) loadPlugin(dir string) error {
 			}
 			env = append(env, "PINION_PLUGIN_DATA_DIR="+data)
 		}
+		if man.API == "search/v1" {
+			// A search plugin keeps its index in its data directory, so the
+			// process it replaces stops before the new one opens it: two
+			// processes never write one index. Calls fail meanwhile
+			// (searches with SearchUnavailable); events are retried from
+			// the queue and backfills resume.
+			m.stop(man.Name)
+		}
 		p, err = startGRPC(man, dir, m.Log, env)
 	default:
 		return fmt.Errorf("%s: the %s runtime is configured elsewhere (webhooks: PINION_HOOK_*; CLI plugins: pinion-<name> on PATH)", man.Name, man.Runtime)
@@ -182,6 +190,17 @@ func (m *Manager) loadPlugin(dir string) error {
 		m.Loaded(man)
 	}
 	return nil
+}
+
+// stop stops and forgets the plugin of a name, if one is loaded.
+func (m *Manager) stop(name string) {
+	m.mu.Lock()
+	old := m.plugins[name]
+	delete(m.plugins, name)
+	m.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 // Reload reloads one plugin by name, or all of them when name is empty.

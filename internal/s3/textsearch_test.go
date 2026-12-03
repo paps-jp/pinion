@@ -366,6 +366,62 @@ func TestTextSearch(t *testing.T) {
 	// Only administrators enable text search.
 	expectCode(alice.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, nil), "AccessDenied")
 
+	// Counting tells about every object of a bucket: a user who may read
+	// the whole bucket counts, one denied a folder of it does not (and
+	// still searches).
+	all := `{"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":["arn:aws:s3:::docs","arn:aws:s3:::docs/*"]}`
+	for name, statements := range map[string]string{
+		"docs-all":         all,
+		"docs-but-private": all + `,{"Effect":"Deny","Action":"s3:GetObject","Resource":"arn:aws:s3:::docs/private/*"}`,
+	} {
+		if err := adm.Admin(ctx, http.MethodPut, "/policies/"+name, nil, []byte(`{"Version":"2012-10-17","Statement":[`+statements+`]}`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	countDocs := func(ak, policy string) error {
+		u := addUser(t, adm, ak, policy)
+		cl, err := client.New(ts.URL, u.AccessKey, u.SecretKey, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := search(cl, map[string]any{"q": "text:請求書", "bucket": "docs"}); err != nil {
+			t.Fatalf("%s searching: %v", ak, err)
+		}
+		var out struct{ Rows []any }
+		return cl.Admin(ctx, http.MethodPost, "/search/count", nil, map[string]any{"bucket": "docs"}, &out)
+	}
+	if err := countDocs("dave", "docs-all"); err != nil {
+		t.Fatalf("dave may read all of docs but not count: %v", err)
+	}
+	expectCode(countDocs("carol", "docs-but-private"), "AccessDenied")
+
+	// The plugin is replaced while objects are being written: the old
+	// process stops before the new one opens the index, and the objects
+	// written meanwhile reach the new one.
+	for i := 0; i < 20; i++ {
+		put("docs", fmt.Sprintf("reload/%02d.txt", i), "text/plain", fmt.Sprintf("再読込試験 %d", i))
+		if i == 9 {
+			if err := adm.Admin(ctx, http.MethodPost, "/plugins/reload?name=search-text", nil, nil, nil); err != nil {
+				t.Fatalf("reload: %v", err)
+			}
+		}
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		res, err := search(adm, map[string]any{"q": "text:再読込試験", "bucket": "docs", "limit": 100})
+		if err == nil && len(res.Objects) == 20 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after the reload: %d objects, %v", len(res.Objects), err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, st := range inst.Plugins.Status() {
+		if st.Name == "search-text" && st.State != "ready" {
+			t.Fatalf("after the reload: %+v", st)
+		}
+	}
+
 	testBundles(t, ctx, c, adm, alice)
 
 	// Disabling drops the index.
