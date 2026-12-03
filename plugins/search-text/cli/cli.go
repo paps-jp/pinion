@@ -49,9 +49,12 @@ Usage:
                                                    rebuild the index (the whole bucket: results are
                                                    incomplete until it is done) or send a prefix again
   pinion search-text count ALIAS/BUCKET ['text:WORD'] [--by day,group] [--tz ZONE]
-                     [--from DATE] [--to DATE] [--verify] [--limit 1000]
+                     [--from DATE] [--to DATE] [--verify] [--dedupe] [--limit 1000]
                                                    count documents (bundle lines, one per other object),
-                                                   the largest counts first
+                                                   the largest counts first; --from and --to take a
+                                                   date (both days included) or an RFC 3339 time
+                                                   (--to excluded); --dedupe counts a document key
+                                                   once in each row
 
 Then search with:  pinion search ALIAS/BUCKET 'text:WORD'
 `
@@ -115,6 +118,7 @@ func (a *App) run(args []string) error {
 	from := fs.String("from", "", "")
 	to := fs.String("to", "", "")
 	verify := fs.Bool("verify", false, "")
+	dedupe := fs.Bool("dedupe", false, "")
 	limit := fs.Int("limit", 0, "")
 	// Flags may come after the target.
 	var pos []string
@@ -171,7 +175,7 @@ func (a *App) run(args []string) error {
 		if bucket == "" {
 			return &usageError{"count takes ALIAS/BUCKET"}
 		}
-		req := countRequest{Bucket: bucket, Verify: *verify, TZ: *tz, Limit: *limit}
+		req := countRequest{Bucket: bucket, Verify: *verify, TZ: *tz, Limit: *limit, Dedupe: *dedupe}
 		if len(pos) == 2 {
 			req.Q = pos[1]
 		}
@@ -184,6 +188,9 @@ func (a *App) run(args []string) error {
 		}
 		if req.To, err = parseDay(*to, *tz); err != nil {
 			return &usageError{"--to: " + err.Error()}
+		}
+		if isDate(*to) {
+			req.To = req.To.AddDate(0, 0, 1) // a date includes its day
 		}
 		c, err := a.client(alias)
 		if err != nil {
@@ -303,6 +310,13 @@ type countRequest struct {
 	By     []string  `json:"by,omitempty"`
 	TZ     string    `json:"tz,omitempty"`
 	Limit  int       `json:"limit,omitempty"`
+	Dedupe bool      `json:"dedupe,omitempty"`
+}
+
+// isDate reports whether s is a date alone (2026-12-01), not a time.
+func isDate(s string) bool {
+	_, err := time.Parse(time.DateOnly, s)
+	return err == nil
 }
 
 // parseDay reads a date (the start of that day in the zone tz) or an RFC

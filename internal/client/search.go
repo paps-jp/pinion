@@ -112,6 +112,7 @@ type CountRequest struct {
 	By     []string  `json:"by,omitempty"` // "day" and/or "group"
 	TZ     string    `json:"tz,omitempty"`
 	Limit  int       `json:"limit,omitempty"`
+	Dedupe bool      `json:"dedupe,omitempty"` // a document key once in each row
 }
 
 // CountRow is one row of a count.

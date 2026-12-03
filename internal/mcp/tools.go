@@ -139,20 +139,21 @@ func ReadTools(c *client.Client) []Tool {
 				"by":     map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"day", "group"}}, "description": "Split by day and/or group"},
 				"tz":     str("Time zone of days (IANA, such as Asia/Tokyo; default UTC)"),
 				"verify": map[string]any{"type": "boolean", "description": "Check each document against its text (slower, exact)"},
+				"dedupe": map[string]any{"type": "boolean", "description": "Count a document key once in each row"},
 				"limit":  intg("Maximum rows (default 1000)")}, "bucket"),
 			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
 				var in struct {
 					Bucket, Query, TZ string
 					From, To          time.Time
 					By                []string
-					Verify            bool
+					Verify, Dedupe    bool
 					Limit             int
 				}
 				if err := DecodeArgs(raw, &in); err != nil {
 					return "", nil, err
 				}
 				res, err := c.Count(ctx, client.CountRequest{Bucket: in.Bucket, Q: in.Query, From: in.From, To: in.To, By: in.By, TZ: in.TZ,
-					Verify: in.Verify, Limit: in.Limit})
+					Verify: in.Verify, Limit: in.Limit, Dedupe: in.Dedupe})
 				if err != nil {
 					return "", nil, err
 				}

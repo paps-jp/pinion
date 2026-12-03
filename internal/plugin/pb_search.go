@@ -70,6 +70,8 @@ type CountRequest struct {
 	By                       []string
 	TZ                       string
 	Limit                    int
+	// Dedupe counts a document key once in each row.
+	Dedupe bool
 }
 
 // CountRow is a count of documents.
@@ -508,6 +510,7 @@ func (r *CountRequest) Marshal() []byte {
 	}
 	e.String(7, r.TZ)
 	e.Int64(8, int64(r.Limit))
+	e.Bool(9, r.Dedupe)
 	return e.Bytes()
 }
 
@@ -531,6 +534,8 @@ func (r *CountRequest) Unmarshal(b []byte) error {
 			r.TZ = f.String()
 		case 8:
 			r.Limit = int(int32(f.U))
+		case 9:
+			r.Dedupe = f.Bool()
 		}
 		return nil
 	})

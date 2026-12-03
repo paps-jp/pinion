@@ -17,6 +17,7 @@ type fakeAdmin struct {
 	mu      sync.Mutex
 	enabled bool
 	calls   []string
+	count   map[string]any // the last count request
 }
 
 func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -38,6 +39,10 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/pinion/admin/v1/text-index":
 		json.NewEncoder(w).Encode(map[string]any{"buckets": []any{map[string]any{"bucket": "docs", "enabled": f.enabled, "objects": 990,
 			"skipped": 10, "skipReasons": map[string]int{"binary": 10}, "backfillDone": false, "diskBytes": 1 << 20}}})
+	case r.Method == http.MethodPost && r.URL.Path == "/pinion/admin/v1/search/count":
+		f.count = map[string]any{}
+		json.NewDecoder(r.Body).Decode(&f.count)
+		json.NewEncoder(w).Encode(map[string]any{"bucket": "docs", "rows": []any{map[string]any{"day": "2026-12-03", "count": 3}}})
 	case r.Method == http.MethodDelete && r.URL.Path == "/pinion/admin/v1/text-index/docs":
 		f.enabled = false
 		json.NewEncoder(w).Encode(map[string]any{"bucket": "docs", "enabled": false})
@@ -96,5 +101,31 @@ func TestCLI(t *testing.T) {
 	}
 	if code, _, _ = run(t, srv, nil, "frobnicate", "t"); code != ExitUsage {
 		t.Fatalf("unknown command: %d", code)
+	}
+}
+
+// A date for --to includes its day (in --tz); a time is the excluded end.
+func TestCountDates(t *testing.T) {
+	f := &fakeAdmin{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	for _, c := range []struct {
+		args     []string
+		from, to string
+	}{
+		{[]string{"--from", "2026-12-03", "--to", "2026-12-03", "--tz", "Asia/Tokyo"}, "2026-12-03T00:00:00+09:00", "2026-12-04T00:00:00+09:00"},
+		{[]string{"--from", "2026-11-01", "--to", "2026-11-30"}, "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z"},
+		{[]string{"--from", "2026-12-03T00:00:00Z", "--to", "2026-12-03T02:00:00Z"}, "2026-12-03T00:00:00Z", "2026-12-03T02:00:00Z"},
+	} {
+		args := append([]string{"count", "t/docs", "text:new york", "--dedupe", "--json"}, c.args...)
+		if code, _, errs := run(t, srv, nil, args...); code != 0 {
+			t.Fatalf("%v: %d %s", c.args, code, errs)
+		}
+		f.mu.Lock()
+		got := f.count
+		f.mu.Unlock()
+		if got["from"] != c.from || got["to"] != c.to || got["dedupe"] != true || got["q"] != "text:new york" {
+			t.Errorf("%v: sent %v", c.args, got)
+		}
 	}
 }

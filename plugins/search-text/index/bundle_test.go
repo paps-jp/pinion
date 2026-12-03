@@ -80,10 +80,14 @@ func (n *naiveBundles) search(term string, dd bool) []Match {
 	return out
 }
 
-func (n *naiveBundles) count(term string, byDay, byGroup bool, loc *time.Location) []CountRow {
+func (n *naiveBundles) count(term string, byDay, byGroup bool, loc *time.Location, from, to int64, dedupe bool) []CountRow {
 	type key struct{ day, group string }
 	counts := map[key]int64{}
-	add := func(t int64, g string) {
+	seen := map[key]map[string]bool{}
+	add := func(t int64, g, id string) {
+		if from != 0 && t < from || to != 0 && t >= to {
+			return
+		}
 		var k key
 		if byDay {
 			k.day = time.Unix(0, t).In(loc).Format(time.DateOnly)
@@ -91,16 +95,25 @@ func (n *naiveBundles) count(term string, byDay, byGroup bool, loc *time.Locatio
 		if byGroup {
 			k.group = g
 		}
+		if dedupe {
+			if seen[k] == nil {
+				seen[k] = map[string]bool{}
+			}
+			if seen[k][id] {
+				return
+			}
+			seen[k][id] = true
+		}
 		counts[k]++
 	}
 	if term != "" {
 		for _, m := range n.search(term, false) {
-			add(m.when(), m.Group)
+			add(m.when(), m.Group, m.DocKey)
 		}
 	} else {
 		for _, ps := range n.objs {
 			for _, p := range ps {
-				add(p.At*1e9, p.Site)
+				add(p.At*1e9, p.Site, p.URL)
 			}
 		}
 	}
@@ -192,16 +205,41 @@ func TestBundlesMatchNaive(t *testing.T) {
 					t.Fatalf("step %d, %q dedupe %v:\n got %+v\nwant %+v", step, term, dd, got, want)
 				}
 			}
+			// A time window: some of the five days, or none.
+			var from, to int64
+			if r.IntN(2) == 0 {
+				from = (1764460800 + int64(r.IntN(3*86400))) * 1e9
+				to = from + int64(1+r.IntN(2*86400))*1e9
+			}
+			got, err := b.SearchWith(term, SearchOptions{Verify: true, Relevance: true, From: from, To: to})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []Match
+			for _, m := range ref.search(term, false) {
+				if w := m.when(); (from == 0 || w >= from) && (to == 0 || w < to) {
+					want = append(want, m)
+				}
+			}
+			for i := range got {
+				got[i].VersionID = ""
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("step %d, %q in [%d, %d):\n got %+v\nwant %+v", step, term, from, to, got, want)
+			}
 			for _, cs := range []struct {
 				term          string
 				byDay, byGrop bool
 			}{{"", true, true}, {term, true, false}, {"", false, true}} {
-				got, _, err := b.Count(CountOptions{Term: cs.term, Verify: true, ByDay: cs.byDay, ByGroup: cs.byGrop, Loc: tokyo})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if want := ref.count(cs.term, cs.byDay, cs.byGrop, tokyo); !slices.Equal(got, want) {
-					t.Fatalf("step %d, count %+v:\n got %v\nwant %v", step, cs, got, want)
+				for _, dd := range []bool{false, true} {
+					got, _, err := b.Count(CountOptions{Term: cs.term, Verify: true, ByDay: cs.byDay, ByGroup: cs.byGrop, Loc: tokyo,
+						From: from, To: to, Dedupe: dd})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if want := ref.count(cs.term, cs.byDay, cs.byGrop, tokyo, from, to, dd); !slices.Equal(got, want) {
+						t.Fatalf("step %d, count %+v in [%d, %d) dedupe %v:\n got %v\nwant %v", step, cs, from, to, dd, got, want)
+					}
 				}
 			}
 		}
@@ -249,5 +287,79 @@ func TestCountRange(t *testing.T) {
 	rows, more, _ := b.Count(CountOptions{ByGroup: true, Limit: 1})
 	if fmt.Sprint(rows) != "[{ x 2}]" || !more {
 		t.Fatalf("limit: %v %v", rows, more)
+	}
+}
+
+// Checks against the text stop at the deadline.
+func TestCheckDeadline(t *testing.T) {
+	s := newStore(t, t.TempDir(), &clock{t: time.Now()})
+	defer s.Close()
+	b, _ := s.Bucket("bk", true)
+	body := `{"url":"a","site":"x","at":"2026-12-01T00:30:00Z","text":"請求書"}`
+	if err := b.ApplyWith([]Item{{Key: "crawl/1.jsonl", ContentType: "application/x-ndjson", Body: []byte(body)}}, nil, ApplyOptions{Bundles: []extract.Bundle{pages}}); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Second)
+	if _, err := b.SearchWith("請求書", SearchOptions{Verify: true, Deadline: past}); err != ErrTooSlow {
+		t.Fatalf("verify past the deadline: %v", err)
+	}
+	if _, _, err := b.Count(CountOptions{Term: "請求書", Verify: true, Deadline: past}); err != ErrTooSlow {
+		t.Fatalf("count past the deadline: %v", err)
+	}
+	// Without checks the deadline does not apply.
+	if ms, err := b.SearchWith("請求書", SearchOptions{Deadline: past}); err != nil || len(ms) != 1 {
+		t.Fatalf("N-grams alone: %v %v", ms, err)
+	}
+}
+
+// Checks against the text run while objects are indexed and segments
+// merged: indexing goes on, and a check that meets a segment a merge closed
+// starts again instead of rebuilding the index.
+func TestCheckWhileIndexing(t *testing.T) {
+	old := mergeAt
+	mergeAt = 2
+	defer func() { mergeAt = old }()
+	s := newStore(t, t.TempDir(), &clock{t: time.Now()})
+	defer s.Close()
+	b, _ := s.Bucket("bk", true)
+	o := ApplyOptions{Bundles: []extract.Bundle{pages}}
+	line := func(i int) string {
+		raw, _ := json.Marshal(page{URL: fmt.Sprintf("u%d", i), Site: "x", At: 1764460800 + int64(i), Text: "請求書と見積書 " + strings.Repeat("あ", 200)})
+		return string(raw) + "\n"
+	}
+	var body strings.Builder
+	for i := 0; i < 2000; i++ {
+		body.WriteString(line(i))
+	}
+	if err := b.ApplyWith([]Item{{Key: "crawl/base.jsonl", ContentType: "application/x-ndjson", Body: []byte(body.String())}}, nil, o); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for k := 0; k < 20; k++ {
+			ms, err := b.SearchWith("請求書", SearchOptions{Verify: true})
+			if err != nil || len(ms) < 2000 {
+				done <- fmt.Errorf("search %d: %d matches, %v", k, len(ms), err)
+				return
+			}
+		}
+		done <- nil
+	}()
+	for k := 0; k < 30; k++ {
+		key := fmt.Sprintf("crawl/%02d.jsonl", k)
+		if err := b.ApplyWith([]Item{{Key: key, ContentType: "application/x-ndjson", Body: []byte(line(10000 + k))}}, nil, o); err != nil {
+			t.Fatal(err)
+		}
+		if k%5 == 4 {
+			if err := b.MergeNow(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if st := b.Status(); st.Objects != 31 || st.Documents != 2030 {
+		t.Fatalf("status %+v", st)
 	}
 }

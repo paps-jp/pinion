@@ -243,6 +243,8 @@ type countRequest struct {
 	By     []string  `json:"by,omitempty"`
 	TZ     string    `json:"tz,omitempty"`
 	Limit  int       `json:"limit,omitempty"`
+	// Dedupe counts a document key once in each row.
+	Dedupe bool `json:"dedupe,omitempty"`
 }
 
 // countRows is the most rows a count returns.
@@ -261,18 +263,9 @@ func (h *Handler) searchCount(w http.ResponseWriter, r *http.Request, id iam.Ide
 	if req.Bucket == "" {
 		return errf(http.StatusBadRequest, "InvalidRequest", `Send {"bucket": "NAME", "q": "text:WORD", "by": ["day"]}.`, "bucket is missing")
 	}
-	term := ""
-	if req.Q != "" {
-		q, err := search.Parse(req.Q)
-		if err != nil {
-			return errf(http.StatusBadRequest, "InvalidQuery", "Use one text: term, such as text:invoice.", "%v", err)
-		}
-		t, ok := q.TextTerm()
-		if !ok {
-			return errf(http.StatusBadRequest, "InvalidQuery", "Use one text: term, such as text:invoice, or none to count every document.",
-				"a count takes one text: term only")
-		}
-		term = t
+	term, err := countTerm(req.Q)
+	if err != nil {
+		return err
 	}
 	for _, by := range req.By {
 		if by != "day" && by != "group" {
@@ -299,7 +292,7 @@ func (h *Handler) searchCount(w http.ResponseWriter, r *http.Request, id iam.Ide
 		return searchErr(search.ErrNoTextSearch, true)
 	}
 	rows, more, err := h.Text.Count(r.Context(), textindex.CountQuery{Bucket: req.Bucket, Term: term, Verify: req.Verify,
-		From: req.From, To: req.To, By: req.By, TZ: req.TZ, Limit: req.Limit})
+		From: req.From, To: req.To, By: req.By, TZ: req.TZ, Limit: req.Limit, Dedupe: req.Dedupe})
 	if err != nil {
 		if r.Context().Err() != nil {
 			return r.Context().Err()
@@ -317,6 +310,46 @@ func (h *Handler) searchCount(w http.ResponseWriter, r *http.Request, id iam.Ide
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bucket": req.Bucket, "rows": rows, "truncated": more})
 	return nil
+}
+
+// countTerm returns the term of a count's query: "" or one text: term. A
+// count takes nothing else, so everything after text: is the term, spaces
+// too (text:new york is the term "new york", as text:"new york").
+func countTerm(q string) (string, error) {
+	if strings.TrimSpace(q) == "" {
+		return "", nil
+	}
+	parsed, err := search.Parse(q)
+	if err == nil {
+		if t, ok := parsed.TextTerm(); ok {
+			return t, nil
+		}
+	}
+	s := strings.TrimSpace(q)
+	if len(s) > 5 && strings.EqualFold(s[:5], "text:") {
+		if rest := strings.TrimSpace(s[5:]); plainWords(rest) {
+			return rest, nil
+		}
+	}
+	if err != nil {
+		return "", errf(http.StatusBadRequest, "InvalidQuery", "Use one text: term, such as text:invoice.", "%v", err)
+	}
+	return "", errf(http.StatusBadRequest, "InvalidQuery", "Use one text: term, such as text:invoice, or none to count every document.",
+		"a count takes one text: term only")
+}
+
+// plainWords reports words without anything of the query language
+// (conditions, quotes, AND/OR/NOT), so they can only be one term.
+func plainWords(s string) bool {
+	if s == "" || strings.ContainsAny(s, `"=<>~:()`) {
+		return false
+	}
+	for _, w := range strings.Fields(s) {
+		if w == "AND" || w == "OR" || w == "NOT" {
+			return false
+		}
+	}
+	return true
 }
 
 // textIndex serves /text-index (GET: status), /text-index/BUCKET (GET:

@@ -1100,6 +1100,7 @@ type CountQuery struct {
 	By       []string  // "day" and/or "group"
 	TZ       string    // the time zone of days (IANA; "" is UTC)
 	Limit    int
+	Dedupe   bool // count a document key once in each row
 }
 
 // CountRow is one row of a count.
@@ -1119,7 +1120,7 @@ func (f *Feeder) Count(ctx context.Context, q CountQuery) ([]CountRow, bool, err
 	if !f.Enabled(q.Bucket) {
 		return nil, false, ErrNotEnabled
 	}
-	req := plugin.CountRequest{Bucket: q.Bucket, Term: q.Term, Verify: q.Verify, By: q.By, TZ: q.TZ, Limit: q.Limit}
+	req := plugin.CountRequest{Bucket: q.Bucket, Term: q.Term, Verify: q.Verify, By: q.By, TZ: q.TZ, Limit: q.Limit, Dedupe: q.Dedupe}
 	if !q.From.IsZero() {
 		req.FromUnixNano = q.From.UnixNano()
 	}

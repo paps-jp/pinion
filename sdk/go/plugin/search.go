@@ -106,6 +106,7 @@ type CountRequest struct {
 	By                       []string // "day", "group"
 	TZ                       string   // IANA time zone of the days ("": UTC)
 	Limit                    int
+	Dedupe                   bool // count a document key once in each row
 }
 
 // CountRow is a count of documents.
@@ -544,6 +545,7 @@ func (r *CountRequest) Marshal() []byte {
 	}
 	e.str(7, r.TZ)
 	e.int(8, int64(r.Limit))
+	e.bool(9, r.Dedupe)
 	return e.b
 }
 
@@ -567,6 +569,8 @@ func (r *CountRequest) Unmarshal(b []byte) error {
 			r.TZ = string(f.b)
 		case 8:
 			r.Limit = int(int32(f.u))
+		case 9:
+			r.Dedupe = f.u != 0
 		}
 		return nil
 	})

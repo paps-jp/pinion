@@ -190,6 +190,7 @@ message CountRequest {
   repeated string by = 6;          // "day", "group"
   string tz = 7;                   // IANA time zone of the days ("": UTC)
   int32 limit = 8;
+  bool dedupe = 9;                 // a document key once in each row
 }
 
 message CountRow {

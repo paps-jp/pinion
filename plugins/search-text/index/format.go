@@ -467,17 +467,22 @@ func writeSegment(path string, docs []Doc, rows []Row) error {
 
 // segment is an open segment file.
 type segment struct {
-	path    string
-	f       io.ReaderAt
-	closer  io.Closer
-	closed  atomic.Bool
-	size    int64
-	docs    []Doc
-	groups  []groupMeta
-	blocks  []blockMeta
-	texts   []chunkMeta
-	nrows   uint64
-	version uint32
+	path   string
+	f      io.ReaderAt
+	closer io.Closer
+	closed atomic.Bool
+	// readers counts searches that read the segment outside the bucket's
+	// lock; a segment a merge replaced is dropped when the last one ends.
+	readers  atomic.Int32
+	retired  atomic.Bool
+	dropOnce sync.Once
+	size     int64
+	docs     []Doc
+	groups   []groupMeta
+	blocks   []blockMeta
+	texts    []chunkMeta
+	nrows    uint64
+	version  uint32
 }
 
 func corrupt(path, what string) error {
@@ -810,6 +815,32 @@ func (s *segment) readPart(off int64, l, crc uint32) ([]byte, error) {
 
 // errClosed reports a read of a segment that was closed meanwhile.
 var errClosed = errors.New("search-text: the index segment was closed")
+
+// hold marks a search that reads the segment outside the bucket's lock
+// (taken under the lock, while the segment is listed); release ends it.
+func (s *segment) hold() { s.readers.Add(1) }
+
+func (s *segment) release() {
+	if s.readers.Add(-1) == 0 && s.retired.Load() {
+		s.dropOnce.Do(s.drop)
+	}
+}
+
+// retire is called when a merge replaced the segment (under the bucket's
+// lock, after it left the list): it is closed and deleted now, or when the
+// last search reading it is done.
+func (s *segment) retire() {
+	s.retired.Store(true)
+	if s.readers.Load() == 0 {
+		s.dropOnce.Do(s.drop)
+	}
+}
+
+func (s *segment) drop() {
+	s.close()
+	forgetCaches(s)
+	os.Remove(s.path)
+}
 
 func (s *segment) close() error {
 	s.closed.Store(true)

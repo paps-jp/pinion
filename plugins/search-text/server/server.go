@@ -50,6 +50,18 @@ type Settings struct {
 // object.
 const DefaultPerObject = 10
 
+// CheckBudget bounds the checks of one search or count against the stored
+// texts. It is below the call timeout of the manifest (60s), so a heavy
+// check answers with an error the caller can act on instead of timing out
+// (and Pinion counting the plugin as failing), and stops using the CPU.
+const CheckBudget = 45 * time.Second
+
+// tooSlow is the answer when the checks did not end within CheckBudget.
+const (
+	tooSlow     = "checking the text took too long"
+	tooSlowHint = "Narrow the time range (from, to), or count without verify (N-grams alone, much faster)."
+)
+
 // IndexObjects indexes the items, bucket by bucket.
 func (h *Handler) IndexObjects(r *plugin.IndexRequest) *plugin.IndexResponse {
 	var order []string
@@ -104,10 +116,14 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 	if b == nil {
 		return &plugin.SearchTextResponse{}, nil // nothing indexed yet
 	}
-	ms, err := b.SearchWith(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe})
+	ms, err := b.SearchWith(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe,
+		Deadline: time.Now().Add(CheckBudget)})
 	if errors.Is(err, index.ErrNoTerm) {
 		return &plugin.SearchTextResponse{Error: "a text: term needs two letters or digits in a row",
 			Hint: "One CJK character alone cannot be searched; use two or more (text:請求 rather than text:請)."}, nil
+	}
+	if errors.Is(err, index.ErrTooSlow) {
+		return &plugin.SearchTextResponse{Error: tooSlow, Hint: "Make the term longer or more particular, or search without the check against the text."}, nil
 	}
 	if err != nil {
 		h.log().Warn("text search failed", "bucket", r.Bucket, "err", err)
@@ -259,7 +275,8 @@ func (h *Handler) Count(r *plugin.CountRequest) *plugin.CountResponse {
 		}
 		loc = l
 	}
-	o := index.CountOptions{Term: r.Term, Verify: r.Verify, From: r.FromUnixNano, To: r.ToUnixNano, Loc: loc, Limit: r.Limit}
+	o := index.CountOptions{Term: r.Term, Verify: r.Verify, From: r.FromUnixNano, To: r.ToUnixNano, Loc: loc, Limit: r.Limit,
+		Dedupe: r.Dedupe, Deadline: time.Now().Add(CheckBudget)}
 	for _, by := range r.By {
 		switch by {
 		case "day":
@@ -279,6 +296,9 @@ func (h *Handler) Count(r *plugin.CountRequest) *plugin.CountResponse {
 	if errors.Is(err, index.ErrNoTerm) {
 		return &plugin.CountResponse{Error: "a text: term needs two letters or digits in a row",
 			Hint: "One CJK character alone cannot be searched; use two or more."}
+	}
+	if errors.Is(err, index.ErrTooSlow) {
+		return &plugin.CountResponse{Error: tooSlow, Hint: tooSlowHint}
 	}
 	if err != nil {
 		h.log().Warn("text count failed", "bucket", r.Bucket, "err", err)

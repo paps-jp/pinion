@@ -516,9 +516,22 @@ func testBundles(t *testing.T, ctx context.Context, c *s3.Client, adm, alice *cl
 	if fmt.Sprint(rows) != "[{ a.example 3} { b.example 1}]" {
 		t.Fatalf("count text: %v", rows)
 	}
+	// Everything after text: is the term, spaces too.
+	for _, q := range []string{"text:請求 書", `text:"請求 書"`} {
+		rows, _ = count(adm, map[string]any{"bucket": "crawl", "q": q, "verify": true, "by": []string{"group"}})
+		if fmt.Sprint(rows) != "[{ a.example 3} { b.example 1}]" {
+			t.Fatalf("count %s: %v", q, rows)
+		}
+	}
 	rows, _ = count(adm, map[string]any{"bucket": "crawl", "from": "2026-12-02T00:00:00Z"})
 	if fmt.Sprint(rows) != "[{  2}]" {
 		t.Fatalf("count from: %v", rows)
+	}
+	// dedupe: a document key once in each row.
+	rows, _ = count(adm, map[string]any{"bucket": "crawl", "by": []string{"group"}})
+	dd, _ := count(adm, map[string]any{"bucket": "crawl", "by": []string{"group"}, "dedupe": true})
+	if fmt.Sprint(rows, dd) != "[{ a.example 3} { b.example 2}] [{ a.example 2} { b.example 2}]" {
+		t.Fatalf("count by group, without and with dedupe: %v %v", rows, dd)
 	}
 	for _, bad := range []map[string]any{
 		{"bucket": "crawl", "q": "text:請求書 AND size>1"},

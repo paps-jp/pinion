@@ -80,7 +80,26 @@ type SearchOptions struct {
 	// Dedupe keeps, of the documents of bundles with the same key, the
 	// newest (by time, then the object's modification time).
 	Dedupe bool
+	// From and To keep only the documents whose time (their own, else
+	// their object's) is in [From, To), before any check against the text
+	// (Unix nanoseconds; 0: no bound).
+	From, To int64
+	// Deadline, when set, stops the checks against the text at that time
+	// with ErrTooSlow.
+	Deadline time.Time
 }
+
+// ErrTooSlow reports checks against the text that did not end before the
+// deadline.
+var ErrTooSlow = errors.New("checking the text took too long")
+
+// checkBatch is the number of candidates checked against their text
+// between two takes of the bucket's lock: indexing goes on meanwhile.
+const checkBatch = 256
+
+// checkSlots bounds the searches that check against the text at once (they
+// read and scan stored texts, the heavy part of a search).
+var checkSlots = make(chan struct{}, 2)
 
 // when is the time a document is ordered by: its own, else its object's.
 func (m *Match) when() int64 {
@@ -582,19 +601,38 @@ func (b *Bucket) SearchWith(term string, o SearchOptions) ([]Match, error) {
 }
 
 func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
-	ck := fmt.Sprint(toks, o.Verify, o.Relevance, o.Dedupe, sq)
+	for try := 0; ; try++ {
+		out, err := b.searchOnce(toks, sq, o)
+		if errors.Is(err, errClosed) && try < 3 {
+			continue // a merge replaced a segment while texts were checked
+		}
+		return out, err
+	}
+}
+
+// candidate is a document to check against its text.
+type candidate struct {
+	s *segment
+	d uint32
+	m Match
+}
+
+func (b *Bucket) searchOnce(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
+	ck := fmt.Sprint(toks, o.Verify, o.Relevance, o.Dedupe, o.From, o.To, sq)
 	b.mu.RLock()
-	defer b.mu.RUnlock()
 	b.cacheMu.Lock()
 	if c, ok := b.cache[ck]; ok && c.gen == b.gen {
 		b.cacheMu.Unlock()
+		b.mu.RUnlock()
 		return c.ms, nil
 	}
 	b.cacheMu.Unlock()
-	var out []Match
+	gen := b.gen
+	var cands []candidate
 	for _, s := range b.segs {
 		docs, fields, err := s.match(toks)
 		if err != nil {
+			b.mu.RUnlock()
 			go b.damaged(err)
 			return nil, err
 		}
@@ -608,17 +646,37 @@ func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match
 			}
 			m := Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i]), Modified: e.Modified,
 				DocKey: e.DocKey, Group: e.Group, Attrs: e.Attrs, Time: e.Time, Line: e.Line}
-			if o.Verify || o.Relevance {
-				keep, err := check(s, d, sq, &m)
-				if err != nil {
-					go b.damaged(err)
-					return nil, err
-				}
-				if !keep && o.Verify {
-					continue
-				}
+			if t := m.when(); o.From != 0 && t < o.From || o.To != 0 && t >= o.To {
+				continue
 			}
-			out = append(out, m)
+			cands = append(cands, candidate{s, d, m})
+		}
+	}
+	check := o.Verify || o.Relevance
+	if check {
+		// The texts are read outside the lock: a merge must not drop these
+		// segments meanwhile.
+		held := append([]*segment(nil), b.segs...)
+		for _, s := range held {
+			s.hold()
+		}
+		defer func() {
+			for _, s := range held {
+				s.release()
+			}
+		}()
+	}
+	b.mu.RUnlock()
+	out := make([]Match, 0, len(cands))
+	if check {
+		ms, err := b.checkAll(cands, sq, o)
+		if err != nil {
+			return nil, err
+		}
+		out = ms
+	} else {
+		for i := range cands {
+			out = append(out, cands[i].m)
 		}
 	}
 	if o.Dedupe {
@@ -635,12 +693,58 @@ func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match
 		})
 	}
 	if len(out) <= 100_000 {
-		b.cacheMu.Lock()
-		if b.cache == nil || len(b.cache) >= 16 {
-			b.cache = map[string]cached{}
+		b.mu.RLock()
+		if b.gen == gen { // nothing changed while texts were checked
+			b.cacheMu.Lock()
+			if b.cache == nil || len(b.cache) >= 16 {
+				b.cache = map[string]cached{}
+			}
+			b.cache[ck] = cached{gen, out}
+			b.cacheMu.Unlock()
 		}
-		b.cache[ck] = cached{b.gen, out}
-		b.cacheMu.Unlock()
+		b.mu.RUnlock()
+	}
+	return out, nil
+}
+
+// checkAll checks candidates against their stored text, a batch at a time
+// under the bucket's lock (so indexing is not held up), and returns the
+// ones kept. Segments stay readable until a merge closes them; a read of a
+// closed one is errClosed, and the search starts again.
+func (b *Bucket) checkAll(cands []candidate, sq string, o SearchOptions) ([]Match, error) {
+	var wait <-chan time.Time
+	if !o.Deadline.IsZero() {
+		t := time.NewTimer(time.Until(o.Deadline))
+		defer t.Stop()
+		wait = t.C
+	}
+	select {
+	case checkSlots <- struct{}{}:
+	case <-wait:
+		return nil, ErrTooSlow
+	}
+	defer func() { <-checkSlots }()
+	out := make([]Match, 0, len(cands))
+	for i := 0; i < len(cands); i += checkBatch {
+		if !o.Deadline.IsZero() && time.Now().After(o.Deadline) {
+			return nil, ErrTooSlow
+		}
+		b.mu.RLock()
+		for k := i; k < min(i+checkBatch, len(cands)); k++ {
+			c := &cands[k]
+			keep, err := check(c.s, c.d, sq, &c.m)
+			if err != nil {
+				b.mu.RUnlock()
+				if !errors.Is(err, errClosed) {
+					go b.damaged(err)
+				}
+				return nil, err
+			}
+			if keep || !o.Verify {
+				out = append(out, c.m)
+			}
+		}
+		b.mu.RUnlock()
 	}
 	return out, nil
 }
@@ -815,6 +919,12 @@ type CountOptions struct {
 	Loc            *time.Location
 	// Limit bounds the rows (default 1000), the largest counts first.
 	Limit int
+	// Dedupe counts a document key once in each row (the key of a
+	// bundle's document, else the object's key).
+	Dedupe bool
+	// Deadline, when set, stops the checks against the text (Verify) at
+	// that time with ErrTooSlow.
+	Deadline time.Time
 }
 
 // CountRow is a count of documents.
@@ -832,7 +942,11 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 	}
 	type key struct{ day, group string }
 	counts := map[key]int64{}
-	add := func(t int64, group string) {
+	var seen map[key]map[string]struct{}
+	if o.Dedupe {
+		seen = map[key]map[string]struct{}{}
+	}
+	add := func(t int64, group, docKey, objKey string) {
 		if o.From != 0 && t < o.From || o.To != 0 && t >= o.To {
 			return
 		}
@@ -843,15 +957,30 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 		if o.ByGroup {
 			k.group = group
 		}
+		if seen != nil {
+			id := docKey
+			if id == "" {
+				id = "\x00" + objKey // an object that is one document
+			}
+			s := seen[k]
+			if s == nil {
+				s = map[string]struct{}{}
+				seen[k] = s
+			}
+			if _, dup := s[id]; dup {
+				return
+			}
+			s[id] = struct{}{}
+		}
 		counts[k]++
 	}
 	if o.Term != "" {
-		ms, err := b.SearchWith(o.Term, SearchOptions{Verify: o.Verify})
+		ms, err := b.SearchWith(o.Term, SearchOptions{Verify: o.Verify, From: o.From, To: o.To, Deadline: o.Deadline})
 		if err != nil {
 			return nil, false, err
 		}
 		for i := range ms {
-			add(ms[i].when(), ms[i].Group)
+			add(ms[i].when(), ms[i].Group, ms[i].DocKey, ms[i].Key)
 		}
 	} else {
 		b.mu.RLock()
@@ -865,7 +994,7 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 				if t == 0 {
 					t = e.Modified
 				}
-				add(t, e.Group)
+				add(t, e.Group, e.DocKey, e.Key)
 			}
 		}
 		b.mu.RUnlock()
@@ -1188,9 +1317,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.segs = append(append(append([]*segment(nil), b.segs[:at]...), out), b.segs[at+len(ins):]...)
 	b.gen++
 	for _, s := range ins {
-		s.close()
-		forgetCaches(s)
-		os.Remove(s.path)
+		s.retire() // now, or when the searches reading it are done
 	}
 	return true, nil
 }

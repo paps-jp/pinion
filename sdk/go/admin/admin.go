@@ -249,6 +249,9 @@ type CountRequest struct {
 	// TZ is the time zone of days (IANA, default UTC).
 	TZ    string `json:"tz,omitempty"`
 	Limit int    `json:"limit,omitempty"`
+	// Dedupe counts a document key once in each row (a page written twice
+	// counts once).
+	Dedupe bool `json:"dedupe,omitempty"`
 }
 
 // CountRow is one row of a count.
