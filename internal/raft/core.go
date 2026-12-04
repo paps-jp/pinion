@@ -191,6 +191,7 @@ func NewCore(id string, r Restore, o Options) *Core {
 		o.MaxBatch = 256
 	}
 	if o.Rand == nil {
+		// The global source is seeded randomly, never from the clock.
 		o.Rand = rand.New(rand.NewSource(rand.Int63()))
 	}
 	c := &Core{id: id, opts: o, term: r.Hard.Term, vote: r.Hard.Vote, conf: r.Bootstrap.clone()}

@@ -127,6 +127,52 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// Nodes started at the same moment must not draw the same election
+// timeouts: with one seed for all of them they time out together, every
+// one votes for itself, and no leader is elected for as long as their
+// clocks stay in step (seen with in-process clusters on Windows, whose clock
+// is coarse).
+func TestNodesStartedTogetherDrawDifferentTimeouts(t *testing.T) {
+	dir := t.TempDir()
+	const n = 8
+	nodes := make([]*Node, n)
+	var wg sync.WaitGroup
+	for i := range nodes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id := fmt.Sprintf("n%d", i)
+			nd, err := StartNode(NodeConfig{ID: id, Dir: filepath.Join(dir, id), FSM: &listFSM{}, Transport: memTransport{net: &memNet{}}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			nodes[i] = nd
+		}(i)
+	}
+	wg.Wait()
+	for _, nd := range nodes {
+		if nd != nil {
+			nd.Stop() // the draws below must not race with the node's loop
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	seen := map[string]int{}
+	for i, nd := range nodes {
+		var draws []int
+		for range 8 {
+			draws = append(draws, nd.core.opts.Rand.Intn(1<<30))
+		}
+		k := fmt.Sprint(draws)
+		if j, ok := seen[k]; ok {
+			t.Fatalf("nodes %d and %d draw the same election timeouts", j, i)
+		}
+		seen[k] = i
+	}
+}
+
 func TestNodesReplicateRestartAndSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	net := &memNet{nodes: map[string]*Node{}, down: map[string]bool{}}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math/rand"
 	"sync"
 	"time"
 )
@@ -106,8 +105,11 @@ func StartNode(cfg NodeConfig) (*Node, error) {
 			return nil, err
 		}
 	}
-	core := NewCore(cfg.ID, Restore{Hard: hs, Snapshot: snap, Entries: ents, Bootstrap: cfg.Bootstrap},
-		Options{Rand: rand.New(rand.NewSource(time.Now().UnixNano()))})
+	// The core seeds its election timeouts from a random source. A seed
+	// from the clock is the same for nodes started at the same moment
+	// (in-process clusters, a coarse clock): they would time out together
+	// and split every vote.
+	core := NewCore(cfg.ID, Restore{Hard: hs, Snapshot: snap, Entries: ents, Bootstrap: cfg.Bootstrap}, Options{})
 	n := &Node{cfg: cfg, core: core, store: st, recvc: make(chan Message, 4096), propc: make(chan proposal),
 		stop: make(chan struct{}), done: make(chan struct{}), waiters: map[uint64]waiter{}, appliedC: make(chan struct{})}
 	if snap != nil {
