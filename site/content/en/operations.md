@@ -486,6 +486,7 @@ Every command also accepts `--output json` (one JSON document per line) and `--i
 | `PINION_KMS_SECRET_KEY` | none | SSE master key (`name:base64 of 32 bytes`), the same on every node ([Encryption](/encryption/)) |
 | `PINION_FSYNC` | on outside dev mode | `1` / `0` forces fsync on or off |
 | `PINION_INLINE_MAX` | 128 KiB ÷ drives of a set, 4–32 KiB | largest object stored inside `meta.json` instead of a data file (a size such as `16KiB`, up to `1MiB`); `0` stores every object in data files |
+| `PINION_BITROT_HASH` | `crc32c` | block hash of new shard files on erasure sets; `sha256` keeps them readable by builds before CRC-32C (set it on every node until all run the new version). Existing objects keep their hash |
 | `PINION_META_LOG` | on | single drive on Linux with fsync: the key index's WAL carries each new `meta.json`, so a write needs one shared fsync; `off` syncs each `meta.json` on its own. While it is on, the drive's format is v4 (v3 again after a clean stop) |
 | `PINION_SCANNER_INTERVAL` | `1h` | lifecycle scan period |
 | `PINION_REPLICATION_WORKERS` | `16` | senders per replication target (1 to 256); versions of one key always use the same sender |

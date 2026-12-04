@@ -17,7 +17,11 @@ This is what Pinion running on one drive (`pinion server /data`) writes to the d
 
 - **Source of truth**: `meta.json`. The index is a copy that can be rebuilt from it.
 - **Inline data**: a single-part object of at most `PINION_INLINE_MAX` bytes (default 32 KiB) is stored inside `meta.json` instead of a `d-<id>` file. Its version has `"inline"` (the stored bytes, base64) and `"inlineCrc"` (their CRC-32C in hex); its one part has an empty `"file"`. A write then creates one file instead of two and fsyncs once instead of twice, and a read opens no data file. A version that would take the inline data of a key above 1 MiB goes to a data file instead.
-- **`meta.json` versions**: `"v":3` when a version holds inline data, `"v":2` otherwise, so metadata without inline data stays readable by older builds. Builds before inline data refuse a v3 `meta.json` (an unsupported format). Set `PINION_INLINE_MAX=0` to keep writing v2 while older builds may still read the drive.
+- **`meta.json` versions**: each `meta.json` is written in the oldest version that describes it, so it stays readable by older builds where possible. Older builds refuse a newer version (an unsupported format).
+  - `"v":4` when a version's shard files (erasure sets) use the CRC-32C block hash: its `"ec"` has `"hash":"crc32c"`. Set `PINION_BITROT_HASH=sha256` to keep writing SHA-256 shard files while older builds may still read the drives.
+  - `"v":3` when a version holds inline data. Set `PINION_INLINE_MAX=0` to keep writing data files while older builds may still read the drive.
+  - `"v":2` otherwise.
+- **Shard files** (erasure sets): every block of a `d-<id>` file is preceded by the hash of that block, 4 bytes for CRC-32C (little endian) or 32 bytes for SHA-256 (no `"hash"` in `"ec"`, objects written before CRC-32C). An object keeps its hash when it is healed or its metadata changes; moving it to another pool rewrites it with the target's hash.
 - **`lowerHidden`**: a mark in `meta.json` that says this key replaced or hid a MinIO key below it. With this mark the file is kept even when it has no versions (a "hiding mark"; it is not shown in listings).
 
 ## Key index (`index/`, `internal/storage/kindex`)

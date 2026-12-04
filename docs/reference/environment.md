@@ -19,6 +19,7 @@
 | `PINION_DEV` | | `1` behaves like `--dev` (temporary data, fixed dev credentials, no fsync). |
 | `PINION_FSYNC` | | `1`/`0` overrides fsync (on by default outside dev mode). |
 | `PINION_INLINE_MAX` | | Largest object stored inside `meta.json` instead of a data file (a size such as `16KiB`, up to `1MiB`; default 128 KiB ÷ the drives of a set, between 4 KiB and 32 KiB). `0` stores every object in data files, which keeps the metadata readable by builds before inline data. |
+| `PINION_BITROT_HASH` | | Block hash of new shard files on erasure sets: `crc32c` (default) or `sha256`, which keeps them and their metadata readable by builds before CRC-32C (meta.json v2 instead of v4). Existing objects keep their hash. |
 | `PINION_META_LOG` | | `off` syncs each `meta.json` on its own instead of logging it in the key index's WAL (single drive, Linux, with fsync). The log is on by default; a log left by a crash is replayed either way. |
 | `PINION_CLUSTER_DIR` | | Cluster directory created by `pinion cluster init/join` (default `~/.pinion/cluster`); `pinion server` takes the pool, port and node certificates from it. |
 | `PINION_KMS_SECRET_KEY` | `MINIO_KMS_SECRET_KEY` | Master key for SSE-S3 / SSE-KMS: `name:base64-of-32-bytes` (e.g. `my-key:$(openssl rand -base64 32)`). Use the same value on every node. |

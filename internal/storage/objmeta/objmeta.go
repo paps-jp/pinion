@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Package objmeta holds the per-key metadata model (meta.json v2 and v3) and the
+// Package objmeta holds the per-key metadata model (meta.json v2, v3 and v4) and the
 // S3 versioning rules shared by the storage backends: which versions a PUT or
 // DELETE creates and removes, conditional writes, and the in-memory listing
 // index.
@@ -20,14 +20,21 @@ import (
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
-// MetaVersion is the newest meta.json version this build reads. It writes
-// version 3 only for metadata that holds inline data (Version.Inline), and
-// version 2 otherwise, so that metadata without inline data stays readable
-// by older builds.
-const MetaVersion = 3
+// MetaVersion is the newest meta.json version this build reads. A build
+// writes the oldest version that describes the metadata, so that it stays
+// readable by older builds: version 4 when a version's shard files use a
+// block hash other than SHA-256 (EC.Hash), 3 when a version holds inline
+// data (Version.Inline), and 2 otherwise.
+const MetaVersion = 4
 
-// metaVersionPlain is the version written for metadata without inline data.
-const metaVersionPlain = 2
+const (
+	// metaVersionPlain is the version written for metadata without inline
+	// data or a newer block hash.
+	metaVersionPlain = 2
+	// metaVersionInline is the version written for metadata with inline
+	// data.
+	metaVersionInline = 3
+)
 
 // Inline data: a small object is stored inside meta.json instead of in a
 // data file, which saves a file, a directory entry and an fsync per drive
@@ -134,12 +141,15 @@ type PartRef struct {
 }
 
 // EC describes the erasure coding of a version's data files (erasure sets
-// only). Dist[p] is the shard index stored on the drive at position p.
+// only). Dist[p] is the shard index stored on the drive at position p. Hash
+// names the per-block hash of the shard files: "crc32c", or empty for
+// SHA-256 (files written before CRC-32C; meta.json v4 when set).
 type EC struct {
-	K         int   `json:"k"`
-	M         int   `json:"m"`
-	BlockSize int64 `json:"bs"`
-	Dist      []int `json:"dist"`
+	K         int    `json:"k"`
+	M         int    `json:"m"`
+	BlockSize int64  `json:"bs"`
+	Dist      []int  `json:"dist"`
+	Hash      string `json:"hash,omitempty"`
 }
 
 // Version is one version of a key.
@@ -206,7 +216,7 @@ func InlineBytes(m *Meta) int64 {
 	return n
 }
 
-// Meta is the content of meta.json (v2, or v3 with inline data).
+// Meta is the content of meta.json (v2; v3 with inline data; v4 with a newer block hash).
 type Meta struct {
 	V        int       `json:"v"`
 	Key      string    `json:"key"`
@@ -235,7 +245,7 @@ type metaV1 struct {
 	Parts        []PartRef         `json:"parts"`
 }
 
-// Parse decodes meta.json (v1, v2 or v3). where names the file in errors.
+// Parse decodes meta.json (v1 to v4). where names the file in errors.
 func Parse(raw []byte, where string) (*Meta, error) {
 	var probe struct {
 		V int `json:"v"`
@@ -264,15 +274,19 @@ func Parse(raw []byte, where string) (*Meta, error) {
 	return &m, nil
 }
 
-// Marshal encodes m as meta.json: version 3 when a version holds inline
-// data, version 2 otherwise. The encoding is deterministic, so identical
-// metadata on several drives has identical bytes.
+// Marshal encodes m as meta.json, in the oldest version that describes it
+// (see MetaVersion). The encoding is deterministic, so identical metadata
+// on several drives has identical bytes.
 func Marshal(m *Meta) ([]byte, error) {
 	m.V = metaVersionPlain
 	for i := range m.Versions {
-		if m.Versions[i].IsInline() {
+		v := &m.Versions[i]
+		if v.EC != nil && v.EC.Hash != "" {
 			m.V = MetaVersion
 			break
+		}
+		if v.IsInline() {
+			m.V = metaVersionInline
 		}
 	}
 	return json.Marshal(m)

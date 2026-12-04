@@ -21,7 +21,7 @@ func encodeFiles(t *testing.T, c *Coder, data []byte, bs int) [][]byte {
 		bufs[i] = &bytes.Buffer{}
 		ws[i] = bufs[i]
 	}
-	if _, err := c.EncodeStream(bytes.NewReader(data), ws, bs, n); err != nil {
+	if _, err := c.EncodeStream(bytes.NewReader(data), ws, bs, n, HashCRC32C); err != nil {
 		t.Fatal(err)
 	}
 	files := make([][]byte, n)
@@ -40,8 +40,8 @@ func TestReaderLateBitrot(t *testing.T) {
 	data := make([]byte, 10*bs+123)
 	rand.New(rand.NewSource(9)).Read(data)
 	files := encodeFiles(t, c, data, bs)
-	l := Layout{Size: int64(len(data)), K: 4, BlockSize: bs}
-	files[0][l.ShardOffset(5)+HashSize+3] ^= 0x01 // block 5 of data shard 0
+	l := Layout{Size: int64(len(data)), K: 4, BlockSize: bs, Hash: HashCRC32C}
+	files[0][l.ShardOffset(5)+int64(HashCRC32C.Size())+3] ^= 0x01 // block 5 of data shard 0
 	var mu sync.Mutex
 	var bad []int
 	rd, err := c.NewReader(ReadOptions{
@@ -111,7 +111,7 @@ func TestReaderCloseDuringPrefetch(t *testing.T) {
 	var mu sync.Mutex
 	var opened, closed int32
 	rd, err := c.NewReader(ReadOptions{
-		Layout: Layout{Size: int64(len(data)), K: 2, BlockSize: bs}, Length: int64(len(data)),
+		Layout: Layout{Size: int64(len(data)), K: 2, BlockSize: bs, Hash: HashCRC32C}, Length: int64(len(data)),
 		Open: func(i int, off, n int64) (io.ReadCloser, error) {
 			mu.Lock()
 			opened++
@@ -141,21 +141,21 @@ func TestEncodeStreamWriterFailsLate(t *testing.T) {
 	data := make([]byte, 20*bs)
 	rand.New(rand.NewSource(4)).Read(data)
 	ok := []*bytes.Buffer{{}, {}, {}}
-	ws := []io.Writer{ok[0], &failAfter{n: 5 * (HashSize + bs/2)}, ok[1], ok[2]}
-	res, err := c.EncodeStream(bytes.NewReader(data), ws, bs, 3)
+	ws := []io.Writer{ok[0], &failAfter{n: 5 * (HashCRC32C.Size() + bs/2)}, ok[1], ok[2]}
+	res, err := c.EncodeStream(bytes.NewReader(data), ws, bs, 3, HashCRC32C)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Errs[1] == nil || res.Healthy() != 3 {
 		t.Fatalf("errs %v", res.Errs)
 	}
-	l := Layout{Size: int64(len(data)), K: 2, BlockSize: bs}
+	l := Layout{Size: int64(len(data)), K: 2, BlockSize: bs, Hash: HashCRC32C}
 	for i, b := range ok {
 		if int64(b.Len()) != l.ShardFileSize() {
 			t.Fatalf("writer %d got %d bytes, want %d", i, b.Len(), l.ShardFileSize())
 		}
 	}
-	if _, err := c.EncodeStream(bytes.NewReader(data), []io.Writer{ok[0], &failAfter{}, &failAfter{}, ok[2]}, bs, 3); !errors.Is(err, ErrTooFewShards) {
+	if _, err := c.EncodeStream(bytes.NewReader(data), []io.Writer{ok[0], &failAfter{}, &failAfter{}, ok[2]}, bs, 3, HashCRC32C); !errors.Is(err, ErrTooFewShards) {
 		t.Fatalf("want ErrTooFewShards, got %v", err)
 	}
 }

@@ -231,3 +231,25 @@ Windows, NVMe, 4 drives (EC 2+2) on the same disk, 4 KiB objects, three interlea
 | HEAD, one at a time, one drive 1 ms late (`BenchmarkStatSlowDrive`) | 1,560–1,584 µs | 363–385 µs |
 
 Throughput does not change: every drive is still read. The gain is in latency when the drives differ, such as a busy or failing disk, or remote drives in distributed mode.
+
+### 2026-12-04: CRC-32C block hashes on erasure sets
+
+A CPU profile of 16 MiB PUTs and GETs on 4 drives (Windows) split the time as: system calls (file I/O) 61%, the ETag's MD5 14%, the shards' SHA-256 10%, Reed–Solomon 7%. SHA-256 looks small, but a single GET hashes its data shards in a few goroutines while the client waits: 16 MiB at 2.2 GB/s per core (with the CPU's SHA instructions) is about 3.6 ms of a 7 ms GET.
+
+One core, a 512 KiB shard block:
+
+| CPU | SHA-256 | CRC-32C |
+|---|---|---|
+| i9-12900F (this machine) | 2.2 GB/s | 31 GB/s |
+| i3-N305 (the production host) | 1.7–1.9 GB/s | 16–20 GB/s |
+
+Erasure set, 4 drives (EC 2+2), MB/s, three interleaved runs each (`PINION_BENCH_BITROT_HASH=sha256` selects the old hash):
+
+| Benchmark | SHA-256 | CRC-32C |
+|---|---|---|
+| `Get/16MiB` (one at a time) | 2,175–2,475 | 4,406–4,783 |
+| `Get/1MiB` | 1,325–1,528 | 1,582–1,876 |
+| `GetParallel/16MiB` | 5,331–5,510 | 4,958–5,555 |
+| `Put/16MiB/nosync` | 583–658 | 566–670 |
+
+PUT is bound by the MD5 of the ETag, which runs over the whole object in one stream; parallel GETs by the disk and memory copies. The single-drive backend has no shard hashes, so it is not affected.

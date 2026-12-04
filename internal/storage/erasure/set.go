@@ -62,6 +62,10 @@ type Options struct {
 	// on every drive) instead of erasure-coded data files: 0 is the default
 	// (objmeta.DefaultInlineMax for the set's drive count), negative off.
 	InlineMax int64
+	// SHA256 makes new shard files use the SHA-256 block hash, which older
+	// builds read, instead of CRC-32C (meta.json v4). Existing objects keep
+	// the hash they were written with either way.
+	SHA256 bool
 	// Now overrides the clock (tests).
 	Now func() time.Time
 	Log *slog.Logger
@@ -207,7 +211,21 @@ func (s *Set) ecFor(key string) objmeta.EC {
 	for p := range dist {
 		dist[p] = (p + rot) % n
 	}
-	return objmeta.EC{K: n - s.opts.Parity, M: s.opts.Parity, BlockSize: int64(s.opts.BlockSize), Dist: dist}
+	h := ec.HashCRC32C
+	if s.opts.SHA256 {
+		h = ec.HashSHA256
+	}
+	return objmeta.EC{K: n - s.opts.Parity, M: s.opts.Parity, BlockSize: int64(s.opts.BlockSize), Dist: dist, Hash: h.Name()}
+}
+
+// layoutOf returns the shard layout of a data file of size bytes coded
+// with e.
+func layoutOf(e objmeta.EC, size int64) (ec.Layout, error) {
+	h, err := ec.ParseHash(e.Hash)
+	if err != nil {
+		return ec.Layout{}, fmt.Errorf("%w: %v", storage.ErrUnsupportedFormat, err)
+	}
+	return ec.Layout{Size: size, K: e.K, BlockSize: e.BlockSize, Hash: h}, nil
 }
 
 // each runs fn on every drive in parallel and returns the errors by position.

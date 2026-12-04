@@ -486,6 +486,7 @@ pinion quota clear local/uploads               # 上限をなくす
 | `PINION_KMS_SECRET_KEY` | なし | SSE のマスター鍵（`名前:32 バイトの base64`）。全ノードで同じ値（[暗号化](/encryption/)） |
 | `PINION_FSYNC` | 開発モード以外はオン | `1` / `0` で fsync を強制的にオン・オフします |
 | `PINION_INLINE_MAX` | 128 KiB ÷ set のドライブ数（4〜32 KiB） | データのファイルではなく `meta.json` の中に置くオブジェクトの上限（`16KiB` などの大きさ、`1MiB` まで）。`0` ですべてデータのファイルに置きます |
+| `PINION_BITROT_HASH` | `crc32c` | erasure セットで新しく書く断片ファイルの、ブロックごとのハッシュ。`sha256` にすると、CRC-32C より前の版でも読めます（全ノードを新しい版にするまで、すべてのノードで指定します）。今あるオブジェクトのハッシュは変わりません |
 | `PINION_META_LOG` | オン | 1 ドライブ・Linux・fsync ありのとき、索引の WAL に新しい `meta.json` を書き、書き込みごとの fsync を同時の書き込みでまとめた 1 回にします。`off` で `meta.json` ごとに fsync します。オンの間、ドライブの形式は v4 です（きれいに止めると v3 に戻ります） |
 | `PINION_SCANNER_INTERVAL` | `1h` | ライフサイクルの走査の間隔 |
 | `PINION_REPLICATION_WORKERS` | `16` | レプリケーションの送り先ごとの送信の並列数（1〜256）。同じキーのバージョンは必ず同じ送り手を通ります |

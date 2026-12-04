@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/md5"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"testing"
@@ -101,6 +102,12 @@ func (w *failWriter) Write(p []byte) (int, error) {
 }
 
 func TestStreamRoundTrip(t *testing.T) {
+	for _, h := range []Hash{HashSHA256, HashCRC32C} {
+		t.Run(fmt.Sprintf("hash%d", h), func(t *testing.T) { streamRoundTrip(t, h) })
+	}
+}
+
+func streamRoundTrip(t *testing.T, h Hash) {
 	r := rand.New(rand.NewSource(3))
 	const bs = 4096
 	for _, size := range []int{0, 1, 7, bs - 1, bs, bs + 1, 3*bs + 17, 10 * bs} {
@@ -113,7 +120,7 @@ func TestStreamRoundTrip(t *testing.T) {
 			bufs[i] = &bytes.Buffer{}
 			ws[i] = bufs[i]
 		}
-		res, err := c.EncodeStream(bytes.NewReader(data), ws, bs, 5)
+		res, err := c.EncodeStream(bytes.NewReader(data), ws, bs, 5, h)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +128,8 @@ func TestStreamRoundTrip(t *testing.T) {
 		if res.Size != int64(size) || !bytes.Equal(res.MD5, sum[:]) {
 			t.Fatalf("size %d: result %d %x", size, res.Size, res.MD5)
 		}
-		l := Layout{Size: int64(size), K: 4, BlockSize: bs}
+		l := Layout{Size: int64(size), K: 4, BlockSize: bs, Hash: h}
+		hs := h.Size()
 		for i, b := range bufs {
 			if int64(b.Len()) != l.ShardFileSize() {
 				t.Fatalf("size %d shard %d: %d bytes, layout says %d", size, i, b.Len(), l.ShardFileSize())
@@ -135,8 +143,13 @@ func TestStreamRoundTrip(t *testing.T) {
 		for i := range bufs {
 			files[i] = append([]byte(nil), bufs[i].Bytes()...)
 		}
-		if len(files[1]) > HashSize {
-			files[1][HashSize] ^= 0xff
+		if len(files[1]) > hs {
+			files[1][hs] ^= 0xff
+		}
+		// The other hash does not verify these files.
+		other := Layout{Size: l.Size, K: l.K, BlockSize: l.BlockSize, Hash: 1 - h}
+		if size > 0 && VerifyShard(bytes.NewReader(bufs[0].Bytes()), other) == nil {
+			t.Fatalf("size %d: shard verified with the wrong hash", size)
 		}
 		files[3] = nil
 		for _, rg := range [][2]int{{0, size}, {size / 3, size / 2}, {size - size/5, size / 5}} {
@@ -173,7 +186,7 @@ func TestStreamWriterFailures(t *testing.T) {
 	c, _ := New(2, 2)
 	data := bytes.Repeat([]byte("x"), 10000)
 	ws := []io.Writer{&bytes.Buffer{}, &failWriter{after: 2}, &bytes.Buffer{}, nil}
-	res, err := c.EncodeStream(bytes.NewReader(data), ws, 1000, 2)
+	res, err := c.EncodeStream(bytes.NewReader(data), ws, 1000, 2, HashCRC32C)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +194,7 @@ func TestStreamWriterFailures(t *testing.T) {
 		t.Fatalf("errs %v", res.Errs)
 	}
 	ws = []io.Writer{&failWriter{}, &failWriter{}, &bytes.Buffer{}, nil}
-	if _, err := c.EncodeStream(bytes.NewReader(data), ws, 1000, 2); !errors.Is(err, ErrTooFewShards) {
+	if _, err := c.EncodeStream(bytes.NewReader(data), ws, 1000, 2, HashCRC32C); !errors.Is(err, ErrTooFewShards) {
 		t.Fatalf("want ErrTooFewShards, got %v", err)
 	}
 }

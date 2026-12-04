@@ -11,7 +11,7 @@ With a single drive, losing that disk loses the data. Give Pinion two or more dr
 - **Placement**: each object goes to one set chosen from its key, and its fragments are written to every drive of that set.
 - **Encoding**: data is Reed–Solomon encoded in 1 MiB blocks. With a set of N drives and parity P, each block becomes N − P data fragments and P parity fragments.
 - **Small objects**: an object of at most 128 KiB ÷ N (between 4 KiB and 32 KiB; 32 KiB on 4 drives) is not encoded. A full copy is stored inside `meta.json` on every drive of the set, so a write creates one file per drive instead of two and a read opens no data file. A CRC-32C and the comparison of the copies between drives detect damage, and healing copies `meta.json` to the drives that lack it. `PINION_INLINE_MAX` changes the limit, and `0` turns it off.
-- **Corruption detection**: every block of a fragment carries a SHA-256. When a read finds a corrupt block (bitrot), Pinion rebuilds the data from the other fragments, returns it, and queues the object for healing.
+- **Corruption detection**: every block of a fragment carries a CRC-32C (a SHA-256 in objects written before v1.0.0-rc.13, which keep it). When a read finds a corrupt block (bitrot), Pinion rebuilds the data from the other fragments, returns it, and queues the object for healing.
 - **Read quorum**: N − P drives of the set must be readable. A HEAD or GET reads `meta.json` from every drive but answers as soon as the answer is certain (enough drives agree that the rest cannot change it), so one slow drive does not delay it; the remaining copies are still compared in the background and a stale one is queued for healing.
 - **Write quorum**: N − P drives, or N − P + 1 when data and parity are equal (N = 2P).
 
@@ -303,7 +303,7 @@ heal finished: 7 objects checked (healed=7)
 | Flag | Meaning |
 |---|---|
 | `--dry-run` | report only, repair nothing |
-| `--deep` | read every block and check its SHA-256; without it, only the presence and size of files are checked |
+| `--deep` | read every block and check its hash; without it, only the presence and size of files are checked |
 | `--no-wait` | return as soon as the job starts; follow it with `--status` |
 | `--status` | show the running or last job |
 

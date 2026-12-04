@@ -75,9 +75,13 @@ func (s *Set) encodeTo(ctx context.Context, r io.Reader, e objmeta.EC, path stri
 	if err != nil {
 		return 0, "", nil, err
 	}
+	lay, err := layoutOf(e, 0)
+	if err != nil {
+		return 0, "", nil, err
+	}
 	_, wq := quorums(e.K, e.M)
 	sw := s.openShardWriters(ctx, path)
-	res, err := c.EncodeStream(r, sw.byShard(e), int(e.BlockSize), wq)
+	res, err := c.EncodeStream(r, sw.byShard(e), int(e.BlockSize), wq, lay.Hash)
 	sw.close(e, res.Errs)
 	if err == nil && countNil(sw.errs) < wq {
 		err = storage.ErrWriteQuorum
@@ -597,8 +601,12 @@ func (r *partsReader) openPart(part objmeta.PartRef, off, n int64) (io.ReadClose
 		pos[sh] = p
 	}
 	path := r.dir + "/" + part.File
+	lay, err := layoutOf(r.ec, part.Size)
+	if err != nil {
+		return nil, err
+	}
 	return r.c.NewReader(ec.ReadOptions{
-		Layout: ec.Layout{Size: part.Size, K: r.ec.K, BlockSize: r.ec.BlockSize},
+		Layout: lay,
 		Offset: off, Length: n,
 		Open: func(shard int, off, n int64) (io.ReadCloser, error) {
 			return r.s.drives[pos[shard]].Open(r.ctx, path, off, n)

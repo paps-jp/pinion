@@ -47,7 +47,9 @@ func openBenchSet(b *testing.B, fsync bool, n int) (*Set, []*flaky) {
 	if _, err := LoadPool(ctx, ds, n, parity); err != nil {
 		b.Fatal(err)
 	}
-	s, err := Open(ctx, 0, ds, Options{Parity: parity, InlineMax: storagebench.InlineMax()})
+	// PINION_BENCH_BITROT_HASH=sha256 measures the older block hash.
+	sha := os.Getenv("PINION_BENCH_BITROT_HASH") == "sha256"
+	s, err := Open(ctx, 0, ds, Options{Parity: parity, InlineMax: storagebench.InlineMax(), SHA256: sha})
 	if err != nil {
 		b.Fatal(err)
 	}
