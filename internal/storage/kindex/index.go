@@ -444,8 +444,10 @@ func (x *Index) openWAL() error {
 	x.walSeq, x.walOpen = seq, true
 	x.nextSeq++
 	if x.pack {
+		// The records written from now on get higher LSNs; a copy with a
+		// lower one lowers min when it dies (moveLive).
 		x.segMu.Lock()
-		x.segs[seq] = &segStat{min: noLSN}
+		x.segs[seq] = &segStat{min: x.lsn.Load()}
 		x.segMu.Unlock()
 	}
 	return nil
@@ -561,11 +563,6 @@ func (x *Index) writeLocked(body []byte, lsn uint64, syncNow bool) (loc, uint64,
 		if k := body[0]; k == recMeta || k == recSum || k == recGone {
 			x.syncNeeded = true
 		}
-		x.segMu.Lock()
-		if st := x.segs[x.walSeq]; st != nil && lsn < st.min {
-			st.min = lsn
-		}
-		x.segMu.Unlock()
 	case x.o.MetaLog:
 		x.payload[x.walSeq] = true
 	}
@@ -853,7 +850,7 @@ func (x *Index) apply(e entry) error {
 		return err
 	}
 	if x.pack {
-		x.moveLive(old.loc, e.loc, had)
+		x.moveLive(old, e.loc, had)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()

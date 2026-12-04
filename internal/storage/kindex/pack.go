@@ -58,7 +58,11 @@ const maxRecord = MetaLogMax + 1<<16
 // Garbage collection (variables for tests).
 var (
 	gcEvery = time.Minute
-	gcRatio = 0.5 // a segment whose live pack records take less is collected
+	gcRatio = 0.5 // a segment whose live pack records and needed deletions take less is collected
+	// The deletions the log keeps make the collector move its oldest
+	// segment once they take more than both of these.
+	gcTombMin   int64 = 64 << 20
+	gcTombRatio       = 0.1 // of the live pack records
 )
 
 var (
@@ -80,14 +84,21 @@ func (p position) after(l loc) bool {
 
 // segInfo is what the manifest keeps of a segment.
 type segInfo struct {
-	Seq  uint64 `json:"seq"`
-	Min  uint64 `json:"min"`  // lowest LSN of its records
+	Seq uint64 `json:"seq"`
+	// Min is at most the LSN of every dead pack record in the segment:
+	// a deletion with a higher LSN must stay while the segment does (a
+	// rebuild would bring the key back).
+	Min  uint64 `json:"min"`
 	Live int64  `json:"live"` // bytes of the pack records the index points to
+	// Tomb is the bytes of the deletions the segment must keep (as of its
+	// last collection pass).
+	Tomb int64 `json:"tomb,omitempty"`
 }
 
 type segStat struct {
 	min  uint64
 	live int64
+	tomb int64
 }
 
 // packFrame returns the record of body (kind, key length, key, payload)
@@ -269,17 +280,20 @@ func (x *Index) GetMeta(key string) (e objmeta.Entry, raw []byte, ok bool, err e
 	}
 }
 
-// moveLive moves the live bytes of a key's pack record from old (when the
-// key had an entry) to now.
-func (x *Index) moveLive(old, now loc, had bool) {
-	if (!had || old.n == 0) && now.n == 0 {
+// moveLive moves the live bytes of a key's pack record from old's (when the
+// key had an entry) to now. The old record dies: its segment's min goes
+// down to its LSN (a copy the garbage collector made keeps an LSN lower
+// than its segment's).
+func (x *Index) moveLive(old entry, now loc, had bool) {
+	if (!had || old.loc.n == 0) && now.n == 0 {
 		return
 	}
 	x.segMu.Lock()
 	defer x.segMu.Unlock()
-	if had && old.n > 0 {
-		if st := x.segs[old.seg]; st != nil {
-			st.live -= int64(old.n)
+	if had && old.loc.n > 0 {
+		if st := x.segs[old.loc.seg]; st != nil {
+			st.live -= int64(old.loc.n)
+			st.min = min(st.min, old.lsn)
 		}
 	}
 	if now.n > 0 {
@@ -295,7 +309,7 @@ func (x *Index) segInfos() []segInfo {
 	defer x.segMu.Unlock()
 	out := make([]segInfo, 0, len(x.segs))
 	for seq, st := range x.segs {
-		out = append(out, segInfo{Seq: seq, Min: st.min, Live: st.live})
+		out = append(out, segInfo{Seq: seq, Min: st.min, Live: st.live, Tomb: st.tomb})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out
@@ -427,7 +441,7 @@ func openPack(dir string, o Options, m manifest) (*Index, error) {
 	for _, seq := range segs {
 		st := &segStat{}
 		if k, ok := known[seq]; ok {
-			st.min, st.live = k.Min, k.Live
+			st.min, st.live, st.tomb = k.Min, k.Live, k.Tomb
 		} // unknown: min 0 keeps tombstones while it stays, live 0 lets the collector check it
 		x.segs[seq] = st
 		if seq < from {
@@ -880,8 +894,11 @@ func (x *Index) gcLoop() {
 	}
 }
 
-// gc collects the segments whose live pack records take less than gcRatio
-// of them, mostly dead ones first.
+// gc collects the segments whose live pack records and needed deletions
+// take less than gcRatio of them, mostly dead ones first. When the
+// deletions the log keeps grow large (gcTombMin, gcTombRatio of the live
+// records), it also collects the oldest segment however live it is: the
+// deletions stay only while a segment older than them does.
 func (x *Index) gc() error {
 	x.gcMu.Lock()
 	defer x.gcMu.Unlock()
@@ -906,14 +923,14 @@ func (x *Index) gc() error {
 			continue
 		}
 		x.segMu.Lock()
-		var live int64
+		var kept int64
 		if st := x.segs[seq]; st != nil {
-			live = st.live
+			kept = st.live + st.tomb
 		}
 		x.segMu.Unlock()
 		ratio := 0.0
 		if size := fi.Size() - int64(len(packMagic)); size > 0 {
-			ratio = float64(live) / float64(size)
+			ratio = float64(kept) / float64(size)
 		}
 		if ratio < gcRatio {
 			cands = append(cands, cand{seq, ratio})
@@ -921,19 +938,36 @@ func (x *Index) gc() error {
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].ratio < cands[j].ratio })
 	for _, c := range cands {
-		if err := x.gcSegment(c.seq); err != nil {
+		if err := x.gcSegment(c.seq, false); err != nil {
 			return err
 		}
+	}
+	if len(segs) > 0 && segs[0] < limit && x.tombHeavy() {
+		return x.gcSegment(segs[0], true)
 	}
 	return nil
 }
 
+// tombHeavy reports whether the deletions the log keeps take more than
+// gcTombMin bytes and gcTombRatio of the live pack records.
+func (x *Index) tombHeavy() bool {
+	x.segMu.Lock()
+	defer x.segMu.Unlock()
+	var live, tomb int64
+	for _, st := range x.segs {
+		live += st.live
+		tomb += st.tomb
+	}
+	return tomb > gcTombMin && float64(tomb) > gcTombRatio*float64(live)
+}
+
 // gcSegment collects one segment (before WALFrom and ReplayFrom, so
 // recovery does not read it): it checks which of its pack records the index
-// points to, and if they take less than gcRatio, copies them (with their
-// LSNs) and the deletions an older segment may still need to the current
-// segment, points the index to the copies, and deletes the segment.
-func (x *Index) gcSegment(seq uint64) error {
+// points to and which deletions an older segment still needs, and if they
+// take less than gcRatio (or force is set), copies them (with their LSNs)
+// to the current segment, points the index to the copies, and deletes the
+// segment.
+func (x *Index) gcSegment(seq uint64, force bool) error {
 	path := walPath(x.dir, seq)
 	fi, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -947,39 +981,50 @@ func (x *Index) gcSegment(seq uint64) error {
 		e, ok, err := x.lookup(r.key)
 		return e, err == nil && ok && !e.tomb && e.loc == r.at, err
 	}
+	// A rebuild needs a deletion while an older record of the key may
+	// remain.
+	needed := func(r precord) bool {
+		return (r.kind == recGone || r.kind == recGoneCopy) && x.olderThan(seq, r.lsn)
+	}
 	var th throttle
-	var live int64
-	err = readPackSegment(path, seq, func(r precord) error {
-		if err := x.throttle(&th, r.at.n); err != nil {
+	if !force {
+		var live, tomb int64
+		err = readPackSegment(path, seq, func(r precord) error {
+			if err := x.throttle(&th, r.at.n); err != nil {
+				return err
+			}
+			if needed(r) {
+				tomb += int64(r.at.n)
+				return nil
+			}
+			if r.kind != recPack {
+				return nil
+			}
+			_, ok, err := isLive(r)
+			if ok {
+				live += int64(r.at.n)
+			}
+			return err
+		})
+		if err != nil {
 			return err
 		}
-		if r.kind != recPack {
+		if size > 0 && float64(live+tomb)/float64(size) >= gcRatio {
+			x.segMu.Lock()
+			if st := x.segs[seq]; st != nil {
+				st.live, st.tomb = live, tomb
+			}
+			x.segMu.Unlock()
 			return nil
 		}
-		_, ok, err := isLive(r)
-		if ok {
-			live += int64(r.at.n)
-		}
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	if size > 0 && float64(live)/float64(size) >= gcRatio {
-		x.segMu.Lock()
-		if st := x.segs[seq]; st != nil {
-			st.live = live
-		}
-		x.segMu.Unlock()
-		return nil
 	}
 	copied := false
 	err = readPackSegment(path, seq, func(r precord) error {
 		if err := x.throttle(&th, r.at.n); err != nil {
 			return err
 		}
-		switch r.kind {
-		case recPack:
+		switch {
+		case r.kind == recPack:
 			if _, ok, err := isLive(r); !ok {
 				return err
 			}
@@ -995,23 +1040,24 @@ func (x *Index) gcSegment(seq uint64) error {
 			if err != nil {
 				return err
 			}
-			x.moveLive(e.loc, at, true)
+			x.moveLive(e, at, true)
 			e.loc = at
 			x.mu.Lock()
 			x.active.put(e)
 			x.mu.Unlock()
 			copied = true
-		case recGone, recGoneCopy:
-			// A rebuild needs the deletion while an older record of the
-			// key may remain.
-			if !x.olderThan(seq, r.lsn) {
-				return nil
-			}
+		case needed(r):
 			x.walMu.Lock()
 			defer x.walMu.Unlock()
-			if _, _, err := x.writeLocked(recBody(recGoneCopy, r.key, nil), r.lsn, false); err != nil {
+			at, _, err := x.writeLocked(recBody(recGoneCopy, r.key, nil), r.lsn, false)
+			if err != nil {
 				return err
 			}
+			x.segMu.Lock()
+			if st := x.segs[at.seg]; st != nil {
+				st.tomb += int64(at.n)
+			}
+			x.segMu.Unlock()
 			copied = true
 		}
 		return nil
@@ -1036,8 +1082,8 @@ func (x *Index) gcSegment(seq uint64) error {
 	return nil
 }
 
-// olderThan reports whether a segment other than seq may hold a record
-// with an LSN below lsn.
+// olderThan reports whether a segment other than seq may hold a dead pack
+// record with an LSN below lsn (segInfo.Min).
 func (x *Index) olderThan(seq, lsn uint64) bool {
 	x.segMu.Lock()
 	defer x.segMu.Unlock()

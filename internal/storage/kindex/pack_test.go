@@ -337,6 +337,82 @@ func TestPackDeletedStaysDeleted(t *testing.T) {
 	checkPack(t, x, s, m, keys, "rebuilt")
 }
 
+// TestPackTombstonesExpire: while an old segment of live records stays,
+// the deletions after it must stay too; once they add up, the collector
+// moves that segment and the deletions go, and a rebuild still keeps the
+// deleted keys deleted.
+func TestPackTombstonesExpire(t *testing.T) {
+	defer setInt64(&gcTombMin, 0)()
+	defer func(r float64) { gcTombRatio = r }(gcTombRatio)
+	gcTombRatio = 0.1
+	dir := filepath.Join(t.TempDir(), "index")
+	s := newMetaStore()
+	o := s.packOptions()
+	o.FlushEntries = 30
+	x, err := Build(dir, nil, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newPackModel()
+	var keys []string
+	for i := 0; i < 20; i++ {
+		k := fmt.Sprintf("live%02d", i)
+		keys = append(keys, k)
+		packPut(t, x, m, k, bytes.Repeat([]byte{'l'}, 100))
+	}
+	first, _, _ := x.lookup("live00")
+	const rounds = 30
+	for r := 0; r < rounds; r++ {
+		x.walMu.Lock()
+		x.mu.Lock()
+		err := x.openWAL()
+		x.mu.Unlock()
+		x.walMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 10; i++ {
+			k := fmt.Sprintf("d%02d-%d", r, i)
+			keys = append(keys, k)
+			packPut(t, x, m, k, []byte("short-lived"))
+			packDel(t, x, s, m, k)
+		}
+		waitFlushed(x)
+		if err := x.Checkpoint(); err != nil {
+			t.Fatal(err)
+		}
+		if err := x.gc(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(walPath(dir, first.loc.seg)); !os.IsNotExist(err) {
+		t.Fatalf("the oldest segment stayed: %v", err)
+	}
+	segs, err := walSegments(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tombs := 0
+	for _, seq := range segs {
+		if err := readPackSegment(walPath(dir, seq), seq, func(r precord) error {
+			if r.kind == recGone || r.kind == recGoneCopy {
+				tombs++
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tombs > rounds*10/3 {
+		t.Fatalf("%d deletions in the log after %d", tombs, rounds*10)
+	}
+	checkPack(t, x, s, m, keys, "collected")
+	x.closeWALForTest()
+	x = rebuildPack(t, dir, s, o)
+	defer x.Close()
+	checkPack(t, x, s, m, keys, "rebuilt")
+}
+
 // TestPackConvert: an index with a meta log left by a crash becomes a pack
 // index; its keys stay, and new keys go to the log.
 func TestPackConvert(t *testing.T) {

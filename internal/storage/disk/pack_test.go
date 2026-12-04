@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
@@ -379,6 +380,40 @@ func TestPackRebuild(t *testing.T) {
 			h.expect("b", want)
 		})
 	}
+}
+
+// TestPackImport: a key copied from MinIO with inline versions and delete
+// markers only is a pack key; one with a data file is a file.
+func TestPackImport(t *testing.T) {
+	h := &packHarness{t: t, root: t.TempDir()}
+	h.open(Options{Pack: true, Fsync: true})
+	if err := h.s.MakeBucket(context.Background(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	imp := func(key string, vs ...ImportVersion) {
+		t.Helper()
+		unlock := h.s.LockKey("b", key)
+		defer unlock()
+		if err := h.s.ImportLocked("b", key, vs); err != nil {
+			t.Fatalf("import %s: %v", key, err)
+		}
+	}
+	small, big := randomBytes(1000), randomBytes(int(h.s.inlineMax)+1)
+	imp("small", importVersion("v2", small), ImportVersion{Version: objmeta.Version{VersionID: "dm", DeleteMarker: true}})
+	imp("big", importVersion("v1", big))
+	if kindOf(t, h.s, "b", "small") != keyPack || dirExists(t, h.s.objDir("b", "small")) {
+		t.Fatal("a small import is not a pack key")
+	}
+	if kindOf(t, h.s, "b", "big") != keyFile {
+		t.Fatal("an import with a data file is not a file")
+	}
+	h.close()
+	h.open(Options{Pack: true, Fsync: true})
+	if got := readVersion(t, h.s, "b", "small", "v2", 0, -1); !bytes.Equal(got, small) {
+		t.Fatal("a small import reads back differently")
+	}
+	h.expect("b", map[string][]byte{"small": small, "big": big})
+	h.healOK()
 }
 
 // TestPackWhiteout: a MinIO takeover whiteout is a pack key too.
