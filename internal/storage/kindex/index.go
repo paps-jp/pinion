@@ -265,6 +265,9 @@ func Open(dir string, o Options) (*Index, error) {
 	o.defaults()
 	m, err := readManifest(dir)
 	switch {
+	case err != nil && o.Pack:
+		// Not openV1: it would read the pack segments as a WAL.
+		return nil, err
 	case err == nil && m.Version == 2:
 		return openPack(dir, o, m)
 	case err == nil && o.Pack:
@@ -500,7 +503,10 @@ func (x *Index) log(body []byte) (Ticket, error) {
 // that a checkpoint must wait for.
 func (x *Index) ticketOpens(kind byte) bool {
 	if x.pack {
-		return x.o.MetaLog && (kind == recMeta || kind == recSum || kind == recGone)
+		// With or without the meta log: the writer of a pack index logs
+		// every file change (F, R, G) and syncs the file itself when the
+		// meta log is off.
+		return kind == recMeta || kind == recSum || kind == recGone
 	}
 	return x.o.MetaLog
 }

@@ -74,7 +74,11 @@ func TestImportInline(t *testing.T) {
 			t.Fatalf("mixed %s reads back differently", vid)
 		}
 	}
-	m, err := s.loadMeta("b", "mixed")
+	bk, err := s.getBucket("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := s.loadMeta(bk, "mixed")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +96,7 @@ func TestImportInline(t *testing.T) {
 		vs = append(vs, importVersion("v"+strings.Repeat("x", i+1), randomBytes(int(s.inlineMax))))
 	}
 	imp("many", vs...)
-	m, err = s.loadMeta("b", "many")
+	m, _, err = s.loadMeta(bk, "many")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,9 @@ type BackendOptions struct {
 	// NoMetaLog makes the single-drive backend sync each meta.json on its
 	// own instead of logging it in the key index's WAL (PINION_META_LOG=off).
 	NoMetaLog bool
+	// Pack keeps the metadata of new small keys in the key index's log of
+	// the single-drive backend (PINION_PACK=on; the drive becomes format v5).
+	Pack bool
 }
 
 // BackendFactory opens the backend for one set.

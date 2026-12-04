@@ -380,6 +380,58 @@ func TestPackConvert(t *testing.T) {
 	checkPack(t, z, s, m, keys, "reopened")
 }
 
+// TestPackSumLost: a pack key that moves to a meta.json too large for the
+// log (an R record) stays as it was when that file never reached the disk;
+// F and R records work without the meta log too (the writer syncs).
+func TestPackSumLost(t *testing.T) {
+	for _, metaLog := range []bool{true, false} {
+		t.Run(fmt.Sprintf("metalog=%v", metaLog), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "index")
+			s := newMetaStore()
+			o := s.packOptions()
+			o.MetaLog = metaLog
+			x, err := Build(dir, nil, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := newPackModel()
+			keys := []string{"lost", "kept", "file"}
+			packPut(t, x, m, "lost", []byte("in the log"))
+			packPut(t, x, m, "kept", []byte("in the log too"))
+			if _, err := x.LogSum("lost", []byte("large, never written")); err != nil {
+				t.Fatal(err)
+			}
+			big := []byte("large, written and synced")
+			tk, err := x.LogSum("kept", big)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.apply("kept", big)
+			if err := s.sync(); err != nil {
+				t.Fatal(err)
+			}
+			if err := x.Put(tk, entryOf("kept", big)); err != nil {
+				t.Fatal(err)
+			}
+			m.kind["kept"], m.val["kept"] = 'f', big
+			filePut(t, x, s, m, "file", []byte("a file"))
+			if !metaLog {
+				if err := s.sync(); err != nil { // the writer's own sync
+					t.Fatal(err)
+				}
+			}
+			x.closeWALForTest()
+			s.crash()
+			y, err := Open(dir, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer y.Close()
+			checkPack(t, y, s, m, keys, "reopened")
+		})
+	}
+}
+
 // TestPackConcurrent runs writers, readers, checkpoints and collections at
 // once (run with -race).
 func TestPackConcurrent(t *testing.T) {

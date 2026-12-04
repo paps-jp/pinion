@@ -334,9 +334,10 @@ func syncDir(dir string) error {
 
 // LogMeta records the new meta.json of key (at most MetaLogMax bytes)
 // before it is written. With the meta log, the writer then writes
-// meta.json without its own fsync.
+// meta.json without its own fsync. A pack index takes it without the meta
+// log too: the writer then syncs meta.json itself before Put.
 func (x *Index) LogMeta(key string, raw []byte) (Ticket, error) {
-	if !x.o.MetaLog {
+	if !x.o.MetaLog && !x.pack {
 		return Ticket{}, errors.New("kindex: the meta log is off")
 	}
 	if len(raw) > MetaLogMax {
@@ -357,7 +358,7 @@ func (x *Index) LogGone(key string) (Ticket, error) {
 // LogSum records the checksum of a meta.json the writer writes and syncs
 // on its own (too large for the log).
 func (x *Index) LogSum(key string, raw []byte) (Ticket, error) {
-	if !x.o.MetaLog {
+	if !x.o.MetaLog && !x.pack {
 		return Ticket{}, errors.New("kindex: the meta log is off")
 	}
 	return x.log(recBody(recSum, key, sumPayload(raw)))

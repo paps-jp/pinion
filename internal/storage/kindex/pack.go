@@ -560,45 +560,13 @@ func openPack(dir string, o Options, m manifest) (*Index, error) {
 	recovered := 0
 	for _, k := range keys {
 		st := effective(recs[k], func(l loc) bool { return l.seg >= m.WALFrom })
-		if len(st) == 0 {
-			continue
+		e, ok, err := recoverKey(dir, o, k, st)
+		if err != nil {
+			x.closeRuns()
+			return nil, fmt.Errorf("kindex: recover %q: %w", k, err)
 		}
-		last := st[len(st)-1]
-		e := entry{Entry: objmeta.Entry{Key: k}, tomb: true, lsn: last.lsn}
-		switch last.kind {
-		case recPack:
-			rec, err := readRecordAt(dir, last.at)
-			if err == nil && o.Entry == nil {
-				err = errors.New("kindex: recovering a pack index needs Options.Entry")
-			}
-			var en objmeta.Entry
-			var ok bool
-			if err == nil {
-				en, ok, err = o.Entry(k, rec.payload)
-			}
-			if err != nil {
-				x.closeRuns()
-				return nil, fmt.Errorf("kindex: recover %q: %w", k, err)
-			}
-			if ok {
-				en.Key = k
-				e = entry{Entry: en, lsn: last.lsn, loc: last.at}
-			}
-		case recGone:
-		default: // F, R, K: meta.json is current (replayed above)
-			if o.Load == nil {
-				x.closeRuns()
-				return nil, errors.New("kindex: recovery needs Options.Load")
-			}
-			en, ok, err := o.Load(k)
-			if err != nil {
-				x.closeRuns()
-				return nil, fmt.Errorf("kindex: recover %q: %w", k, err)
-			}
-			if ok {
-				en.Key = k
-				e = entry{Entry: en, lsn: last.lsn}
-			}
+		if !ok {
+			continue // the runs stand
 		}
 		// A record the garbage collector copied keeps its LSN: a run may
 		// know a newer change of the key.
@@ -626,6 +594,62 @@ func openPack(dir string, o Options, m manifest) (*Index, error) {
 	go x.checkpointer()
 	go x.gcLoop()
 	return x, nil
+}
+
+// recoverKey returns the entry of key that its records since WALFrom (st,
+// in LSN order) decide, after the replay: the last one decides, except an
+// R record whose meta.json did not reach the disk (that change was not
+// acknowledged), where the record before it does. ok is false when no
+// record decides (the runs stand).
+func recoverKey(dir string, o Options, k string, st []rrec) (entry, bool, error) {
+	for i := len(st) - 1; i >= 0; i-- {
+		r := st[i]
+		switch r.kind {
+		case recPack:
+			if o.Entry == nil {
+				return entry{}, false, errors.New("recovering a pack index needs Options.Entry")
+			}
+			rec, err := readRecordAt(dir, r.at)
+			if err != nil {
+				return entry{}, false, err
+			}
+			en, ok, err := o.Entry(k, rec.payload)
+			if err != nil {
+				return entry{}, false, err
+			}
+			if !ok {
+				return entry{Entry: objmeta.Entry{Key: k}, tomb: true, lsn: r.lsn}, true, nil
+			}
+			en.Key = k
+			return entry{Entry: en, lsn: r.lsn, loc: r.at}, true, nil
+		case recGone:
+			return entry{Entry: objmeta.Entry{Key: k}, tomb: true, lsn: r.lsn}, true, nil
+		case recSum:
+			if o.ReadMeta != nil {
+				cur, err := o.ReadMeta(k)
+				if err != nil {
+					return entry{}, false, err
+				}
+				if !sumMatches(r.sum, cur) {
+					continue
+				}
+			}
+		}
+		// F, R, K: meta.json is current (replayed above).
+		if o.Load == nil {
+			return entry{}, false, errors.New("recovery needs Options.Load")
+		}
+		en, ok, err := o.Load(k)
+		if err != nil {
+			return entry{}, false, err
+		}
+		if !ok {
+			return entry{Entry: objmeta.Entry{Key: k}, tomb: true, lsn: r.lsn}, true, nil
+		}
+		en.Key = k
+		return entry{Entry: en, lsn: r.lsn}, true, nil
+	}
+	return entry{}, false, nil
 }
 
 // buildPack writes a new pack index to dir: the keys of es (their meta.json

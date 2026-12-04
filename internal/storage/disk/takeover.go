@@ -58,7 +58,7 @@ func (s *Set) HideLowerLocked(bucket, key string) error {
 	if err != nil {
 		return err
 	}
-	m, err := s.loadMeta(bucket, key)
+	m, kind, err := s.loadMeta(b, key)
 	if err != nil {
 		return err
 	}
@@ -66,11 +66,7 @@ func (s *Set) HideLowerLocked(bucket, key string) error {
 		return nil
 	}
 	m.LowerHidden = true
-	dir := s.objDir(bucket, key)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return s.saveMetaLocked(b, dir, m)
+	return s.saveMetaLocked(b, s.objDir(bucket, key), m, kind)
 }
 
 // ImportVersion is a version copied from the MinIO deployment underneath.
@@ -93,7 +89,7 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 	if err != nil {
 		return err
 	}
-	m, err := s.loadMeta(bucket, key)
+	m, kind, err := s.loadMeta(b, key)
 	if err != nil {
 		return err
 	}
@@ -155,13 +151,10 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 	}
 	dir := s.objDir(bucket, key)
 	if len(moves) == 0 {
-		// Inline data and delete markers only: the directory holds just
-		// meta.json.
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
+		// Inline data and delete markers only: a pack key, or a directory
+		// with just meta.json (made by saveMetaLocked).
 		m.Versions, m.LowerHidden = versions, true
-		return s.saveMetaLocked(b, dir, m)
+		return s.saveMetaLocked(b, dir, m, kind)
 	}
 	dirs, err := mkdirKey(dir)
 	if err != nil {
@@ -176,7 +169,7 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 		return err
 	}
 	m.Versions, m.LowerHidden = versions, true
-	if err := s.saveMetaLocked(b, dir, m); err != nil {
+	if err := s.saveMetaLocked(b, dir, m, kind); err != nil {
 		for _, name := range moves {
 			_ = os.Remove(filepath.Join(dir, name))
 		}

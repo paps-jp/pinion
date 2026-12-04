@@ -148,8 +148,12 @@ type Config struct {
 	// NoMetaLog turns off the meta log of the single-drive backend
 	// (PINION_META_LOG=off): each meta.json is then synced on its own.
 	NoMetaLog bool
-	EventLog  bool
-	Log       *slog.Logger
+	// Pack keeps the metadata of new small keys of the single-drive backend
+	// in its key index's log (PINION_PACK=on): no directory or meta.json per
+	// key. The drive becomes format v5 for good.
+	Pack     bool
+	EventLog bool
+	Log      *slog.Logger
 }
 
 // Instance is an assembled server.
@@ -618,7 +622,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			if err != nil {
 				return nil, err
 			}
-			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax, NoMetaLog: cfg.NoMetaLog})
+			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax, NoMetaLog: cfg.NoMetaLog, Pack: cfg.Pack})
 			if err != nil {
 				return nil, err
 			}

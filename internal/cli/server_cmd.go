@@ -303,6 +303,10 @@ func runServer(a *App, args []string) error {
 	if err != nil {
 		return err
 	}
+	pack, err := parsePack(a.env("PINION_PACK"))
+	if err != nil {
+		return err
+	}
 	inlineMax, err := parseInlineMax(a.env("PINION_INLINE_MAX"))
 	if err != nil {
 		return err
@@ -410,7 +414,7 @@ func runServer(a *App, args []string) error {
 		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
-		Fsync: fsync, InlineMax: inlineMax, BitrotSHA256: bitrotSHA256, NoMetaLog: noMetaLog, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		Fsync: fsync, InlineMax: inlineMax, BitrotSHA256: bitrotSHA256, NoMetaLog: noMetaLog, Pack: pack, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
@@ -825,6 +829,19 @@ func parseMetaLog(v string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("PINION_META_LOG=%q: use on or off", v)
+}
+
+// parsePack parses PINION_PACK: empty or off for the default (a directory
+// and meta.json per key), on to keep the metadata of new small keys in the
+// key index's log (single drive; the drive becomes format v5 for good).
+func parsePack(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "off", "0", "false":
+		return false, nil
+	case "on", "1", "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("PINION_PACK=%q: use on or off", v)
 }
 
 // parseInlineMax parses PINION_INLINE_MAX: empty for the default, 0 or off

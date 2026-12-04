@@ -15,25 +15,6 @@ import (
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
-// abandon stops a set as if the process died: no checkpoint, the format
-// version stays as it is.
-func (s *Set) abandon() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, b := range s.buckets {
-		b.idx.Abandon()
-	}
-}
-
-func formatVersionOf(t *testing.T, root string) int {
-	t.Helper()
-	f, ok, err := ReadFormat(root)
-	if err != nil || !ok {
-		t.Fatalf("format: %v %v", ok, err)
-	}
-	return f.Version
-}
-
 // walHasLog reports whether a bucket's WAL still holds meta log records.
 func walHasLog(t *testing.T, s *Set, bucket string) bool {
 	t.Helper()
@@ -186,7 +167,7 @@ func TestMetaLogDowngradeGuard(t *testing.T) {
 	if f.Version != formatVersionLog {
 		t.Fatalf("format v%d while running", f.Version)
 	}
-	f.Version = formatVersionLog + 1
+	f.Version = formatVersionPack + 1
 	if err := writeFormat(root, f); err != nil {
 		t.Fatal(err)
 	}
