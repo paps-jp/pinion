@@ -284,3 +284,22 @@ Both runs fell close to 0 writes per second in the same 10-second windows (aroun
 |---|---|---|
 | Stop | 2 min 15 s | 5.0 s |
 | The start after it (replaying 72,000 records) | 38 s | 7.5 s |
+
+### 2026-12-04: Reed–Solomon with AVX2
+
+A CPU profile of the shard pipeline (`EncodeStream`, 64 MiB) put Reed–Solomon at 26% (EC 4+2) to 43% (EC 12+4) of the CPU of a PUT, behind the ETag's MD5; a degraded read spent about 28% in it. The multiplication by a constant looked up a 256-byte table per byte. On amd64 with AVX2 it now looks up the products of the low and the high 4 bits of 32 bytes at once (`VPSHUFB`, Go assembly in `internal/erasure`); other CPUs and `-tags purego` keep the table code, and the tests compare the two for every coefficient, length and offset. The production host (i3-N305) has AVX2 but is a single drive, so it does not use this code.
+
+i9-12900F (Windows), MB/s of data, medians of interleaved runs (`-tags purego` → AVX2):
+
+| Benchmark | Table | AVX2 |
+|---|---|---|
+| `CodecEncode/4+2`, one core | 1,457–1,917 | 15,216–18,624 |
+| `CodecEncode/12+4`, one core | 841–861 | 6,334–6,776 |
+| `CodecReconstruct/12+4`, one core | 606–854 | 5,787–7,252 |
+| `EncodeStream/4+2` (MD5, RS, CRC-32C) | 514–578 | 725–864 |
+| `DecodeStream/12+4/degraded` | 765–1,222 | 3,857–4,578 |
+| Set EC 2+2 `Put/16MiB/nosync` | 384–421 | 449–555 |
+| Set EC 12+4 `Put/16MiB/nosync` | 260–356 | 451–496 |
+| Set EC 12+4 `GetDegraded/16MiB` | 2,206–2,455 | 3,894–4,400 |
+
+A single PUT is still bound by the ETag's MD5 (one stream); small objects and healthy reads (no Reed–Solomon) do not change.
