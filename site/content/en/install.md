@@ -466,7 +466,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    ```
 
 > [!CAUTION]
-> When a new version upgrades the on-disk format, older versions cannot read the data. For example, since v1.0.0-rc.5 single drives are upgraded to format v3, and earlier builds refuse v3 drives. Going back to an older version after an upgrade is not supported, so always take a backup first.
+> When a new version upgrades the on-disk format, older versions cannot read the data. For example, since v1.0.0-rc.5 single drives are upgraded to format v3, and earlier builds refuse v3 drives. Going back to an older version after an upgrade is not supported, so always take a backup first. v1.0.0-rc.13 changes the format of new objects on erasure sets and, while the server runs, of single drives; see [Upgrades](/operations/#upgrades).
 
 > [!NOTE]
 > There is no documented procedure yet for rolling upgrades of a distributed setup (updating one node at a time without downtime). Stop every node, install the same version on all of them, then start them.
