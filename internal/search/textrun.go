@@ -113,7 +113,7 @@ var ErrBadSort = errors.New(`sort must be "relevance" or "key"`)
 // textPage is the number of keys a text search checks at once.
 const textPage = 1000
 
-// driverPage is the number of candidates to ask the driver for in key order:
+// driverPage is the number of candidates to ask the driver for at once:
 // what the result still lacks (at least 100, at most textPage). The plugin
 // reads and checks the objects of a page, so a small result asks for a
 // small page.
@@ -389,7 +389,7 @@ func encodeRelCursor(c relevanceCursor) string {
 
 // fill reads the next page of a stream's ranking and checks it.
 func (t *textRun) fill(s *stream) error {
-	ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: s.bucket, Term: t.driver.val, Offset: s.fetched, Limit: textPage, Relevance: true,
+	ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: s.bucket, Term: t.driver.val, Offset: s.fetched, Limit: t.driverPage(), Relevance: true,
 		Bundle: t.o.Bundle})
 	if err != nil {
 		return err

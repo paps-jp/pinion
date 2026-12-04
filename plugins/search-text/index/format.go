@@ -534,6 +534,11 @@ type segment struct {
 	texts    []chunkMeta
 	nrows    uint64
 	version  uint32
+	// checks remembers checks against the text, by document and term: a
+	// segment never changes, so neither do they (pages of a search check
+	// the same documents again, while the index changes around them).
+	checkMu sync.Mutex
+	checks  map[checkID]checkMemo
 	// aead opens the parts of an encrypted segment.
 	aead cipher.AEAD
 }

@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/paps-jp/pinion/plugins/search-text/extract"
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
 )
 
-// PageOptions asks SearchPage for a page of objects in key order.
+// PageOptions asks SearchPage for a page of objects in key order, or in
+// relevance order with SearchOptions.Relevance.
 type PageOptions struct {
-	// After keeps the objects whose key comes after it.
+	// After keeps the objects whose key comes after it (key order).
 	After string
+	// Offset skips that many objects (relevance order).
+	Offset int
 	// Keys, when set, keeps only these objects (After, Limit and Soft are
 	// not used: the answer is complete).
 	Keys []string
@@ -39,7 +43,7 @@ type ObjectMatch struct {
 	Matched int
 }
 
-// Page is a page of objects in key order.
+// Page is a page of objects.
 type Page struct {
 	Objects []ObjectMatch
 	// More: objects after the last one may hold the term.
@@ -59,6 +63,11 @@ type pageState struct {
 	// newest lists, for the document keys that several hits share (with
 	// Dedupe), those hits newest first.
 	newest map[uint64][]int32
+
+	// bounds lists the hits by the best rank they can have, best first
+	// (made for the first search in relevance order).
+	boundsMu sync.Mutex
+	bounds   []int32
 }
 
 type pageObj struct {
@@ -81,10 +90,10 @@ func (o *pageObj) keyed(h pageHit) bool {
 	return o.bundle && o.s.idHash[h.d] != o.noKey
 }
 
-// SearchPage returns a page of the objects holding term, in key order,
-// reading the entries and texts of those objects only. It is the search
-// with SearchOptions Verify and Dedupe (Relevance is not used), cut into
-// pages.
+// SearchPage returns a page of the objects holding term, reading the
+// entries and texts of those objects only (and, in relevance order, the
+// texts of the documents that may rank before them). It is the search with
+// SearchOptions Verify, Relevance and Dedupe, cut into pages.
 func (b *Bucket) SearchPage(term string, o SearchOptions, p PageOptions) (Page, error) {
 	q, ok := queryOf(term)
 	if !ok {
@@ -130,22 +139,6 @@ func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (P
 	}()
 	b.mu.RUnlock()
 
-	var chosen []int
-	if len(p.Keys) > 0 {
-		for _, k := range p.Keys {
-			i := sort.Search(len(st.objs), func(i int) bool { return st.objs[i].key >= k })
-			if i < len(st.objs) && st.objs[i].key == k {
-				chosen = append(chosen, i)
-			}
-		}
-		slices.Sort(chosen)
-		chosen = slices.Compact(chosen)
-	} else {
-		i := sort.Search(len(st.objs), func(i int) bool { return st.objs[i].key > p.After })
-		for ; i < len(st.objs); i++ {
-			chosen = append(chosen, i)
-		}
-	}
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 1000
@@ -154,7 +147,7 @@ func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (P
 	if per <= 0 {
 		per = 10
 	}
-	if o.Verify {
+	if o.Verify || o.Relevance {
 		var wait <-chan time.Time
 		if !o.Deadline.IsZero() {
 			t := time.NewTimer(time.Until(o.Deadline))
@@ -169,6 +162,49 @@ func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (P
 		defer func() { <-checkSlots }()
 	}
 	r := pageRun{b: b, st: st, sq: sq, o: o, checked: map[int32]checkResult{}}
+	var chosen []int
+	switch {
+	case o.Relevance && len(p.Keys) == 0:
+		var more bool
+		var err error
+		if chosen, more, err = r.ranked(p.Offset, limit, p.Soft); err != nil {
+			return Page{}, err
+		}
+		var pg Page
+		pg.More = more
+		for _, oi := range chosen {
+			if len(pg.Objects) > 0 && !p.Soft.IsZero() && time.Now().After(p.Soft) {
+				pg.More = true // the next page starts at this object
+				break
+			}
+			om, ok, err := r.object(oi, per)
+			if errors.Is(err, ErrTooSlow) && len(pg.Objects) > 0 {
+				pg.More = true
+				break
+			}
+			if err != nil {
+				return Page{}, err
+			}
+			if ok {
+				pg.Objects = append(pg.Objects, om)
+			}
+		}
+		return pg, nil
+	case len(p.Keys) > 0:
+		for _, k := range p.Keys {
+			i := sort.Search(len(st.objs), func(i int) bool { return st.objs[i].key >= k })
+			if i < len(st.objs) && st.objs[i].key == k {
+				chosen = append(chosen, i)
+			}
+		}
+		slices.Sort(chosen)
+		chosen = slices.Compact(chosen)
+	default:
+		i := sort.Search(len(st.objs), func(i int) bool { return st.objs[i].key > p.After })
+		for ; i < len(st.objs); i++ {
+			chosen = append(chosen, i)
+		}
+	}
 	var pg Page
 	for n, oi := range chosen {
 		if len(p.Keys) == 0 && len(pg.Objects) > 0 {
@@ -284,9 +320,11 @@ func (st *pageState) sharedKeys() map[uint64][]int32 {
 }
 
 // objOf returns the object of hit h.
-func (st *pageState) objOf(h int32) *pageObj {
-	i := sort.Search(len(st.objs), func(i int) bool { return st.objs[i].to > h })
-	return &st.objs[i]
+func (st *pageState) objOf(h int32) *pageObj { return &st.objs[st.objIndex(h)] }
+
+// objIndex returns the index of the object of hit h.
+func (st *pageState) objIndex(h int32) int {
+	return sort.Search(len(st.objs), func(i int) bool { return st.objs[i].to > h })
 }
 
 // newer orders two hits as dedupe does.
@@ -324,15 +362,17 @@ func (r *pageRun) check(h int32) (checkResult, error) {
 	ob := r.st.objOf(h)
 	hit := r.st.hits[h]
 	c := checkResult{keep: true, m: Match{Field: hit.field}}
-	if r.o.Verify && !ob.imported { // imported documents have no text
-		keep, err := check(ob.s, hit.d, r.sq, &c.m)
+	// Imported documents have no text. In relevance order the others are
+	// checked for their field and word boundary, kept or not.
+	if (r.o.Verify || r.o.Relevance) && !ob.imported {
+		keep, err := ob.s.checkOnce(hit.d, r.sq, &c.m)
 		if err != nil {
 			if !errors.Is(err, errClosed) {
 				go r.b.damaged(err)
 			}
 			return c, err
 		}
-		c.keep = keep
+		c.keep = keep || !r.o.Verify
 	}
 	r.checked[h] = c
 	return c, nil
@@ -444,4 +484,40 @@ func (b *Bucket) changed() {
 	b.cacheMu.Lock()
 	b.pages = nil
 	b.cacheMu.Unlock()
+}
+
+type checkID struct {
+	d  uint32
+	sq string
+}
+
+type checkMemo struct {
+	keep, verified, boundary bool
+	field                    extract.Field
+}
+
+// maxChecks bounds the checks a segment remembers (about 80 bytes each).
+const maxChecks = 1 << 18
+
+// checkOnce is check, remembered by the segment.
+func (s *segment) checkOnce(d uint32, sq string, m *Match) (bool, error) {
+	k := checkID{d, sq}
+	s.checkMu.Lock()
+	c, ok := s.checks[k]
+	s.checkMu.Unlock()
+	if ok {
+		m.Field, m.Verified, m.Boundary = c.field, c.verified, c.boundary
+		return c.keep, nil
+	}
+	keep, err := check(s, d, sq, m)
+	if err != nil {
+		return false, err
+	}
+	s.checkMu.Lock()
+	if s.checks == nil || len(s.checks) >= maxChecks {
+		s.checks = map[checkID]checkMemo{}
+	}
+	s.checks[k] = checkMemo{keep, m.Verified, m.Boundary, m.Field}
+	s.checkMu.Unlock()
+	return keep, nil
 }

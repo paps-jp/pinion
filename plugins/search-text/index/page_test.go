@@ -56,9 +56,9 @@ func describe(key string, matched int, docs []Match) string {
 func pagedObjects(t *testing.T, b *Bucket, term string, o SearchOptions, limit, per int) []string {
 	t.Helper()
 	var out []string
-	after := ""
+	after, offset := "", 0
 	for n := 0; ; n++ {
-		pg, err := b.SearchPage(term, o, PageOptions{After: after, Limit: limit, PerObject: per})
+		pg, err := b.SearchPage(term, o, PageOptions{After: after, Offset: offset, Limit: limit, PerObject: per})
 		if err != nil {
 			t.Fatalf("%s page %d: %v", term, n, err)
 		}
@@ -69,6 +69,7 @@ func pagedObjects(t *testing.T, b *Bucket, term string, o SearchOptions, limit, 
 			out = append(out, describe(om.Docs[0].Key, om.Matched, om.Docs))
 			after = om.Docs[0].Key
 		}
+		offset += len(pg.Objects)
 		if !pg.More {
 			return out
 		}
@@ -120,7 +121,8 @@ func TestSearchPageMatchesWhole(t *testing.T) {
 		t.Fatalf("%d segments; the test wants several", len(b.segs))
 	}
 	for _, term := range []string{"請求書", "請求書類", "york 請求書", "地図"} {
-		for _, o := range []SearchOptions{{}, {Verify: true}, {Dedupe: true}, {Verify: true, Dedupe: true}} {
+		for _, o := range []SearchOptions{{}, {Verify: true}, {Dedupe: true}, {Verify: true, Dedupe: true},
+			{Relevance: true}, {Relevance: true, Verify: true}, {Relevance: true, Dedupe: true}, {Relevance: true, Verify: true, Dedupe: true}} {
 			ms, err := b.SearchWith(term, o)
 			if err != nil {
 				t.Fatal(err)
@@ -144,6 +146,7 @@ func TestSearchPageMatchesWhole(t *testing.T) {
 					wantKeys = append(wantKeys, w)
 				}
 			}
+			sort.Strings(wantKeys) // given keys come in key order
 			keys = append(keys, "missing", keys[0])
 			pg, err := b.SearchPage(term, o, PageOptions{Keys: keys, Limit: 1, PerObject: 3})
 			if err != nil {
@@ -181,6 +184,22 @@ func TestSearchPageBudget(t *testing.T) {
 	pg, err = b.SearchPage("請求書", SearchOptions{Verify: true}, PageOptions{After: "d0.txt", Soft: past})
 	if err != nil || len(pg.Objects) != 1 || pg.Objects[0].Docs[0].Key != "d1.txt" {
 		t.Fatalf("next page: %+v %v", pg, err)
+	}
+	// In relevance order too (all rank alike here: newer first, then key).
+	rel := SearchOptions{Verify: true, Relevance: true}
+	var seen []string
+	for off := 0; off < 10; off++ {
+		pg, err := b.SearchPage("請求書", rel, PageOptions{Offset: off, Soft: past})
+		if err != nil || len(pg.Objects) > 1 {
+			t.Fatalf("relevance soft end at %d: %+v %v", off, pg, err)
+		}
+		if len(pg.Objects) == 0 {
+			break
+		}
+		seen = append(seen, pg.Objects[0].Docs[0].Key)
+	}
+	if strings.Join(seen, ",") != "d0.txt,d1.txt,d2.txt,d3.txt,d4.txt" {
+		t.Fatalf("relevance pages: %v", seen)
 	}
 	// Given keys are answered whole.
 	pg, err = b.SearchPage("請求書", SearchOptions{Verify: true}, PageOptions{Keys: []string{"d4.txt", "d2.txt"}, Soft: past})

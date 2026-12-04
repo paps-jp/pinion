@@ -131,7 +131,7 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 	}
 	out := &plugin.SearchTextResponse{}
 	var page []*object
-	if r.Sort == "relevance" || r.PerGroup > 0 {
+	if r.PerGroup > 0 {
 		page, out.Truncated, err = whole(b, r, limit)
 	} else {
 		page, out.Truncated, err = paged(b, r, limit, per)
@@ -204,12 +204,14 @@ type object struct {
 	matched int           // documents of a bundle that hold the term
 }
 
-// paged answers in key order, reading only the objects of the page
-// (index.SearchPage). A page ends early, with Truncated, after PageBudget.
+// paged answers a page, reading only its objects (index.SearchPage): in
+// key order after After, or in relevance order from Offset. A page ends
+// early, with Truncated, after PageBudget.
 func paged(b *index.Bucket, r *plugin.SearchTextRequest, limit, per int) ([]*object, bool, error) {
 	now := time.Now()
-	pg, err := b.SearchPage(r.Term, index.SearchOptions{Verify: r.Verify, Dedupe: r.Dedupe, Deadline: now.Add(CheckBudget)},
-		index.PageOptions{After: r.After, Keys: r.Keys, Limit: limit, PerObject: per, Soft: now.Add(PageBudget)})
+	pg, err := b.SearchPage(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe,
+		Deadline: now.Add(CheckBudget)},
+		index.PageOptions{After: r.After, Offset: r.Offset, Keys: r.Keys, Limit: limit, PerObject: per, Soft: now.Add(PageBudget)})
 	if err != nil {
 		return nil, false, err
 	}
@@ -224,8 +226,8 @@ func paged(b *index.Bucket, r *plugin.SearchTextRequest, limit, per int) ([]*obj
 	return page, pg.More, nil
 }
 
-// whole answers from every document holding the term: relevance order
-// (pages by Offset) and PerGroup need them all.
+// whole answers from every document holding the term: PerGroup needs
+// them all.
 func whole(b *index.Bucket, r *plugin.SearchTextRequest, limit int) ([]*object, bool, error) {
 	ms, err := b.SearchWith(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe,
 		Deadline: time.Now().Add(CheckBudget)})
