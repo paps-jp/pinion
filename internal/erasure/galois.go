@@ -8,12 +8,17 @@ import (
 	"sync"
 )
 
-// Matrix–vector products over GF(2^8) on whole shards, in pure Go.
+// Matrix–vector products over GF(2^8) on whole shards.
 //
-// Multiplication uses the 64 KiB product table; additions (coefficient 1)
-// XOR 8 bytes at a time. codeRows walks the shards in L1-sized chunks so
-// that the output chunk stays in cache while every input is added to it,
-// and splits large shards across goroutines.
+// On amd64 with AVX2, multiplication by a constant c looks up the products
+// of the low and the high 4 bits of 32 bytes at once (VPSHUFB on two
+// 16-entry tables: c*v = c*(v&15) ^ c*(v&0xf0)), as in J. S. Plank, K. M.
+// Greenan, E. L. Miller, "Screaming Fast Galois Field Arithmetic Using
+// Intel SIMD Instructions" (FAST '13). Elsewhere, and for the tails, it
+// uses the 64 KiB product table; additions (coefficient 1) XOR 8 bytes at
+// a time. codeRows walks the shards in L1-sized chunks so that the output
+// chunk stays in cache while every input is added to it, and splits large
+// shards across goroutines.
 
 // codeChunk is the number of bytes of each shard processed together.
 const codeChunk = 16 << 10
@@ -72,9 +77,9 @@ func codeRange(coef [][]byte, ins, outs [][]byte, lo, hi int) {
 	}
 }
 
-// mulAdd computes out ^= c*in. The plain byte loop over the 256-byte table
-// row measured faster than a 64-bit variant (8 lookups per word): the table
-// loads are the limit either way.
+// mulAdd computes out ^= c*in. Without SIMD, the plain byte loop over the
+// 256-byte table row measured faster than a 64-bit variant (8 lookups per
+// word): the table loads are the limit either way.
 func mulAdd(out, in []byte, c byte) {
 	switch c {
 	case 0:
@@ -83,8 +88,12 @@ func mulAdd(out, in []byte, c byte) {
 		xorInto(out, in)
 		return
 	}
-	t := &gfMul[c]
 	out = out[:len(in)]
+	if n := simdLen(len(in)); n > 0 {
+		mulAddSIMD(&gfNib[c], in[:n], out[:n])
+		in, out = in[n:], out[n:]
+	}
+	t := &gfMul[c]
 	for i, v := range in {
 		out[i] ^= t[v]
 	}
@@ -100,8 +109,12 @@ func mulSet(out, in []byte, c byte) {
 		copy(out, in)
 		return
 	}
-	t := &gfMul[c]
 	out = out[:len(in)]
+	if n := simdLen(len(in)); n > 0 {
+		mulSetSIMD(&gfNib[c], in[:n], out[:n])
+		in, out = in[n:], out[n:]
+	}
+	t := &gfMul[c]
 	for i, v := range in {
 		out[i] = t[v]
 	}
@@ -110,6 +123,10 @@ func mulSet(out, in []byte, c byte) {
 // xorInto computes out ^= in, 8 bytes at a time.
 func xorInto(out, in []byte) {
 	out = out[:len(in)]
+	if n := simdLen(len(in)); n > 0 {
+		xorSIMD(in[:n], out[:n])
+		in, out = in[n:], out[n:]
+	}
 	n := len(in) &^ 7
 	for i := 0; i < n; i += 8 {
 		o := out[i : i+8 : i+8]
@@ -118,4 +135,30 @@ func xorInto(out, in []byte) {
 	for i := n; i < len(in); i++ {
 		out[i] ^= in[i]
 	}
+}
+
+// gfNib[c] holds the products of c with the low 4 bits (0..15) and then
+// with the high 4 bits (0x00, 0x10, ..., 0xf0): the tables of the SIMD
+// kernels. initNib fills it after gfMul (init of rs.go).
+var gfNib [256][32]byte
+
+func initNib() {
+	for c := range gfNib {
+		for i := 0; i < 16; i++ {
+			gfNib[c][i] = gfMul[c][i]
+			gfNib[c][16+i] = gfMul[c][i<<4]
+		}
+	}
+}
+
+// simdBlock is the number of bytes the SIMD kernels take at a time.
+const simdBlock = 64
+
+// simdLen returns how many of n bytes the SIMD kernels take: whole blocks,
+// or none without them.
+func simdLen(n int) int {
+	if !useSIMD {
+		return 0
+	}
+	return n &^ (simdBlock - 1)
 }

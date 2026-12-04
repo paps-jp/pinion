@@ -40,6 +40,60 @@ func TestKernelsMatchReference(t *testing.T) {
 	}
 }
 
+// The SIMD kernels (where the CPU has them) must match the table code for
+// every coefficient, length and offset: whole blocks, tails, and slices that
+// do not start on a 32-byte boundary.
+func TestSIMDMatchesTables(t *testing.T) {
+	if !useSIMD {
+		t.Skip("no SIMD kernels on this CPU or build")
+	}
+	rng := rand.New(rand.NewSource(9))
+	const max = 4*simdBlock + 1000
+	src := make([]byte, max+64)
+	dst := make([]byte, max+64)
+	rng.Read(src)
+	rng.Read(dst)
+	run := func(simd bool, f func(out, in []byte), off, n int) []byte {
+		defer func(v bool) { useSIMD = v }(useSIMD)
+		useSIMD = simd
+		out := append([]byte(nil), dst[off:off+n]...)
+		f(out, src[off:off+n])
+		return out
+	}
+	for _, n := range []int{simdBlock - 1, simdBlock, simdBlock + 1, 3*simdBlock + 17, max} {
+		for _, off := range []int{0, 1, 31, 33} {
+			for c := 0; c < 256; c++ {
+				for name, f := range map[string]func(out, in []byte){
+					"mulAdd": func(out, in []byte) { mulAdd(out, in, byte(c)) },
+					"mulSet": func(out, in []byte) { mulSet(out, in, byte(c)) },
+					"xor":    func(out, in []byte) { xorInto(out, in) },
+				} {
+					if want, got := run(false, f, off, n), run(true, f, off, n); !bytes.Equal(got, want) {
+						t.Fatalf("%s n=%d off=%d c=%d differs", name, n, off, c)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The kernels must not write past the bytes they were given.
+func TestSIMDStaysInBounds(t *testing.T) {
+	if !useSIMD {
+		t.Skip("no SIMD kernels on this CPU or build")
+	}
+	in := bytes.Repeat([]byte{0x5a}, 2*simdBlock)
+	out := bytes.Repeat([]byte{0xee}, 3*simdBlock)
+	mulSet(out[:2*simdBlock-1], in[:2*simdBlock-1], 7)
+	mulAdd(out[:simdBlock+3], in[:simdBlock+3], 9)
+	xorInto(out[:simdBlock+5], in[:simdBlock+5])
+	for i := 2*simdBlock - 1; i < len(out); i++ {
+		if out[i] != 0xee {
+			t.Fatalf("byte %d changed to %#x", i, out[i])
+		}
+	}
+}
+
 func TestCodeRowsMatchesReference(t *testing.T) {
 	rng := rand.New(rand.NewSource(8))
 	for _, size := range []int{5, codeChunk*3 + 3, parallelMin, parallelMin*3 + 1} {
