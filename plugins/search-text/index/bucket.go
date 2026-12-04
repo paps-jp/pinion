@@ -22,6 +22,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -456,6 +457,24 @@ func build(items []Item, o ApplyOptions) ([]Doc, []Row) {
 	for _, i := range idx {
 		it := items[i]
 		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size, Extractor: extract.Version}
+		if !it.Removed && it.Skipped == "" && isNGT(it) {
+			ndocs, err := readNGT(it.Body)
+			if err != nil {
+				d.Kind, d.Reason = KindSkipped, ReasonExtractFailed
+				docs = append(docs, d)
+				continue
+			}
+			for i, nd := range ndocs {
+				e := d
+				e.DocKey, e.Group, e.Time, e.Line, e.Attrs, e.Imported = nd.key, nd.group, nd.time, uint32(i+1), nd.attrs, true
+				doc := uint32(len(docs))
+				for k, tok := range nd.toks {
+					rows = append(rows, Row{Tok: tok, Doc: doc, Field: nd.tfs[k].field, Count: nd.tfs[k].count})
+				}
+				docs = append(docs, e)
+			}
+			continue
+		}
 		if bd := extract.MatchBundle(o.Bundles, it.Key); bd != nil && !it.Removed && it.Skipped == "" {
 			bdocs, reason := bundleDocs(bd, it)
 			if reason != "" {
@@ -622,16 +641,16 @@ func (b *Bucket) Search(term string) ([]Match, error) {
 
 // SearchWith returns the live documents holding term.
 func (b *Bucket) SearchWith(term string, o SearchOptions) ([]Match, error) {
-	toks := ngram.Query(term)
-	if len(toks) == 0 {
+	q, ok := queryOf(term)
+	if !ok {
 		return nil, ErrNoTerm
 	}
-	return b.search(toks, ngram.Squeeze(term), o)
+	return b.search(q, ngram.Squeeze(term), o)
 }
 
-func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
+func (b *Bucket) search(q query, sq string, o SearchOptions) ([]Match, error) {
 	for try := 0; ; try++ {
-		out, err := b.searchOnce(toks, sq, o)
+		out, err := b.searchOnce(q, sq, o)
 		if errors.Is(err, errClosed) && try < 3 {
 			continue // a merge replaced a segment while texts were checked
 		}
@@ -646,8 +665,8 @@ type candidate struct {
 	m Match
 }
 
-func (b *Bucket) searchOnce(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
-	ck := fmt.Sprint(toks, o.Verify, o.Relevance, o.Dedupe, o.From, o.To, sq)
+func (b *Bucket) searchOnce(q query, sq string, o SearchOptions) ([]Match, error) {
+	ck := fmt.Sprint(q.own, q.imp, q.same, o.Verify, o.Relevance, o.Dedupe, o.From, o.To, sq)
 	b.mu.RLock()
 	b.cacheMu.Lock()
 	if c, ok := b.cache[ck]; ok && c.gen == b.gen {
@@ -657,7 +676,7 @@ func (b *Bucket) searchOnce(toks []ngram.Token, sq string, o SearchOptions) ([]M
 	}
 	b.cacheMu.Unlock()
 	gen := b.gen
-	cands, err := b.collectLocked(toks, o.From, o.To)
+	cands, err := b.collectLocked(q, o.From, o.To)
 	if err != nil {
 		b.mu.RUnlock()
 		return nil, err
@@ -729,26 +748,79 @@ func (b *Bucket) searchOnce(toks []ngram.Token, sq string, o SearchOptions) ([]M
 
 // collectLocked returns the live documents that hold every token, within
 // [from, to) when set, with only their field in m (b.mu held).
-func (b *Bucket) collectLocked(toks []ngram.Token, from, to int64) ([]candidate, error) {
+func (b *Bucket) collectLocked(q query, from, to int64) ([]candidate, error) {
 	var cands []candidate
-	for _, s := range b.segs {
+	add := func(s *segment, toks []ngram.Token, imported int) error {
 		docs, fields, err := s.match(toks)
 		if err != nil {
 			go b.damaged(err)
-			return nil, err
+			return err
 		}
 		for i, d := range docs {
 			ob := s.object(d)
 			if ob.kind != KindDoc || !b.live[ob.key].holds(s, d) {
 				continue // a newer entry hides it
 			}
+			if imported >= 0 && ob.imported != (imported == 1) {
+				continue // found with the other kind of tokens
+			}
 			if t := s.when[d]; from != 0 && t < from || to != 0 && t >= to {
 				continue
 			}
 			cands = append(cands, candidate{s: s, d: d, m: Match{Field: extract.Field(fields[i])}})
 		}
+		return nil
+	}
+	for _, s := range b.segs {
+		if !s.imported || q.same {
+			if err := add(s, q.own, -1); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := add(s, q.own, 0); err != nil {
+			return nil, err
+		}
+		if len(q.imp) > 0 {
+			if err := add(s, q.imp, 1); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return cands, nil
+}
+
+// query is the tokens of a term: Pinion's (own), and those that find it in
+// documents with imported tokens (imp), unless they are the same (same).
+type query struct {
+	own, imp []ngram.Token
+	same     bool
+}
+
+// queryOf cuts a term both ways; it reports false when the term has no
+// tokens of Pinion's.
+func queryOf(term string) (query, bool) {
+	q := query{own: ngram.Query(term)}
+	if len(q.own) == 0 {
+		return q, false
+	}
+	// A 3-character window implies its 2-character windows in imported
+	// documents too.
+	all := ngram.QueryImported(term)
+	implied := map[ngram.Token]bool{}
+	for _, t := range all {
+		if !t.IsWord() && t >= 1<<42 {
+			implied[t>>21] = true
+			implied[t&(1<<42-1)] = true
+		}
+	}
+	for _, t := range all {
+		if !implied[t] {
+			q.imp = append(q.imp, t)
+		}
+	}
+	q.same = slices.Equal(q.own, q.imp)
+	return q, true
 }
 
 // checkAll checks candidates against their stored text, a batch at a time
@@ -1029,12 +1101,12 @@ func (b *Bucket) Count(o CountOptions) ([]CountRow, bool, error) {
 		}
 	case o.Term != "":
 		// N-grams alone: the columns in memory answer.
-		toks := ngram.Query(o.Term)
-		if len(toks) == 0 {
+		q, ok := queryOf(o.Term)
+		if !ok {
 			return nil, false, ErrNoTerm
 		}
 		b.mu.RLock()
-		cands, err := b.collectLocked(toks, o.From, o.To)
+		cands, err := b.collectLocked(q, o.From, o.To)
 		for _, c := range cands {
 			add(c.s.when[c.d], c.s.groupNames[c.s.docGroup[c.d]], c.s.idHash[c.d])
 		}

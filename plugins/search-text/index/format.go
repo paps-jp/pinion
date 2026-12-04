@@ -23,7 +23,7 @@ import (
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
 )
 
-// A segment file (.ngp, format version 3; versions 1 and 2 are read too):
+// A segment file (.ngp, format version 4; versions 1 to 3 are read too):
 //
 //	header   "PNGP" uint32(version) uint64(0), or the 8-byte salt of an
 //	         encrypted segment (crypt.go: every part and the footer are
@@ -35,6 +35,7 @@ import (
 //	         2 adds the text's block (1-based, 0 for none), offset, length
 //	         and whether it was cut, and the extractor version; version 3
 //	         the document of a bundle (key, group, time, line, attributes).
+//	         Version 4 adds a byte, 1 when the tokens were imported (.ngt).
 //	         The entries of one object are next to each other.
 //	groups   token directory, GroupTokens tokens per deflated group:
 //	         uvarint(token - previous token) uvarint(rows) ...
@@ -51,7 +52,7 @@ import (
 const (
 	headerMagic   = "PNGP"
 	trailerMagic  = "PNGPEND1"
-	formatVersion = 3
+	formatVersion = 4
 	// textBlockSize is the raw size a text block is filled to.
 	textBlockSize = 256 << 10
 	// MaxStoredText bounds the text kept of one document; a longer text is
@@ -102,6 +103,8 @@ type Doc struct {
 	DocKey, Group, Attrs string
 	Time                 int64
 	Line                 uint32
+	// Imported: the tokens were made elsewhere (.ngt; format version 4).
+	Imported bool
 
 	rec []byte // the text record to write (build)
 }
@@ -287,6 +290,7 @@ func (w *writer) docs(ds []Doc) error {
 			raw = binary.AppendVarint(raw, d.Time)
 			raw = binary.AppendUvarint(raw, uint64(d.Line))
 			raw = putString(raw, d.Attrs)
+			raw = append(raw, b2u8(d.Imported))
 		}
 		off, l, c, err := w.part(raw)
 		if err != nil {
@@ -515,11 +519,13 @@ type segment struct {
 	idHash   []uint64 // the hash of a document's key (docID), for dedupe
 	// groupNames are the groups of the documents, each once.
 	groupNames []string
-	groups     []groupMeta
-	blocks     []blockMeta
-	texts      []chunkMeta
-	nrows      uint64
-	version    uint32
+	// imported: some documents have imported tokens (.ngt).
+	imported bool
+	groups   []groupMeta
+	blocks   []blockMeta
+	texts    []chunkMeta
+	nrows    uint64
+	version  uint32
 	// aead opens the parts of an encrypted segment.
 	aead cipher.AEAD
 }
@@ -697,7 +703,8 @@ func readSegment(path string, f io.ReaderAt, size int64, key []byte) (*segment, 
 			d := &ds[k]
 			if n := len(s.objs); n == 0 || s.objs[n-1].key != d.Key {
 				s.objs = append(s.objs, docObject{key: d.Key, first: uint32(len(s.docObj)), kind: d.Kind, reason: d.Reason,
-					extractor: d.Extractor, bundle: d.DocKey != ""})
+					extractor: d.Extractor, bundle: d.DocKey != "", imported: d.Imported})
+				s.imported = s.imported || d.Imported
 			} else if s.objs[n-1].kind != d.Kind {
 				return nil, corrupt(path, "document table")
 			}
@@ -734,6 +741,7 @@ type docObject struct {
 	reason    string // KindSkipped
 	extractor uint32
 	bundle    bool // documents of a bundle
+	imported  bool // tokens made elsewhere (.ngt)
 }
 
 // object returns the object of document d.
@@ -869,8 +877,14 @@ func decodeDoc(b []byte, d *Doc, version uint32) ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	d.Line = uint32(line)
-	d.Attrs, b, err = getString(b[n:])
-	return b, err
+	if d.Attrs, b, err = getString(b[n:]); err != nil || version < 4 {
+		return b, err
+	}
+	if len(b) == 0 || b[0] > 1 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	d.Imported = b[0] == 1
+	return b[1:], nil
 }
 
 // encodeTexts encodes a document's text record.
@@ -1500,4 +1514,11 @@ func forgetCaches(s *segment) {
 	groupCache.forget(s)
 	textCache.forget(s)
 	docCache.forget(s)
+}
+
+func b2u8(b bool) byte {
+	if b {
+		return 1
+	}
+	return 0
 }

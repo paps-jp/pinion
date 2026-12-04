@@ -55,7 +55,7 @@ const (
 // Version is the version of the extractors. It goes up when they learn a
 // format, so that objects skipped by an older version can be sent again
 // (Retryable).
-var Version uint32 = 3 // 2: Office, 3: PDF
+var Version uint32 = 4 // 2: Office, 3: PDF, 4: imported N-grams (.ngt, read by the index)
 
 // Retryable reports whether an object skipped for reason may be extracted
 // by a newer version of the extractors.

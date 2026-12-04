@@ -240,7 +240,7 @@ func TestMatchesNaive(t *testing.T) {
 						t.Fatalf("step %d, term %q:\n got %v\nwant %v", step, term, got, want)
 					}
 					// Every token of the term finds the same objects and fields.
-					all, err := b.search(ngram.QueryAll(term), ngram.Squeeze(term), SearchOptions{})
+					all, err := b.search(query{own: ngram.QueryAll(term), same: true}, ngram.Squeeze(term), SearchOptions{})
 					if err != nil {
 						t.Fatal(err)
 					}

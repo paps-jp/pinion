@@ -5,7 +5,9 @@ package s3_test
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -486,7 +488,7 @@ func testBundles(t *testing.T, ctx context.Context, c *s3.Client, adm, alice *cl
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/crawl", nil, map[string]any{"bundles": []any{bundle}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	wait := func(documents int64) {
+	waitFor := func(objects, documents int64) {
 		t.Helper()
 		deadline := time.Now().Add(30 * time.Second)
 		for {
@@ -501,7 +503,7 @@ func testBundles(t *testing.T, ctx context.Context, c *s3.Client, adm, alice *cl
 			if err := adm.Admin(ctx, http.MethodGet, "/text-index/crawl", nil, nil, &out); err != nil {
 				t.Fatal(err)
 			}
-			if b := out.Buckets; len(b) == 1 && b[0].BackfillDone && b[0].Objects == 2 && b[0].Documents == documents && len(b[0].Bundles) == 1 {
+			if b := out.Buckets; len(b) == 1 && b[0].BackfillDone && b[0].Objects == objects && b[0].Documents == documents && len(b[0].Bundles) == 1 {
 				return
 			}
 			if time.Now().After(deadline) {
@@ -510,6 +512,7 @@ func testBundles(t *testing.T, ctx context.Context, c *s3.Client, adm, alice *cl
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	wait := func(documents int64) { t.Helper(); waitFor(2, documents) }
 	wait(5)
 	search := func(body map[string]any) []bundleHit {
 		t.Helper()
@@ -618,4 +621,29 @@ func testBundles(t *testing.T, ctx context.Context, c *s3.Client, adm, alice *cl
 		t.Fatal(err)
 	}
 	wait(5)
+
+	// Imported N-grams (.ngt): documents tokenized elsewhere, found with the
+	// others. One document holding the window 請求書 in its body.
+	var raw []byte
+	for _, s := range []string{"https://c.example/1", "c.example"} {
+		raw = append(binary.AppendUvarint(raw, uint64(len(s))), s...)
+	}
+	raw = binary.AppendVarint(raw, time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC).Unix())
+	raw = append(raw, 0, 1) // no attributes, one token
+	raw = binary.AppendUvarint(raw, uint64('請')<<42|uint64('求')<<21|uint64('書'))
+	raw = append(raw, 0, 1) // body, once
+	var ngt bytes.Buffer
+	ngt.WriteString("PNGT")
+	zw := zlib.NewWriter(&ngt)
+	zw.Write(raw)
+	zw.Close()
+	put("ngram/2026-11-24/1.ngt", ngt.String())
+	waitFor(3, 6)
+	hs = search(map[string]any{"q": "text:請求書"})
+	if len(hs) != 3 || hs[2].Key != "ngram/2026-11-24/1.ngt" || docKeys(hs[2]) != "https://c.example/1" || hs[2].Documents[0].Group != "c.example" {
+		t.Fatalf("imported N-grams: %+v", hs)
+	}
+	if rows, _ := count(adm, map[string]any{"bucket": "crawl", "q": "text:請求書", "verify": true, "by": []string{"day"}}); fmt.Sprint(rows) != "[{2026-12-02  2} {2026-11-24  1} {2026-11-30  1} {2026-12-01  1}]" {
+		t.Fatalf("count with imported N-grams: %v", rows)
+	}
 }
