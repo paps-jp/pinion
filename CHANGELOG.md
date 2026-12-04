@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Console: the Users page is now Users & access, with tabs for users, groups, policies and access keys (service accounts). Administrators can change a user's policies and groups, give a user a new secret key, create, edit, disable and delete groups, write their own policies in a JSON editor (built-in policies can be viewed and copied as a new one), and create access keys for any user with an optional expiry date and a narrowing policy. Users who are not administrators see their own access keys and can create and delete them. The Console forwards these requests to the admin API signed with the signed-in user's key, so the permissions are the same as with `pinion admin`.
+- Console: moving to another page while one is still loading no longer shows both pages.
+
 ## v1.0.0-rc.13
 
 - Reed–Solomon on erasure sets uses AVX2 on amd64 CPUs that have it (Go assembly, no new dependency): a core encodes or reconstructs about 7 to 9 times as many bytes per second. A 16 MiB PUT on an erasure set went from about 400 to 500 MB/s on 4 drives and from 300 to 470 MB/s on 16 (EC 12+4), and a 16 MiB GET with a drive missing on 16 drives from 2.3 to 4.1 GB/s. Other CPUs keep the table code, which `-tags purego` also selects. The on-disk format does not change.

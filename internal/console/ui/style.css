@@ -88,6 +88,7 @@ svg.i { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none;
 .side-foot .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
 main { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 28px 48px; }
 main > * { max-width: 1180px; }
+main > .view { min-height: 100%; }
 #scrim { position: fixed; inset: 56px 0 0 0; background: rgba(0,0,0,.35); z-index: 14; }
 
 /* ---------------------------------------------------------------- content */
@@ -246,3 +247,40 @@ dialog.preview::backdrop { background: rgba(10,14,22,.6); }
   .pv-size { display: none; }
 }
 td.num > .row { justify-content: flex-end; flex-wrap: nowrap; }
+
+/* ---------------------------------------------------------------- tabs and forms in dialogs */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -6px 0 16px; overflow-x: auto; }
+.tabs a { padding: 8px 14px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 600; white-space: nowrap; text-decoration: none !important; }
+.tabs a:hover { color: var(--text); }
+.tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
+.toolbar { margin-bottom: 12px; }
+.toolbar .muted { flex: 1 1 320px; font-size: 13px; }
+dialog.modal { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: var(--menu-shadow); }
+dialog.modal.wide { width: min(820px, calc(100vw - 32px)); }
+dialog.modal::backdrop { background: rgba(10,14,22,.5); }
+dialog.modal form { display: flex; flex-direction: column; max-height: calc(100vh - 34px); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--line); }
+.modal-head h2 { margin: 0; word-break: break-all; }
+.modal-body { padding: 16px 20px 4px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+dialog.modal .error { padding: 0 20px; margin: 4px 0 0; min-height: 0; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field > .label { font-weight: 600; font-size: 13px; color: var(--muted); }
+.field > .hint { margin: 0; font-size: 12.5px; }
+textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; resize: vertical; width: 100%; }
+textarea.code { font: 12.5px/1.5 ui-monospace, Consolas, monospace; tab-size: 2; }
+textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+textarea[readonly] { background: var(--side); }
+input[type=date] { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; height: 36px; color-scheme: inherit; }
+.checklist { display: flex; flex-wrap: wrap; gap: 6px 16px; max-height: 200px; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+.check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.notice { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+.break { word-break: break-all; }
+button.danger-fill { background: var(--danger); border-color: var(--danger); color: #fff; }
+button.danger-fill:hover { background: var(--danger); filter: brightness(.92); }
+button, a.btn { white-space: nowrap; }
+dialog.modal table.kv th { width: auto; white-space: nowrap; padding-left: 0; }
+dialog.modal table.kv td.num { width: 1%; padding-right: 0; }
+th { white-space: nowrap; }

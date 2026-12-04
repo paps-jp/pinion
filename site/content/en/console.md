@@ -50,7 +50,7 @@ When the server has TLS (`--certs-dir`, `PINION_TLS_CERT` and so on), the Consol
 1. Enter an access key and a secret key. Either of these works:
 
    - the root credentials printed at startup (`Root user` and `Password`); generated credentials are also saved in `~/.pinion/credentials.json`;
-   - the keys of an IAM user (created with `pinion admin user add` or on the Console's Users page).
+   - the keys of an IAM user (created with `pinion admin user add` or on the Console's Users & access page).
 
 2. Click Sign in. The bucket list opens.
 
@@ -84,7 +84,7 @@ The Console runs the authorization code flow (with PKCE, state and nonce), verif
 ## Layout
 
 - **App bar**: the logo, an object search box that covers every bucket, a help icon (a link to About this server) and the avatar menu. The menu shows the user name, the role (Admin or User), the language selector and Sign out.
-- **Sidebar**: Buckets, Search, Setup, Protection, Users, Approvals and About this server. Users and Approvals are shown to administrators only; Approvals shows the number of pending requests.
+- **Sidebar**: Buckets, Search, Setup, Protection, Users & access, Approvals and About this server. Approvals is shown to administrators only and shows the number of pending requests. Users & access shows other users only to administrators; everyone else sees their own access keys there.
 - **Language**: the first visit follows the browser language (Japanese for `ja`, English otherwise). Switch it in the avatar menu or at the top right of the sign-in page; the choice is saved in the browser.
 - **Dark mode**: follows the operating system (browser) setting automatically. There is no switch in the Console.
 - **Small screens**: on phones the sidebar folds away and opens from the menu button in the app bar.
@@ -168,15 +168,20 @@ Next steps at the bottom lists what raises the level. Buckets without a trash ge
 
 On multi-drive servers the page also shows each drive's state and free space, and the healing counters with the time of the last full check. `pinion status` in the CLI shows the same information.
 
-## Users
+## Users and access
 
-Administrators only. The page lists the IAM users (access key, status, policies) and lets you:
+The Users & access page has four tabs for administrators. Every change is sent to the admin API with your own key, so it needs the same permissions as `pinion admin` (see [Users and permissions](/iam/)).
 
-- **Add**: enter an access key (user name) in Add user, pick one policy and click Create. The secret key is generated and shown on this page only once; use Copy and store it somewhere safe.
-- **Disable or enable**: a disabled user's keys stop working.
-- **Delete**: remove the user.
+- **Users**: the IAM users with their status, policies and groups.
+  - **Add user**: enter an access key (user name), tick the policies and groups, and click Create. The secret key is generated and shown only once; use Copy and store it somewhere safe.
+  - **Edit**: change the user's policies and groups.
+  - **New secret**: replace the secret key. The old one stops working at once, and the new one is shown once.
+  - **Disable or enable**: a disabled user's keys stop working. **Delete** removes the user.
+- **Groups**: create a group with its members and policies, edit them, disable it (its policies then grant nothing) or delete it. Deleting a group keeps its users.
+- **Policies**: the built-in and your own policies, with the users and groups that use each. Add policy opens an editor with a JSON template; Edit changes your own policies. A built-in policy can only be viewed, and Copy as new starts a policy from it. A policy still attached to a user or group cannot be deleted; detach it first.
+- **Access keys**: service accounts, further keys that act with their owner's rights. Create one for a user (or root), with an optional name, description, expiry date and a policy that narrows it further; the secret key is shown once. Disable, enable or delete a key at any time.
 
-Groups, policy creation and service accounts are not in the Console; use `pinion admin` in the CLI (see [Users and permissions](/iam/)).
+Users who are not administrators see only the Access keys tab, with their own keys: they can create keys for an app or CI and delete them, without asking an administrator.
 
 ## Approvals
 
@@ -242,7 +247,7 @@ server {
 
 - Uploads from the Console go one file at a time, up to 5 GiB per file (the limit of a single PUT). For larger files or whole folders, use the CLI (`pinion cp --recursive`, which switches to multipart upload automatically) or an SDK.
 - The object list shows 50 to 1,000 entries per page (100 by default; Next moves on), History up to 2,000 versions, and Search 200 results per page.
-- Groups, policy creation, service accounts, replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
+- Replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
 
 ## Troubleshooting
 

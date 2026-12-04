@@ -5,13 +5,13 @@
 
 const I18N = {
   ja: {
-    "nav.buckets": "バケット", "nav.setup": "セットアップ", "nav.protection": "保護レベル", "nav.users": "ユーザー", "nav.approvals": "承認",
+    "nav.buckets": "バケット", "nav.setup": "セットアップ", "nav.protection": "保護レベル", "nav.users": "ユーザーと権限", "nav.approvals": "承認",
     "search.placeholder": "検索（例：tag.project=x size>1MB modified<7d key^logs/）", "search.button": "検索", "search.clear": "クリア",
     "search.results": "{n} 件（{s} 件を調べました）", "search.more": "さらに表示",
     "approvals.title": "AI エージェントの書き込みの承認", "approvals.none": "承認待ちの依頼はありません。", "approvals.approve": "承認して実行", "approvals.reject": "却下",
     "approvals.hint": "pinion mcp --allow-write で動く AI エージェントの書き込みは、ここで承認するまで実行されません。承認すると、エージェント自身の権限で実行されます。",
     "approvals.all": "すべて表示", "approvals.pending": "承認待ちのみ", "approvals.confirm": "{s}\n\nこの操作を実行しますか？",
-    "col.requester": "依頼者", "col.summary": "内容", "col.expires": "期限",
+    "col.requester": "依頼者", "col.user": "ユーザー", "col.summary": "内容", "col.expires": "期限",
     logout: "ログアウト", "login.title": "Pinion にサインイン", "login.ak": "アクセスキー", "login.sk": "シークレットキー",
     "login.submit": "サインイン", "login.hint": "サーバー起動時に表示された root の鍵か、IAM ユーザーの鍵を使います。", "login.sso": "シングルサインオン（OpenID）でサインイン", "login.or": "または",
     "buckets.title": "バケット", "buckets.empty": "バケットがまだありません。", "buckets.setup": "セットアップウィザードで作成する",
@@ -69,15 +69,41 @@ const I18N = {
     "about.uptime": "稼働時間", "about.region": "リージョン", "about.buckets": "バケット数", "about.users": "IAM ユーザー数",
     "about.level": "保護レベル", "about.drives": "ドライブ", "about.dev": "開発モード", "about.noadmin": "サーバーの詳しい情報は管理者だけが見られます。",
     "about.docs": "ドキュメント", "about.signedIn": "サインイン中", "online": "稼働中",
+    "iam.lead": "ユーザー、グループ、ポリシー、アクセスキーを管理します。", "iam.leadSelf": "自分のアクセスキーを管理します。",
+    "iam.users": "ユーザー", "iam.groups": "グループ", "iam.policies": "ポリシー", "iam.keys": "アクセスキー",
+    "iam.usersLead": "ユーザーの権限は、付けたポリシーと、入っているグループのポリシーを合わせたものです。",
+    "iam.groupsLead": "グループに付けたポリシーは、メンバー全員に効きます。無効にしたグループのポリシーは効きません。",
+    "iam.policiesLead": "ポリシーは、許す（または拒む）操作とバケットを JSON で書いたものです。組み込みのものは変えられません。",
+    "iam.keysLead": "アクセスキー（サービスアカウント）は、持ち主の権限で動く別の鍵です。アプリや CI に渡し、要らなくなったら消せます。",
+    "iam.keysLeadSelf": "自分の権限で動く別の鍵を作れます。アプリや CI に渡し、要らなくなったら消せます。",
+    "iam.edit": "編集", "iam.view": "表示", "iam.save": "保存", "iam.nothing": "選べるものがありません。",
+    "iam.editUser": "ユーザー {name} を編集", "iam.akHint": "英数字と = , . @ _ + - の 3〜128 文字。後から変えられません。",
+    "iam.policiesHint": "何も付けないと、グループのポリシーだけが効きます。",
+    "iam.newSecret": "鍵を作り直す", "iam.confirmSecret": "{name} のシークレットキーを作り直しますか？今の鍵はすぐに使えなくなります。",
+    "iam.keyTitle": "新しい鍵", "iam.keyOnce": "シークレットキーは今だけ表示されます。コピーして安全な場所に保存してください。",
+    "iam.copied": "コピーしました", "iam.copyFailed": "コピーできませんでした。選んでコピーしてください。",
+    "iam.members": "メンバー", "iam.addGroup": "グループを追加", "iam.editGroup": "グループ {name} を編集",
+    "iam.groupPoliciesHint": "メンバー全員に効きます。", "iam.confirmGroup": "グループ {name} を削除しますか？メンバーのユーザーは残ります。",
+    "iam.noGroups": "グループはまだありません。", "iam.groupMark": "（グループ）",
+    "iam.addPolicy": "ポリシーを追加", "iam.policyTitle": "ポリシー {name}", "iam.document": "ポリシーの文書（JSON）",
+    "iam.documentHint": "AWS IAM と同じ書き方です。BUCKET を実際のバケット名に変えてください。",
+    "iam.builtinHint": "組み込みのポリシーは変えられません。「コピーして新しく作る」で、これをもとにしたポリシーを作れます。", "iam.copyAs": "コピーして新しく作る",
+    "iam.badJSON": "JSON として読めません：{e}", "iam.usedBy": "使っているユーザーとグループ", "iam.builtin": "組み込み",
+    "iam.confirmPolicy": "ポリシー {name} を削除しますか？", "iam.addKey": "アクセスキーを作成", "iam.owner": "持ち主",
+    "iam.ownerHint": "鍵は持ち主の権限で動きます。", "iam.description": "説明", "iam.expires": "有効期限",
+    "iam.expiresHint": "空なら期限なし。その日の終わりに使えなくなります。", "iam.keyPolicy": "さらに絞るポリシー（任意）",
+    "iam.keyPolicyHint": "持ち主の権限のうち、このポリシーでも許す操作だけができるようになります。",
+    "iam.limited": "絞り込みあり", "iam.never": "なし", "iam.confirmKey": "アクセスキー {name} を削除しますか？この鍵はすぐに使えなくなります。",
+    "iam.noKeys": "アクセスキーはまだありません。",
   },
   en: {
-    "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users", "nav.approvals": "Approvals",
+    "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users & access", "nav.approvals": "Approvals",
     "search.placeholder": "Search (e.g. tag.project=x size>1MB modified<7d key^logs/)", "search.button": "Search", "search.clear": "Clear",
     "search.results": "{n} match(es) ({s} scanned)", "search.more": "Show more",
     "approvals.title": "Approve AI agent writes", "approvals.none": "No requests are waiting.", "approvals.approve": "Approve and run", "approvals.reject": "Reject",
     "approvals.hint": "Writes by AI agents running pinion mcp --allow-write wait here until someone approves them; they then run with the agent's own permissions.",
     "approvals.all": "Show all", "approvals.pending": "Pending only", "approvals.confirm": "{s}\n\nRun this action?",
-    "col.requester": "Requester", "col.summary": "Action", "col.expires": "Expires",
+    "col.requester": "Requester", "col.user": "User", "col.summary": "Action", "col.expires": "Expires",
     logout: "Sign out", "login.title": "Sign in to Pinion", "login.ak": "Access key", "login.sk": "Secret key",
     "login.submit": "Sign in", "login.hint": "Use the root key printed when the server started, or an IAM user's key.", "login.sso": "Sign in with single sign-on (OpenID)", "login.or": "or",
     "buckets.title": "Buckets", "buckets.empty": "No buckets yet.", "buckets.setup": "Create one with the setup wizard",
@@ -135,6 +161,32 @@ const I18N = {
     "about.uptime": "Uptime", "about.region": "Region", "about.buckets": "Buckets", "about.users": "IAM users",
     "about.level": "Protection level", "about.drives": "Drives", "about.dev": "Development mode", "about.noadmin": "Only administrators can see the server details.",
     "about.docs": "Documentation", "about.signedIn": "Signed in as", "online": "Online",
+    "iam.lead": "Manage users, groups, policies and access keys.", "iam.leadSelf": "Manage your own access keys.",
+    "iam.users": "Users", "iam.groups": "Groups", "iam.policies": "Policies", "iam.keys": "Access keys",
+    "iam.usersLead": "A user may do what its own policies and the policies of its groups allow.",
+    "iam.groupsLead": "The policies of a group apply to all its members. A disabled group grants nothing.",
+    "iam.policiesLead": "A policy is a JSON document of the actions and buckets it allows (or denies). Built-in policies cannot be changed.",
+    "iam.keysLead": "An access key (service account) is a further key that acts with its owner's rights. Give it to an app or CI and delete it when it is no longer needed.",
+    "iam.keysLeadSelf": "Create further keys that act with your rights. Give them to an app or CI and delete them when they are no longer needed.",
+    "iam.edit": "Edit", "iam.view": "View", "iam.save": "Save", "iam.nothing": "Nothing to choose from.",
+    "iam.editUser": "Edit user {name}", "iam.akHint": "3 to 128 letters, digits and = , . @ _ + -. It cannot be changed later.",
+    "iam.policiesHint": "Without any, only the policies of the user's groups apply.",
+    "iam.newSecret": "New secret", "iam.confirmSecret": "Make a new secret key for {name}? The current one stops working at once.",
+    "iam.keyTitle": "New key", "iam.keyOnce": "The secret key is shown only now. Copy it and keep it somewhere safe.",
+    "iam.copied": "Copied", "iam.copyFailed": "Could not copy; select the text and copy it.",
+    "iam.members": "Members", "iam.addGroup": "Add group", "iam.editGroup": "Edit group {name}",
+    "iam.groupPoliciesHint": "They apply to every member.", "iam.confirmGroup": "Delete group {name}? Its users stay.",
+    "iam.noGroups": "No groups yet.", "iam.groupMark": "(group)",
+    "iam.addPolicy": "Add policy", "iam.policyTitle": "Policy {name}", "iam.document": "Policy document (JSON)",
+    "iam.documentHint": "Written as in AWS IAM. Replace BUCKET with the bucket name.",
+    "iam.builtinHint": "Built-in policies cannot be changed. Use \"Copy as new\" to start a policy from this one.", "iam.copyAs": "Copy as new",
+    "iam.badJSON": "Not valid JSON: {e}", "iam.usedBy": "Used by", "iam.builtin": "built-in",
+    "iam.confirmPolicy": "Delete policy {name}?", "iam.addKey": "Create access key", "iam.owner": "Owner",
+    "iam.ownerHint": "The key acts with its owner's rights.", "iam.description": "Description", "iam.expires": "Expires",
+    "iam.expiresHint": "Leave empty for no expiry. The key stops working at the end of that day.", "iam.keyPolicy": "Narrowing policy (optional)",
+    "iam.keyPolicyHint": "The key may then do only what both its owner's rights and this policy allow.",
+    "iam.limited": "narrowed", "iam.never": "never", "iam.confirmKey": "Delete access key {name}? It stops working at once.",
+    "iam.noKeys": "No access keys yet.",
   },
 };
 
@@ -669,40 +721,266 @@ async function viewApprovals(main, all) {
         h("th", { class: "hide-sm" }, t("col.expires")), h("th", {}))), tbody)));
 }
 
-async function viewUsers(main) {
-  if (!me || !me.admin) { main.append(h("section", { class: "panel" }, h("p", {}, t("users.noadmin")))); return; }
-  const [users, pols] = await Promise.all([api("GET", "/users"), api("GET", "/policies")]);
-  const tbody = h("tbody");
-  for (const u of users.users || []) {
-    const enabled = u.status !== "disabled";
-    tbody.append(h("tr", {},
-      h("td", { class: "mono" }, u.accessKey),
-      h("td", {}, enabled ? h("span", { class: "badge on" }, t("on")) : h("span", { class: "badge" }, t("off"))),
-      h("td", {}, (u.policies || []).join(", ")),
-      h("td", { class: "num" }, h("div", { class: "row" },
-        h("button", { class: "ghost", onclick: async () => {
-          try { await api("PATCH", "/users/" + enc(u.accessKey), { status: enabled ? "disabled" : "enabled" }); toast(t("saved")); render(); } catch (e) { showErr(e); }
-        } }, enabled ? t("users.disable") : t("users.enable")),
-        h("button", { class: "danger", onclick: async () => {
-          if (!confirm(t("confirm.user", { name: u.accessKey }))) return;
-          try { await api("DELETE", "/users/" + enc(u.accessKey)); toast(t("objects.deleted")); render(); } catch (e) { showErr(e); }
-        } }, t("delete"))))));
-  }
-  main.append(h("section", { class: "panel" }, h("h1", {}, t("users.title")),
-    (users.users || []).length === 0 ? h("p", { class: "muted" }, t("users.none")) : h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", {}, t("col.status")), h("th", {}, t("col.policies")), h("th", {}))), tbody)));
-  const ak = h("input", { type: "text", required: true, "aria-label": t("users.ak"), placeholder: t("users.ak") });
-  const pol = h("select", { "aria-label": t("users.policy") }, (pols.policies || []).map((p) => h("option", { value: p.name, selected: p.name === "readwrite" }, p.name)));
-  const result = h("div");
-  main.append(h("form", { class: "panel", onsubmit: async (ev) => {
+// ---------------------------------------------------------------- forms in dialogs
+
+// adm calls the admin API through the console (signed with the user's key).
+const adm = (method, path, body, raw) => api(method, "/admin" + path, body, raw);
+
+// modal opens a dialog holding a form. onSubmit runs on submit; the dialog
+// stays open (showing the error) when it throws or returns false. Without
+// onSubmit the dialog only shows its content.
+function modal(title, body, submitLabel, onSubmit, opts) {
+  opts = opts || {};
+  const dlg = h("dialog", { class: "modal" + (opts.wide ? " wide" : "") });
+  const err = h("div", { class: "error", role: "alert" });
+  const submit = onSubmit ? h("button", { type: "submit", class: opts.danger ? "danger-fill" : "" }, submitLabel) : "";
+  const form = h("form", { onsubmit: async (ev) => {
     ev.preventDefault();
-    try {
-      const u = await api("POST", "/users", { accessKey: ak.value.trim(), policies: [pol.value] });
-      const secret = h("code", { class: "mono" }, u.secretKey || "");
-      result.replaceChildren(h("p", {}, t("users.created")), h("div", { class: "row" }, secret,
-        h("button", { type: "button", class: "ghost", onclick: () => navigator.clipboard && navigator.clipboard.writeText(u.secretKey) }, t("users.copy"))));
-      ak.value = "";
-    } catch (e) { showErr(e); }
-  } }, h("h2", {}, t("users.add")), h("div", { class: "row" }, ak, pol, h("button", { type: "submit" }, t("create.submit"))), result));
+    err.textContent = "";
+    if (!onSubmit) { dlg.close(); return; }
+    submit.disabled = true;
+    try { if ((await onSubmit()) !== false) dlg.close(); } catch (e) { err.textContent = e.message + (e.hint ? " — " + e.hint : ""); }
+    submit.disabled = false;
+  } },
+    h("header", { class: "modal-head" }, h("h2", {}, title),
+      h("button", { type: "button", class: "ghost icon", title: t("close"), "aria-label": t("close"), onclick: () => dlg.close() }, icon("close"))),
+    h("div", { class: "modal-body" }, body), err,
+    h("footer", { class: "modal-foot" }, h("button", { type: "button", class: "ghost", onclick: () => dlg.close() }, onSubmit ? t("cancel") : t("close")), submit));
+  dlg.append(form);
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  const first = dlg.querySelector(".modal-body input:not([type=checkbox]), .modal-body textarea, .modal-body select");
+  if (first) first.focus();
+  return dlg;
+}
+
+// field is a labelled form control with an optional hint below it.
+function field(label, control, hint) {
+  return h("label", { class: "field" }, h("span", { class: "label" }, label), control, hint ? h("span", { class: "hint" }, hint) : "");
+}
+
+// checklist is a group of checkboxes; .values() returns the checked ones.
+function checklist(names, selected, label) {
+  const el = h("div", { class: "checklist", role: "group", "aria-label": label },
+    names.length ? names.map((n) => h("label", { class: "check" }, h("input", { type: "checkbox", value: n, checked: selected.includes(n) }), h("span", { class: "mono" }, n)))
+      : h("span", { class: "muted" }, t("iam.nothing")));
+  el.values = () => [...el.querySelectorAll("input:checked")].map((c) => c.value);
+  return el;
+}
+
+function copyBtn(text) {
+  return h("button", { type: "button", class: "ghost", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); toast(t("iam.copied")); } catch (e) { toast(t("iam.copyFailed"), true); }
+  } }, t("users.copy"));
+}
+
+// secretDialog shows a new key pair once.
+function secretDialog(accessKey, secretKey) {
+  const row = (k, v) => h("tr", {}, h("th", {}, k), h("td", { class: "mono break" }, v), h("td", { class: "num" }, copyBtn(v)));
+  modal(t("iam.keyTitle"), [h("p", { class: "notice" }, t("iam.keyOnce")),
+    h("table", { class: "kv" }, h("tbody", {}, row(t("login.ak"), accessKey), row(t("login.sk"), secretKey)))]);
+}
+
+// randomSecret makes a secret key in the browser (40 letters and digits).
+function randomSecret() {
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let s = "";
+  while (s.length < 40) {
+    for (const b of crypto.getRandomValues(new Uint8Array(48))) if (b < 248 && s.length < 40) s += abc[b % 62];
+  }
+  return s;
+}
+
+const statusBadge = (st) => st === "disabled" ? h("span", { class: "badge" }, t("off")) : h("span", { class: "badge on" }, t("on"));
+const badges = (list, cls) => (list || []).length ? list.map((x) => h("span", { class: "badge" + (cls ? " " + cls : "") }, x)) : h("span", { class: "muted" }, "—");
+
+async function act(fn, msg) {
+  try { await fn(); toast(msg || t("saved")); render(); } catch (e) { showErr(e); }
+}
+
+// ---------------------------------------------------------------- users and permissions
+
+const IAM_TABS = [["", "iam.users"], ["groups", "iam.groups"], ["policies", "iam.policies"], ["keys", "iam.keys"]];
+
+async function viewIAM(main, tab) {
+  const admin = !!(me && me.admin);
+  if (!admin) tab = "keys";
+  main.append(pageHead(admin ? t("nav.users") : t("iam.keys"), admin ? t("iam.lead") : t("iam.leadSelf")));
+  if (admin) {
+    main.append(h("nav", { class: "tabs", "aria-label": t("nav.users") }, IAM_TABS.map(([k, label]) =>
+      h("a", { href: "#/users" + (k ? "/" + k : ""), class: k === tab ? "active" : "", "aria-current": k === tab ? "page" : null }, t(label)))));
+  }
+  if (tab === "keys") return iamKeys(main, admin);
+  const [u, g, p] = await Promise.all([adm("GET", "/users"), adm("GET", "/groups"), adm("GET", "/policies")]);
+  const d = { users: u.users || [], groups: g.groups || [], policies: p.policies || [] };
+  d.userNames = d.users.map((x) => x.accessKey);
+  d.policyNames = d.policies.map((x) => x.name);
+  if (tab === "groups") return iamGroups(main, d);
+  if (tab === "policies") return iamPolicies(main, d);
+  return iamUsers(main, d);
+}
+
+function tablePanel(heads, rows, emptyText) {
+  if (!rows.length) return h("section", { class: "panel" }, h("p", { class: "muted" }, emptyText));
+  return h("section", { class: "panel flush" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => typeof x === "string" ? h("th", {}, x) : x), h("th", {}))), h("tbody", {}, rows)));
+}
+
+function iamUsers(main, d) {
+  const groupsOf = (ak) => d.groups.filter((g) => (g.members || []).includes(ak)).map((g) => g.name);
+  // setGroups changes the members of the groups whose membership differs.
+  const setGroups = async (ak, want) => {
+    for (const g of d.groups) {
+      const has = (g.members || []).includes(ak), wants = want.includes(g.name);
+      if (has === wants) continue;
+      const members = wants ? [...(g.members || []), ak] : (g.members || []).filter((m) => m !== ak);
+      await adm("PATCH", "/groups/" + enc(g.name), { members });
+    }
+  };
+  const editor = (u) => {
+    const pols = checklist(d.policyNames, u ? u.policies || [] : ["readwrite"], t("col.policies"));
+    const grps = checklist(d.groups.map((g) => g.name), u ? groupsOf(u.accessKey) : [], t("iam.groups"));
+    const ak = h("input", { type: "text", required: true, autocomplete: "off", spellcheck: "false" });
+    modal(u ? t("iam.editUser", { name: u.accessKey }) : t("users.add"),
+      [u ? "" : field(t("users.ak"), ak, t("iam.akHint")), field(t("col.policies"), pols, t("iam.policiesHint")), field(t("iam.groups"), grps)],
+      u ? t("iam.save") : t("create.submit"), async () => {
+        if (u) {
+          await adm("PATCH", "/users/" + enc(u.accessKey), { policies: pols.values() });
+          await setGroups(u.accessKey, grps.values());
+          toast(t("saved")); render();
+          return;
+        }
+        const created = await adm("POST", "/users", { accessKey: ak.value.trim(), policies: pols.values() });
+        await setGroups(created.accessKey, grps.values());
+        render();
+        secretDialog(created.accessKey, created.secretKey);
+      });
+  };
+  main.append(h("div", { class: "row toolbar" }, h("span", { class: "muted" }, t("iam.usersLead")), h("span", { class: "spacer" }),
+    btn("plus", t("users.add"), { onclick: () => editor(null) })));
+  main.append(tablePanel([t("col.user"), t("col.status"), t("col.policies"), h("th", { class: "hide-sm" }, t("iam.groups"))], d.users.map((u) => {
+    const enabled = u.status !== "disabled";
+    return h("tr", {},
+      h("td", { class: "mono" }, u.accessKey), h("td", {}, statusBadge(u.status)), h("td", {}, badges(u.policies)),
+      h("td", { class: "hide-sm" }, badges(groupsOf(u.accessKey))),
+      h("td", { class: "num" }, h("div", { class: "row" },
+        h("button", { class: "ghost", onclick: () => editor(u) }, t("iam.edit")),
+        h("button", { class: "ghost", onclick: () => {
+          if (!confirm(t("iam.confirmSecret", { name: u.accessKey }))) return;
+          const sk = randomSecret();
+          adm("PATCH", "/users/" + enc(u.accessKey), { secretKey: sk }).then(() => secretDialog(u.accessKey, sk), showErr);
+        } }, t("iam.newSecret")),
+        h("button", { class: "ghost", onclick: () => act(() => adm("PATCH", "/users/" + enc(u.accessKey), { status: enabled ? "disabled" : "enabled" })) },
+          enabled ? t("users.disable") : t("users.enable")),
+        h("button", { class: "danger", onclick: () => confirm(t("confirm.user", { name: u.accessKey })) &&
+          act(() => adm("DELETE", "/users/" + enc(u.accessKey)), t("objects.deleted")) }, t("delete")))));
+  }), t("users.none")));
+}
+
+function iamGroups(main, d) {
+  const editor = (g) => {
+    const name = h("input", { type: "text", required: true, autocomplete: "off", spellcheck: "false" });
+    const members = checklist(d.userNames, g ? g.members || [] : [], t("iam.members"));
+    const pols = checklist(d.policyNames, g ? g.policies || [] : [], t("col.policies"));
+    modal(g ? t("iam.editGroup", { name: g.name }) : t("iam.addGroup"),
+      [g ? "" : field(t("col.name"), name), field(t("iam.members"), members), field(t("col.policies"), pols, t("iam.groupPoliciesHint"))],
+      g ? t("iam.save") : t("create.submit"), async () => {
+        if (g) await adm("PATCH", "/groups/" + enc(g.name), { members: members.values(), policies: pols.values() });
+        else await adm("POST", "/groups", { name: name.value.trim(), members: members.values(), policies: pols.values() });
+        toast(t("saved")); render();
+      });
+  };
+  main.append(h("div", { class: "row toolbar" }, h("span", { class: "muted" }, t("iam.groupsLead")), h("span", { class: "spacer" }),
+    btn("plus", t("iam.addGroup"), { onclick: () => editor(null) })));
+  main.append(tablePanel([t("col.name"), t("col.status"), t("iam.members"), t("col.policies")], d.groups.map((g) => {
+    const enabled = g.status !== "disabled";
+    return h("tr", {},
+      h("td", { class: "mono" }, g.name), h("td", {}, statusBadge(g.status)), h("td", {}, badges(g.members)), h("td", {}, badges(g.policies)),
+      h("td", { class: "num" }, h("div", { class: "row" },
+        h("button", { class: "ghost", onclick: () => editor(g) }, t("iam.edit")),
+        h("button", { class: "ghost", onclick: () => act(() => adm("PATCH", "/groups/" + enc(g.name), { status: enabled ? "disabled" : "enabled" })) },
+          enabled ? t("users.disable") : t("users.enable")),
+        h("button", { class: "danger", onclick: () => confirm(t("iam.confirmGroup", { name: g.name })) &&
+          act(() => adm("DELETE", "/groups/" + enc(g.name)), t("objects.deleted")) }, t("delete")))));
+  }), t("iam.noGroups")));
+}
+
+const POLICY_TEMPLATE = {
+  Version: "2012-10-17",
+  Statement: [{ Effect: "Allow", Action: ["s3:ListBucket", "s3:GetObject", "s3:PutObject"], Resource: ["arn:aws:s3:::BUCKET", "arn:aws:s3:::BUCKET/*"] }],
+};
+
+function iamPolicies(main, d) {
+  const usedBy = (name) => [...d.users.filter((u) => (u.policies || []).includes(name)).map((u) => u.accessKey),
+    ...d.groups.filter((g) => (g.policies || []).includes(name)).map((g) => g.name + " " + t("iam.groupMark"))];
+  // editor edits policy p, or makes a new one starting from base.
+  const editor = (p, base) => {
+    const name = h("input", { type: "text", required: true, autocomplete: "off", spellcheck: "false", pattern: "[A-Za-z0-9_.+=,@\\-]+" });
+    const readOnly = !!(p && p.builtin);
+    const doc = h("textarea", { class: "mono code", rows: "18", spellcheck: "false", readonly: readOnly });
+    doc.value = JSON.stringify(p ? p.document : base || POLICY_TEMPLATE, null, 2);
+    modal(p ? t("iam.policyTitle", { name: p.name }) : t("iam.addPolicy"),
+      [p ? "" : field(t("col.name"), name), field(t("iam.document"), doc, readOnly ? t("iam.builtinHint") : t("iam.documentHint"))],
+      readOnly ? t("iam.copyAs") : t("iam.save"), readOnly ? async () => { setTimeout(() => editor(null, p.document)); } : async () => {
+        let text = doc.value;
+        try { text = JSON.stringify(JSON.parse(text)); } catch (e) { throw new Error(t("iam.badJSON", { e: e.message })); }
+        await adm("PUT", "/policies/" + enc(p ? p.name : name.value.trim()), undefined, text);
+        toast(t("saved")); render();
+      }, { wide: true });
+  };
+  main.append(h("div", { class: "row toolbar" }, h("span", { class: "muted" }, t("iam.policiesLead")), h("span", { class: "spacer" }),
+    btn("plus", t("iam.addPolicy"), { onclick: () => editor(null) })));
+  main.append(tablePanel([t("col.name"), h("th", { class: "hide-sm" }, t("iam.usedBy"))], d.policies.map((p) => h("tr", {},
+    h("td", {}, h("span", { class: "mono" }, p.name), " ", p.builtin ? h("span", { class: "badge" }, t("iam.builtin")) : ""),
+    h("td", { class: "hide-sm" }, badges(usedBy(p.name))),
+    h("td", { class: "num" }, h("div", { class: "row" },
+      h("button", { class: "ghost", onclick: () => editor(p) }, p.builtin ? t("iam.view") : t("iam.edit")),
+      p.builtin ? "" : h("button", { class: "danger", onclick: () => confirm(t("iam.confirmPolicy", { name: p.name })) &&
+        act(() => adm("DELETE", "/policies/" + enc(p.name)), t("objects.deleted")) }, t("delete")))))), ""));
+}
+
+async function iamKeys(main, admin) {
+  const [list, users] = await Promise.all([
+    adm("GET", "/service-accounts" + (admin ? "" : "?parent=" + enc(me.user))),
+    admin ? adm("GET", "/users") : Promise.resolve({ users: [] })]);
+  const keys = list.serviceAccounts || [];
+  const editor = () => {
+    const owner = h("select", {}, h("option", { value: "" }, t("root")), (users.users || []).map((u) => h("option", { value: u.accessKey }, u.accessKey)));
+    const name = h("input", { type: "text", maxlength: "64", autocomplete: "off" });
+    const desc = h("input", { type: "text", maxlength: "256", autocomplete: "off" });
+    const exp = h("input", { type: "date", min: new Date(Date.now() + 864e5).toISOString().slice(0, 10) });
+    const pol = h("textarea", { class: "mono code", rows: "8", spellcheck: "false" });
+    modal(t("iam.addKey"), [admin ? field(t("iam.owner"), owner, t("iam.ownerHint")) : "",
+      field(t("col.name"), name), field(t("iam.description"), desc),
+      field(t("iam.expires"), exp, t("iam.expiresHint")), field(t("iam.keyPolicy"), pol, t("iam.keyPolicyHint"))],
+    t("create.submit"), async () => {
+      const body = { name: name.value.trim(), description: desc.value.trim() };
+      if (admin && owner.value) body.parent = owner.value;
+      if (exp.value) body.expiration = new Date(exp.value + "T23:59:59").toISOString();
+      if (pol.value.trim()) {
+        try { body.policy = JSON.parse(pol.value); } catch (e) { throw new Error(t("iam.badJSON", { e: e.message })); }
+      }
+      const sa = await adm("POST", "/service-accounts", body);
+      render();
+      secretDialog(sa.accessKey, sa.secretKey);
+    }, { wide: true });
+  };
+  main.append(h("div", { class: "row toolbar" }, h("span", { class: "muted" }, t(admin ? "iam.keysLead" : "iam.keysLeadSelf")), h("span", { class: "spacer" }),
+    btn("plus", t("iam.addKey"), { onclick: editor })));
+  main.append(tablePanel([t("login.ak"), admin ? t("iam.owner") : "", t("col.name"), t("col.status"), h("th", { class: "hide-sm" }, t("iam.expires"))].filter(Boolean),
+    keys.map((k) => {
+      const enabled = k.status !== "disabled";
+      return h("tr", {},
+        h("td", { class: "mono" }, k.accessKey), admin ? h("td", { class: "mono" }, k.parent) : "",
+        h("td", {}, k.name || "", k.description ? h("div", { class: "muted" }, k.description) : ""),
+        h("td", {}, statusBadge(k.status), k.policy ? h("span", { class: "badge warn", title: JSON.stringify(k.policy) }, t("iam.limited")) : ""),
+        h("td", { class: "hide-sm" }, k.expiration ? fmtDate(k.expiration) : h("span", { class: "muted" }, t("iam.never"))),
+        h("td", { class: "num" }, h("div", { class: "row" },
+          h("button", { class: "ghost", onclick: () => act(() => adm("PATCH", "/service-accounts/" + enc(k.accessKey), { status: enabled ? "disabled" : "enabled" })) },
+            enabled ? t("users.disable") : t("users.enable")),
+          h("button", { class: "danger", onclick: () => confirm(t("iam.confirmKey", { name: k.accessKey })) &&
+            act(() => adm("DELETE", "/service-accounts/" + enc(k.accessKey)), t("objects.deleted")) }, t("delete")))));
+    }), t("iam.noKeys")));
 }
 
 // ---------------------------------------------------------------- preview
@@ -890,14 +1168,16 @@ function closeMenu() {
 
 async function render() {
   document.documentElement.lang = lang;
-  const main = $("#main");
-  main.replaceChildren();
+  // Every render draws into a container of its own: a slower render that
+  // finishes after the user moved on draws into a detached one, not on top.
+  const main = h("div", { class: "view" });
+  $("#main").replaceChildren(main);
   const hash = location.hash || "#/buckets";
   if (!me && hash !== "#/login") {
     try { me = await api("GET", "/session"); } catch (e) { if (e.status !== 401) showErr(e); go("#/login"); return; }
   }
   chrome(hash);
-  main.scrollTop = 0;
+  $("#main").scrollTop = 0;
   try {
     if (hash === "#/login") { if (me) { go("#/buckets"); return; } viewLogin(main); }
     else if (hash.startsWith("#/b/")) {
@@ -911,7 +1191,7 @@ async function render() {
     else if (hash === "#/about") await viewAbout(main);
     else if (hash === "#/setup") viewSetup(main);
     else if (hash === "#/protection") await viewProtection(main);
-    else if (hash === "#/users") await viewUsers(main);
+    else if (hash === "#/users" || hash.startsWith("#/users/")) await viewIAM(main, hash.slice(8));
     else if (hash === "#/approvals" || hash === "#/approvals/all") await viewApprovals(main, hash === "#/approvals/all");
     else await viewBuckets(main);
   } catch (e) { if (e.status !== 401) { showErr(e); main.append(h("section", { class: "panel" }, h("p", { class: "error" }, e.message))); } }

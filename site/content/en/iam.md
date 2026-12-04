@@ -3,7 +3,7 @@ title: Identity and access
 description: Give every application its own users, groups, policies, service accounts or temporary credentials instead of handing out the root key.
 ---
 
-Pinion decides who may do what on which resource with the same model as AWS IAM. Keep the root key for administering the server and give applications and CI only the rights they need: a leaked key then does less damage, and you can revoke one key without touching the others. This page covers users, groups, policies, bucket policies, service accounts, STS temporary credentials, single sign-on with OpenID Connect, and the admin API.
+Pinion decides who may do what on which resource with the same model as AWS IAM. Keep the root key for administering the server and give applications and CI only the rights they need: a leaked key then does less damage, and you can revoke one key without touching the others. This page covers users, groups, policies, bucket policies, service accounts, STS temporary credentials, single sign-on with OpenID Connect, and the admin API. Users, groups, policies and service accounts can also be created and changed on the Console's [Users & access](/console/#users-and-access) page.
 
 ## How access is decided
 

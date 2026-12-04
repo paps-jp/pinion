@@ -322,12 +322,69 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 		if err = c.Admin(ctx, http.MethodGet, "/policies", nil, nil, &out); err == nil {
 			writeJSON(w, http.StatusOK, out)
 		}
+	case len(parts) >= 2 && parts[0] == "admin":
+		err = h.admin(w, r, s)
 	default:
 		err = &apiErr{Status: http.StatusNotFound, Code: "NotFound", Message: "no such console endpoint"}
 	}
 	if err != nil {
 		fail(w, err)
 	}
+}
+
+// adminResources are the admin API resources the console forwards under
+// /api/admin/ (users and permissions, data protection, the cluster).
+var adminResources = map[string]bool{
+	"info": true, "users": true, "groups": true, "policies": true, "service-accounts": true,
+	"heal": true, "verify": true, "cluster": true, "pools": true, "replication": true, "config": true,
+}
+
+// adminBodyMax bounds a forwarded request body (a configuration backup
+// being restored is the largest).
+const adminBodyMax = 64 << 20
+
+// admin forwards /api/admin/PATH to the admin API (/pinion/admin/v1/PATH),
+// signed with the session's key: the admin API checks the user's own
+// permissions, and its JSON answer (or download) goes back unchanged.
+func (h *Handler) admin(w http.ResponseWriter, r *http.Request, s *session) error {
+	rest := strings.TrimPrefix(r.URL.EscapedPath(), "/api/admin/")
+	res, _, _ := strings.Cut(rest, "/")
+	if !adminResources[res] || strings.Contains(rest, "..") {
+		return &apiErr{Status: http.StatusNotFound, Code: "NotFound", Message: "no such console endpoint"}
+	}
+	var body io.Reader = http.NoBody
+	var size int64
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, adminBodyMax+1))
+		if err != nil {
+			return err
+		}
+		if len(raw) > adminBodyMax {
+			return &apiErr{Status: http.StatusRequestEntityTooLarge, Code: "EntityTooLarge", Message: "the request body is too large"}
+		}
+		body, size = bytes.NewReader(raw), int64(len(raw))
+	}
+	u := "http://pinion.console/pinion/admin/v1/" + rest
+	if r.URL.RawQuery != "" {
+		u += "?" + r.URL.RawQuery
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, u, body)
+	if err != nil {
+		return &apiErr{Status: http.StatusBadRequest, Code: "InvalidRequest", Message: err.Error()}
+	}
+	req.ContentLength = size
+	for _, k := range []string{"Content-Type", "X-Pinion-Passphrase"} {
+		if v := r.Header.Get(k); v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if s.SessionToken != "" {
+		req.Header.Set("X-Amz-Security-Token", s.SessionToken)
+	}
+	auth.SignRequest(req, s.AccessKey, s.SecretKey, h.Region, time.Now(), auth.UnsignedPayload)
+	req.RemoteAddr, req.TLS = r.RemoteAddr, r.TLS
+	h.S3.ServeHTTP(w, req)
+	return nil
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {

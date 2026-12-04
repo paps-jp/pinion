@@ -393,3 +393,69 @@ func TestUsersAndPermissions(t *testing.T) {
 		t.Fatalf("after delete: %v", users)
 	}
 }
+
+// The console forwards /api/admin/... to the admin API with the user's own
+// key: groups, policies and service accounts work for an administrator, a
+// user keeps only its own rights, and other admin resources are not reached.
+func TestAdminForwarding(t *testing.T) {
+	b, _ := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+
+	doc := []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::logs/*"]}]}`)
+	if p := b.ok("PUT", "/admin/policies/logs-read", doc); p["name"] != "logs-read" {
+		t.Fatalf("put policy: %v", p)
+	}
+	if st, out := b.call("PUT", "/admin/policies/broken", []byte(`{"Statement":`), true); st != 400 || errCode(out) == "" {
+		t.Fatalf("invalid policy: %d %v", st, out)
+	}
+	created := b.ok("POST", "/admin/users", map[string]any{"accessKey": "dev", "policies": []string{"readonly"}})
+	secret, _ := created["secretKey"].(string)
+	b.ok("PATCH", "/admin/users/dev", map[string]any{"policies": []string{"readonly", "logs-read"}})
+	if u := b.ok("GET", "/admin/users/dev", nil); fmt.Sprint(u["policies"]) != "[readonly logs-read]" {
+		t.Fatalf("user policies: %v", u)
+	}
+	b.ok("POST", "/admin/groups", map[string]any{"name": "devs", "members": []string{"dev"}, "policies": []string{"logs-read"}})
+	b.ok("PATCH", "/admin/groups/devs", map[string]any{"status": "disabled"})
+	if g := b.ok("GET", "/admin/groups/devs", nil); g["status"] != "disabled" || fmt.Sprint(g["members"]) != "[dev]" {
+		t.Fatalf("group: %v", g)
+	}
+	sa := b.ok("POST", "/admin/service-accounts", map[string]any{"parent": "dev", "name": "ci"})
+	if sa["secretKey"] == nil || sa["parent"] != "dev" {
+		t.Fatalf("service account: %v", sa)
+	}
+	if list := b.ok("GET", "/admin/service-accounts?parent=dev", nil)["serviceAccounts"].([]any); len(list) != 1 {
+		t.Fatalf("service accounts: %v", list)
+	}
+	// Resources outside the list, and paths that climb, are not forwarded.
+	for _, p := range []string{"/admin/chaos", "/admin/kms", "/admin/../users", "/admin/users/../chaos"} {
+		if st, _ := b.call("GET", p, nil, true); st != 404 {
+			t.Fatalf("GET %s: %d", p, st)
+		}
+	}
+	if st, out := b.call("POST", "/admin/groups", map[string]any{"name": "x"}, false); st != 403 || errCode(out) != "CSRF" {
+		t.Fatalf("missing CSRF header: %d %v", st, out)
+	}
+
+	// The user keeps its own rights: no groups, but its own service accounts.
+	r := newBrowser(t, b.base)
+	r.ok("POST", "/login", map[string]string{"accessKey": "dev", "secretKey": secret})
+	if st, out := r.call("GET", "/admin/groups", nil, true); st != 403 || errCode(out) != "AccessDenied" {
+		t.Fatalf("user lists groups: %d %v", st, out)
+	}
+	own := r.ok("POST", "/admin/service-accounts", map[string]any{"name": "laptop"})
+	if own["parent"] != "dev" {
+		t.Fatalf("own service account: %v", own)
+	}
+	if list := r.ok("GET", "/admin/service-accounts?parent=dev", nil)["serviceAccounts"].([]any); len(list) != 2 {
+		t.Fatalf("own service accounts: %v", list)
+	}
+	r.ok("DELETE", "/admin/service-accounts/"+own["accessKey"].(string), nil)
+
+	// A policy still attached is refused with a hint, then removed.
+	if st, out := b.call("DELETE", "/admin/policies/logs-read", nil, true); st != 409 || errCode(out) != "PolicyInUse" {
+		t.Fatalf("delete attached policy: %d %v", st, out)
+	}
+	b.ok("DELETE", "/admin/groups/devs", nil)
+	b.ok("DELETE", "/admin/users/dev", nil)
+	b.ok("DELETE", "/admin/policies/logs-read", nil)
+}
