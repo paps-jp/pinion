@@ -345,9 +345,10 @@ func (x *Index) LogMeta(key string, raw []byte) (Ticket, error) {
 	return x.log(recBody(recMeta, key, raw))
 }
 
-// LogGone records that key's meta.json is about to be removed.
+// LogGone records that key's meta.json is about to be removed (in a pack
+// index, also that a pack key is deleted).
 func (x *Index) LogGone(key string) (Ticket, error) {
-	if !x.o.MetaLog {
+	if !x.o.MetaLog && !x.pack {
 		return Ticket{}, errors.New("kindex: the meta log is off")
 	}
 	return x.log(recBody(recGone, key, nil))
@@ -368,11 +369,18 @@ func (x *Index) Abort(t Ticket) error {
 	x.walMu.Lock()
 	defer x.walMu.Unlock()
 	defer x.releaseLocked(t)
-	if !x.o.MetaLog || t.body == nil {
-		return nil // a key record: recovery reads the disk anyway
+	if !t.open || t.body == nil {
+		return nil // a key or pack record: nothing on disk to undo
 	}
-	_, key, _, _ := parseBody(t.body)
-	_, err := x.appendLocked(recBody(recAbort, key, nil), true)
+	kind, key, _, _ := parseBody(t.body)
+	if kind == recKey {
+		return nil // recovery reads the disk anyway
+	}
+	var payload []byte
+	if x.pack {
+		payload = binary.AppendUvarint(nil, t.lsn) // the record it cancels
+	}
+	_, _, err := x.appendLocked(recBody(recAbort, key, payload), true)
 	return err
 }
 
@@ -381,8 +389,8 @@ func (x *Index) releaseLocked(t Ticket) {
 	if !t.open {
 		return
 	}
-	if x.open[t.seg]--; x.open[t.seg] <= 0 {
-		delete(x.open, t.seg)
+	if x.open[t.openKey]--; x.open[t.openKey] <= 0 {
+		delete(x.open, t.openKey)
 		x.walCond.Broadcast()
 	}
 }
@@ -429,6 +437,24 @@ func (x *Index) makeDurable(upto uint64, cancel <-chan struct{}, wait time.Durat
 	if !need {
 		return nil
 	}
+	if err := x.syncFS(cancel, wait); err != nil {
+		return err
+	}
+	x.walMu.Lock()
+	for seq := range x.payload {
+		if seq < upto {
+			delete(x.payload, seq)
+			x.rewrite = append(x.rewrite, seq)
+		}
+	}
+	x.walMu.Unlock()
+	return nil
+}
+
+// syncFS makes the file system durable (Options.Durable). It gives up and
+// returns ErrNotCheckpointed when cancel is closed or, with wait > 0, after
+// wait (the sync goes on in the background; it changes no file).
+func (x *Index) syncFS(cancel <-chan struct{}, wait time.Duration) error {
 	if x.o.Durable == nil {
 		return errors.New("kindex: the meta log needs Options.Durable")
 	}
@@ -454,14 +480,6 @@ func (x *Index) makeDurable(upto uint64, cancel <-chan struct{}, wait time.Durat
 	if took := time.Since(start); took >= slowSync {
 		x.o.Log.Info("meta log checkpoint: the file system sync was slow", "dir", x.dir, "took", took.Round(time.Second))
 	}
-	x.walMu.Lock()
-	for seq := range x.payload {
-		if seq < upto {
-			delete(x.payload, seq)
-			x.rewrite = append(x.rewrite, seq)
-		}
-	}
-	x.walMu.Unlock()
 	return nil
 }
 
@@ -473,6 +491,9 @@ func (x *Index) Checkpoint() error { return x.checkpoint(nil, 0) }
 // checkpoint is Checkpoint with a bound on the file system sync (see
 // makeDurable).
 func (x *Index) checkpoint(cancel <-chan struct{}, wait time.Duration) error {
+	if x.pack {
+		return x.checkpointPack(cancel, wait)
+	}
 	if !x.o.MetaLog {
 		return nil
 	}
