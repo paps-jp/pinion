@@ -189,6 +189,8 @@ type Bucket struct {
 
 	cacheMu sync.Mutex
 	cache   map[string]cached
+	// pages keeps what page searches collected (SearchPage).
+	pages map[string]*pageState
 }
 
 type cached struct {
@@ -272,7 +274,7 @@ func (b *Bucket) reset() {
 	b.live = map[string]loc{}
 	b.objects, b.documents = 0, 0
 	b.reasons = map[string]int64{}
-	b.gen++
+	b.changed()
 }
 
 // cleanup deletes files the manifest does not list.
@@ -591,7 +593,7 @@ func (b *Bucket) ApplyWith(items []Item, bf *Backfill, o ApplyOptions) error {
 		b.segs = append(b.segs, seg)
 		b.addLive(seg)
 	}
-	b.gen++
+	b.changed()
 	start := !b.merging && b.mergeRun() != nil
 	if start {
 		b.merging = true
@@ -694,6 +696,11 @@ func (b *Bucket) searchOnce(q query, sq string, o SearchOptions) ([]Match, error
 	}()
 	b.mu.RUnlock()
 	for i := range cands {
+		// The entries of many documents are read from many chunks: that
+		// counts against the deadline too.
+		if i%checkBatch == 0 && !o.Deadline.IsZero() && time.Now().After(o.Deadline) {
+			return nil, ErrTooSlow
+		}
 		c := &cands[i]
 		e, err := c.s.entry(c.d)
 		if err != nil {
@@ -750,6 +757,16 @@ func (b *Bucket) searchOnce(q query, sq string, o SearchOptions) ([]Match, error
 // [from, to) when set, with only their field in m (b.mu held).
 func (b *Bucket) collectLocked(q query, from, to int64) ([]candidate, error) {
 	var cands []candidate
+	err := b.eachLocked(q, from, to, func(s *segment, d uint32, f extract.Field) {
+		cands = append(cands, candidate{s: s, d: d, m: Match{Field: f}})
+	})
+	return cands, err
+}
+
+// eachLocked calls fn with each live document that holds every token,
+// within [from, to) when set, and the heaviest field they appear in
+// (b.mu held). The documents of an object come one after another.
+func (b *Bucket) eachLocked(q query, from, to int64, fn func(s *segment, d uint32, f extract.Field)) error {
 	add := func(s *segment, toks []ngram.Token, imported int) error {
 		docs, fields, err := s.match(toks)
 		if err != nil {
@@ -767,27 +784,27 @@ func (b *Bucket) collectLocked(q query, from, to int64) ([]candidate, error) {
 			if t := s.when[d]; from != 0 && t < from || to != 0 && t >= to {
 				continue
 			}
-			cands = append(cands, candidate{s: s, d: d, m: Match{Field: extract.Field(fields[i])}})
+			fn(s, d, extract.Field(fields[i]))
 		}
 		return nil
 	}
 	for _, s := range b.segs {
 		if !s.imported || q.same {
 			if err := add(s, q.own, -1); err != nil {
-				return nil, err
+				return err
 			}
 			continue
 		}
 		if err := add(s, q.own, 0); err != nil {
-			return nil, err
+			return err
 		}
 		if len(q.imp) > 0 {
 			if err := add(s, q.imp, 1); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	return cands, nil
+	return nil
 }
 
 // query is the tokens of a term: Pinion's (own), and those that find it in
@@ -926,7 +943,8 @@ func better(a, c *Match) bool {
 }
 
 // dedupe keeps, of the bundle documents with the same key, the newest (by
-// time, then the object's modification time, then the later object).
+// their time, else their object's modification time, then the later object
+// and line: what a page search decides from the columns in memory).
 func dedupe(ms []Match) []Match {
 	best := map[string]int{}
 	for i := range ms {
@@ -948,11 +966,8 @@ func dedupe(ms []Match) []Match {
 }
 
 func newer(a, c *Match) bool {
-	if a.Time != c.Time {
-		return a.Time > c.Time
-	}
-	if a.Modified != c.Modified {
-		return a.Modified > c.Modified
+	if wa, wc := a.when(), c.when(); wa != wc {
+		return wa > wc
 	}
 	if a.Key != c.Key {
 		return a.Key > c.Key
@@ -984,8 +999,11 @@ func (b *Bucket) Snippets(refs []DocRef, term string, context int) (map[DocRef]S
 	out := map[DocRef]Snippet{}
 	for _, ref := range refs {
 		l, ok := b.live[ref.Key]
-		if !ok || l.seg.object(l.doc).kind != KindDoc {
+		if !ok {
 			continue
+		}
+		if ob := l.seg.object(l.doc); ob.kind != KindDoc || ob.imported {
+			continue // imported documents have no text
 		}
 		d, found := l.doc, false
 		for k := l.doc; k < l.doc+l.n && !found; k++ {
@@ -1485,7 +1503,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		}
 	}
 	b.segs = append(append(append([]*segment(nil), b.segs[:at]...), out), b.segs[at+len(ins):]...)
-	b.gen++
+	b.changed()
 	for _, s := range ins {
 		s.retire() // now, or when the searches reading it are done
 	}

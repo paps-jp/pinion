@@ -306,8 +306,11 @@ func TestCheckDeadline(t *testing.T) {
 	if _, _, err := b.Count(CountOptions{Term: "請求書", Verify: true, Deadline: past}); err != ErrTooSlow {
 		t.Fatalf("count past the deadline: %v", err)
 	}
-	// Without checks the deadline does not apply.
-	if ms, err := b.SearchWith("請求書", SearchOptions{Deadline: past}); err != nil || len(ms) != 1 {
+	// Reading the documents' entries counts against the deadline too.
+	if _, err := b.SearchWith("請求書", SearchOptions{Deadline: past}); err != ErrTooSlow {
+		t.Fatalf("N-grams alone past the deadline: %v", err)
+	}
+	if ms, err := b.SearchWith("請求書", SearchOptions{}); err != nil || len(ms) != 1 {
 		t.Fatalf("N-grams alone: %v %v", ms, err)
 	}
 }

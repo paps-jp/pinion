@@ -113,6 +113,14 @@ var ErrBadSort = errors.New(`sort must be "relevance" or "key"`)
 // textPage is the number of keys a text search checks at once.
 const textPage = 1000
 
+// driverPage is the number of candidates to ask the driver for in key order:
+// what the result still lacks (at least 100, at most textPage). The plugin
+// reads and checks the objects of a page, so a small result asks for a
+// small page.
+func (t *textRun) driverPage() int {
+	return min(textPage, max(t.o.Limit-len(t.res.Objects), 100))
+}
+
 // relCursor prefixes the cursor of a search in relevance order.
 const relCursor = "rel:"
 
@@ -266,7 +274,7 @@ func (t *textRun) keyOrder(buckets []string) error {
 				if err := t.ctx.Err(); err != nil {
 					return err
 				}
-				ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: b, Term: t.driver.val, After: after, Limit: textPage, Bundle: t.o.Bundle})
+				ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: b, Term: t.driver.val, After: after, Limit: t.driverPage(), Bundle: t.o.Bundle})
 				if err != nil {
 					return err
 				}

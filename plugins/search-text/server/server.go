@@ -56,6 +56,11 @@ const DefaultPerObject = 10
 // (and Pinion counting the plugin as failing), and stops using the CPU.
 const CheckBudget = 45 * time.Second
 
+// PageBudget ends a page of a search in key order early, with the objects
+// found so far and Truncated set: the caller asks for the rest from the
+// last one, and no page takes much longer than this.
+const PageBudget = 15 * time.Second
+
 // tooSlow is the answer when the checks did not end within CheckBudget.
 const (
 	tooSlow     = "checking the text took too long"
@@ -116,8 +121,21 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 	if b == nil {
 		return &plugin.SearchTextResponse{}, nil // nothing indexed yet
 	}
-	ms, err := b.SearchWith(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe,
-		Deadline: time.Now().Add(CheckBudget)})
+	per := r.PerObject
+	if per <= 0 {
+		per = DefaultPerObject
+	}
+	limit := r.Limit
+	if limit <= 0 {
+		limit = DefaultLimit
+	}
+	out := &plugin.SearchTextResponse{}
+	var page []*object
+	if r.Sort == "relevance" || r.PerGroup > 0 {
+		page, out.Truncated, err = whole(b, r, limit)
+	} else {
+		page, out.Truncated, err = paged(b, r, limit, per)
+	}
 	if errors.Is(err, index.ErrNoTerm) {
 		return &plugin.SearchTextResponse{Error: "a text: term needs two letters or digits in a row",
 			Hint: "One CJK character alone cannot be searched; use two or more (text:請求 rather than text:請)."}, nil
@@ -128,67 +146,6 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 	if err != nil {
 		h.log().Warn("text search failed", "bucket", r.Bucket, "err", err)
 		return nil, errSearch
-	}
-	if r.PerGroup > 0 {
-		ms = perGroup(ms, r.PerGroup)
-	}
-	// Candidates are objects: the documents of a bundle gather under it,
-	// the object ranked by its best document.
-	type object struct {
-		best index.Match
-		docs []index.Match // documents of a bundle, best first
-	}
-	var objs []*object
-	byKey := map[string]*object{}
-	for _, m := range ms {
-		o, ok := byKey[m.Key]
-		if !ok {
-			o = &object{best: m}
-			byKey[m.Key] = o
-			objs = append(objs, o)
-		}
-		if m.DocKey != "" {
-			o.docs = append(o.docs, m)
-		}
-	}
-	if r.Sort != "relevance" {
-		// Key order already; within an object the documents by relevance.
-		for _, o := range objs {
-			sort.SliceStable(o.docs, func(i, j int) bool { return index.Better(&o.docs[i], &o.docs[j]) })
-			if len(o.docs) > 0 {
-				o.best = o.docs[0]
-			}
-		}
-	}
-	var page []*object
-	out := &plugin.SearchTextResponse{}
-	limit := r.Limit
-	if limit <= 0 {
-		limit = DefaultLimit
-	}
-	switch {
-	case len(r.Keys) > 0:
-		for _, k := range r.Keys {
-			if o, ok := byKey[k]; ok {
-				page = append(page, o)
-			}
-		}
-		sort.Slice(page, func(i, j int) bool { return page[i].best.Key < page[j].best.Key })
-	case r.Sort == "relevance":
-		from := min(max(r.Offset, 0), len(objs))
-		to := min(from+limit, len(objs))
-		page, out.Truncated = objs[from:to], to < len(objs)
-	default:
-		i := 0
-		if r.After != "" {
-			i = sort.Search(len(objs), func(i int) bool { return objs[i].best.Key > r.After })
-		}
-		to := min(i+limit, len(objs))
-		page, out.Truncated = objs[i:to], to < len(objs)
-	}
-	per := r.PerObject
-	if per <= 0 {
-		per = DefaultPerObject
 	}
 	var snippets map[index.DocRef]index.Snippet
 	if r.Snippets && len(page) > 0 {
@@ -227,7 +184,7 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 			if m.Time != 0 {
 				c.ModifiedUnixNano = m.Time
 			}
-			c.DocumentsMatched = len(o.docs)
+			c.DocumentsMatched = o.matched
 			for _, d := range o.docs[:min(per, len(o.docs))] {
 				c.Documents = append(c.Documents, plugin.DocumentHit{Key: d.DocKey, Group: d.Group, TimeUnixNano: d.Time, Line: int(d.Line),
 					Rank: int(d.Field), Boundary: d.Boundary, Fields: []string{d.Field.String()}, Attrs: d.Attrs,
@@ -237,6 +194,92 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 		out.Candidates = append(out.Candidates, c)
 	}
 	return out, nil
+}
+
+// object is a candidate: an object, with the documents of a bundle that
+// hold the term gathered under it, ranked by its best document.
+type object struct {
+	best    index.Match
+	docs    []index.Match // documents of a bundle, best first
+	matched int           // documents of a bundle that hold the term
+}
+
+// paged answers in key order, reading only the objects of the page
+// (index.SearchPage). A page ends early, with Truncated, after PageBudget.
+func paged(b *index.Bucket, r *plugin.SearchTextRequest, limit, per int) ([]*object, bool, error) {
+	now := time.Now()
+	pg, err := b.SearchPage(r.Term, index.SearchOptions{Verify: r.Verify, Dedupe: r.Dedupe, Deadline: now.Add(CheckBudget)},
+		index.PageOptions{After: r.After, Keys: r.Keys, Limit: limit, PerObject: per, Soft: now.Add(PageBudget)})
+	if err != nil {
+		return nil, false, err
+	}
+	page := make([]*object, 0, len(pg.Objects))
+	for _, om := range pg.Objects {
+		o := &object{best: om.Docs[0], matched: om.Matched}
+		if om.Matched > 0 {
+			o.docs = om.Docs
+		}
+		page = append(page, o)
+	}
+	return page, pg.More, nil
+}
+
+// whole answers from every document holding the term: relevance order
+// (pages by Offset) and PerGroup need them all.
+func whole(b *index.Bucket, r *plugin.SearchTextRequest, limit int) ([]*object, bool, error) {
+	ms, err := b.SearchWith(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe,
+		Deadline: time.Now().Add(CheckBudget)})
+	if err != nil {
+		return nil, false, err
+	}
+	if r.PerGroup > 0 {
+		ms = perGroup(ms, r.PerGroup)
+	}
+	var objs []*object
+	byKey := map[string]*object{}
+	for _, m := range ms {
+		o, ok := byKey[m.Key]
+		if !ok {
+			o = &object{best: m}
+			byKey[m.Key] = o
+			objs = append(objs, o)
+		}
+		if m.DocKey != "" {
+			o.docs = append(o.docs, m)
+			o.matched++
+		}
+	}
+	if r.Sort != "relevance" {
+		// Key order already; within an object the documents by relevance.
+		for _, o := range objs {
+			sort.SliceStable(o.docs, func(i, j int) bool { return index.Better(&o.docs[i], &o.docs[j]) })
+			if len(o.docs) > 0 {
+				o.best = o.docs[0]
+			}
+		}
+	}
+	switch {
+	case len(r.Keys) > 0:
+		var page []*object
+		for _, k := range r.Keys {
+			if o, ok := byKey[k]; ok {
+				page = append(page, o)
+			}
+		}
+		sort.Slice(page, func(i, j int) bool { return page[i].best.Key < page[j].best.Key })
+		return page, false, nil
+	case r.Sort == "relevance":
+		from := min(max(r.Offset, 0), len(objs))
+		to := min(from+limit, len(objs))
+		return objs[from:to], to < len(objs), nil
+	default:
+		i := 0
+		if r.After != "" {
+			i = sort.Search(len(objs), func(i int) bool { return objs[i].best.Key > r.After })
+		}
+		to := min(i+limit, len(objs))
+		return objs[i:to], to < len(objs), nil
+	}
 }
 
 // perGroup keeps the best n bundle documents of each group (documents
