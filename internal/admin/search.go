@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/iam"
@@ -29,6 +30,9 @@ type SearchHit struct {
 	// TextFields tells where the text: terms appear (title, heading,
 	// description, alt, body).
 	TextFields []string `json:"textFields,omitempty"`
+	// Snippets is the text around the text: term (object contents: only
+	// returned to callers who may read the object).
+	Snippets []search.Snippet `json:"snippets,omitempty"`
 }
 
 // SearchResult is the answer of GET and POST /search.
@@ -41,6 +45,8 @@ type SearchResult struct {
 	// Indexing lists searched buckets whose contents are still being
 	// indexed: their text: results may be incomplete.
 	Indexing []string `json:"indexing,omitempty"`
+	// Sort is the order of Objects: "relevance" or "key".
+	Sort string `json:"sort,omitempty"`
 }
 
 // searchRequest is the body of POST /search.
@@ -49,6 +55,9 @@ type searchRequest struct {
 	Bucket string `json:"bucket,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
 	After  string `json:"after,omitempty"`
+	// Sort is "relevance" (the default when every match must hold one
+	// text: term) or "key".
+	Sort string `json:"sort,omitempty"`
 }
 
 // canList reports whether id may list a bucket (IAM policies).
@@ -91,7 +100,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request, id iam.Identity
 		}
 		limit = n
 	}
-	return h.runSearch(w, r, id, q, qv.Get("bucket"), limit, qv.Get("after"))
+	return h.runSearch(w, r, id, q, qv.Get("bucket"), limit, qv.Get("after"), "")
 }
 
 // searchPost serves POST /search with a JSON body (any query, including
@@ -111,10 +120,15 @@ func (h *Handler) searchPost(w http.ResponseWriter, r *http.Request, id iam.Iden
 	if req.Limit < 1 || req.Limit > 10000 {
 		return errf(http.StatusBadRequest, "InvalidRequest", "", "limit must be 1-10000")
 	}
-	return h.runSearch(w, r, id, q, req.Bucket, req.Limit, req.After)
+	switch req.Sort {
+	case "", "relevance", "key":
+	default:
+		return errf(http.StatusBadRequest, "InvalidRequest", `Use "relevance" or "key".`, "unknown sort %q", req.Sort)
+	}
+	return h.runSearch(w, r, id, q, req.Bucket, req.Limit, req.After, req.Sort)
 }
 
-func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Identity, q *search.Query, bucket string, limit int, after string) error {
+func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Identity, q *search.Query, bucket string, limit int, after, sortBy string) error {
 	var buckets []string
 	if bucket != "" {
 		if _, err := h.Layer.BucketInfo(r.Context(), bucket); err != nil {
@@ -135,7 +149,7 @@ func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Ident
 			}
 		}
 	}
-	o := search.Options{Buckets: buckets, Limit: limit, After: after}
+	o := search.Options{Buckets: buckets, Limit: limit, After: after, Sort: sortBy, Snippets: true}
 	if q.HasText() {
 		if h.Text != nil {
 			o.Text = h.Text
@@ -149,10 +163,14 @@ func (h *Handler) runSearch(w http.ResponseWriter, r *http.Request, id iam.Ident
 		}
 		return searchErr(err, bucket != "")
 	}
-	out := SearchResult{Query: q.String(), Objects: []SearchHit{}, Scanned: res.Scanned, Truncated: res.Truncated, Next: res.Next}
+	out := SearchResult{Query: q.String(), Objects: []SearchHit{}, Scanned: res.Scanned, Truncated: res.Truncated, Next: res.Next, Sort: "key"}
+	if res.Relevance {
+		out.Sort = "relevance"
+	}
 	for _, o := range res.Objects {
+		k := o.Bucket + "/" + o.Key
 		out.Objects = append(out.Objects, SearchHit{Bucket: o.Bucket, Key: o.Key, Size: o.Size, ETag: o.ETag, Modified: o.ModTime.UTC(),
-			ContentType: o.ContentType, VersionID: o.VersionID, Tags: o.Tags, Meta: o.UserMeta, TextFields: res.TextFields[o.Bucket+"/"+o.Key]})
+			ContentType: o.ContentType, VersionID: o.VersionID, Tags: o.Tags, Meta: o.UserMeta, TextFields: res.TextFields[k], Snippets: res.Snippets[k]})
 	}
 	if q.HasText() && h.Text != nil {
 		out.Indexing = h.Text.Indexing(r.Context(), buckets)
@@ -198,12 +216,56 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 			"text search is not available on this server")
 	}
 	ctx := r.Context()
+	bucket, sub, _ := strings.Cut(bucket, "/")
 	if bucket != "" {
 		if _, err := h.Layer.BucketInfo(ctx, bucket); err != nil {
 			return err
 		}
 	}
 	switch {
+	case sub == "skipped" && r.Method == http.MethodGet:
+		qv := r.URL.Query()
+		limit := 100
+		if v := qv.Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1000 {
+				return errf(http.StatusBadRequest, "InvalidRequest", "", "limit must be 1-1000")
+			}
+			limit = n
+		}
+		res, err := h.Text.Skipped(ctx, bucket, qv.Get("reason"), qv.Get("after"), limit)
+		if err != nil {
+			return textIndexErr(err)
+		}
+		type item struct {
+			Key    string `json:"key"`
+			Reason string `json:"reason"`
+		}
+		out := struct {
+			Objects   []item `json:"objects"`
+			Truncated bool   `json:"truncated"`
+			Next      string `json:"next,omitempty"`
+		}{Objects: []item{}, Truncated: res.Truncated}
+		for _, o := range res.Objects {
+			out.Objects = append(out.Objects, item{o.Key, o.Reason})
+		}
+		if res.Truncated && len(res.Objects) > 0 {
+			out.Next = res.Objects[len(res.Objects)-1].Key
+		}
+		writeJSON(w, http.StatusOK, out)
+		return nil
+	case sub == "reindex" && r.Method == http.MethodPost:
+		prefix := r.URL.Query().Get("prefix")
+		if err := h.Text.Reindex(ctx, bucket, prefix); err != nil {
+			if errors.Is(err, textindex.ErrNotEnabled) {
+				return errf(http.StatusBadRequest, "TextSearchNotEnabled", "Enable it with `pinion search-text enable ALIAS/BUCKET`.", "%v", err)
+			}
+			return textIndexErr(err)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"bucket": bucket, "prefix": prefix, "reindexing": true})
+		return nil
+	case sub != "":
+		return errf(http.StatusNotFound, "NotFound", "Use /text-index/BUCKET, /text-index/BUCKET/skipped or /text-index/BUCKET/reindex.", "no such text-index endpoint")
 	case r.Method == http.MethodGet:
 		st, err := h.Text.Status(ctx, bucket)
 		if err != nil {
@@ -253,4 +315,32 @@ func textIndexErr(err error) error {
 		return err
 	}
 	return errf(http.StatusServiceUnavailable, "SearchUnavailable", "Check `pinion plugin status` and the server log.", "the text search plugin failed: %v", err)
+}
+
+// searchCapabilities serves GET /search/capabilities, for any signed
+// caller: whether text: searches are available, and the buckets with text
+// search the caller may list, with the progress of their indexes (the
+// Console shows its "search contents" option from it).
+func (h *Handler) searchCapabilities(w http.ResponseWriter, r *http.Request, id iam.Identity) error {
+	type bucket struct {
+		Bucket       string  `json:"bucket"`
+		BackfillDone bool    `json:"backfillDone"`
+		Progress     float64 `json:"progress"`
+	}
+	out := struct {
+		Text    bool     `json:"text"`
+		Buckets []bucket `json:"buckets"`
+	}{Buckets: []bucket{}}
+	if h.Text != nil && h.Text.Available() {
+		out.Text = true
+		if sts, err := h.Text.Status(r.Context(), ""); err == nil {
+			for _, s := range sts {
+				if s.Enabled && h.canList(id, s.Bucket) {
+					out.Buckets = append(out.Buckets, bucket{s.Bucket, s.BackfillDone, s.Progress})
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
 }

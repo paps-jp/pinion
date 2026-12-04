@@ -3,6 +3,8 @@
 package s3_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -23,6 +25,23 @@ import (
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/server"
 )
+
+// docxFile is a minimal Word document with core properties and body XML.
+func docxFile(t *testing.T, core, body string) []byte {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for name, s := range map[string]string{
+		"docProps/core.xml": `<cp:coreProperties xmlns:cp="c" xmlns:dc="d">` + core + `</cp:coreProperties>`,
+		"word/document.xml": `<w:document xmlns:w="w"><w:body>` + body + `</w:body></w:document>`,
+	} {
+		f, _ := w.Create(name)
+		f.Write([]byte(s))
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
 
 // buildSearchText builds the bundled text search plugin into a plugins
 // directory laid out like a release (plugins/search-text/).
@@ -63,12 +82,31 @@ type textHit struct {
 	Bucket     string   `json:"bucket"`
 	Key        string   `json:"key"`
 	TextFields []string `json:"textFields"`
+	Snippets   []struct {
+		Field string `json:"field"`
+		Parts []struct {
+			Text string `json:"text"`
+			Hit  bool   `json:"hit"`
+		} `json:"parts"`
+	} `json:"snippets"`
 }
 
 type textResult struct {
-	Objects  []textHit `json:"objects"`
-	Scanned  int       `json:"scanned"`
-	Indexing []string  `json:"indexing"`
+	Objects   []textHit `json:"objects"`
+	Scanned   int       `json:"scanned"`
+	Indexing  []string  `json:"indexing"`
+	Sort      string    `json:"sort"`
+	Truncated bool      `json:"truncated"`
+	Next      string    `json:"next"`
+}
+
+// inOrder lists the keys of a result in its order.
+func inOrder(r textResult) string {
+	var ks []string
+	for _, o := range r.Objects {
+		ks = append(ks, o.Key)
+	}
+	return strings.Join(ks, ",")
 }
 
 func hitKeys(r textResult) string {
@@ -121,6 +159,14 @@ func TestTextSearch(t *testing.T) {
 	put("docs", "public/d.png", "image/png", "\x89PNG\r\n\x1a\n\x00\x00")
 	put("docs", "public/name with space.md", "", "# 議事録\n\n検索の話")
 	put("plain", "x.txt", "text/plain", "請求書")
+	// An Office document, read by the plugin's extraction worker.
+	put("docs", "office/report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", string(docxFile(t,
+		"<dc:title>売上報告書</dc:title>", "<w:p><w:r><w:t>四半期の数字をまとめました</w:t></w:r></w:p>")))
+	put("docs", "office/spec.pdf", "application/pdf", "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"+
+		"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"+
+		"3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"+
+		"4 0 obj << /Length 44 >>\nstream\nBT /F1 12 Tf (Specification draft) Tj ET\nendstream endobj\n"+
+		"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
 
 	// Enabling: an estimate first, then the change.
 	var en struct {
@@ -133,7 +179,7 @@ func TestTextSearch(t *testing.T) {
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs?dryRun=true", nil, nil, &en); err != nil {
 		t.Fatal(err)
 	}
-	if en.Enabled || !en.DryRun || en.Estimate.Objects != 5 {
+	if en.Enabled || !en.DryRun || en.Estimate.Objects != 7 {
 		t.Fatalf("dry run: %+v", en)
 	}
 	if err := adm.Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, &en); err != nil {
@@ -146,6 +192,7 @@ func TestTextSearch(t *testing.T) {
 		Skipped      int64            `json:"skipped"`
 		SkipReasons  map[string]int64 `json:"skipReasons"`
 		BackfillDone bool             `json:"backfillDone"`
+		Progress     float64          `json:"progress"`
 	}
 	waitStatus := func(ok func(status) bool) status {
 		t.Helper()
@@ -166,9 +213,27 @@ func TestTextSearch(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 4 })
-	if st.SkipReasons["unsupported-format"] != 1 {
+	st := waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 6 })
+	if st.SkipReasons["unsupported-format"] != 1 || st.Progress != 1 {
 		t.Fatalf("skipped: %+v", st)
+	}
+	var sk struct {
+		Objects []struct{ Key, Reason string } `json:"objects"`
+	}
+	if err := adm.Admin(ctx, http.MethodGet, "/text-index/docs/skipped", nil, nil, &sk); err != nil || len(sk.Objects) != 1 || sk.Objects[0].Key != "public/d.png" || sk.Objects[0].Reason != "unsupported-format" {
+		t.Fatalf("skipped list: %+v %v", sk, err)
+	}
+	// Rebuilding: a prefix is sent again; the whole index is dropped and
+	// rebuilt by the backfill.
+	if err := adm.Admin(ctx, http.MethodPost, "/text-index/docs/reindex?prefix=public%2F", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/text-index/docs/reindex", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(func(s status) bool { return s.BackfillDone && s.Objects == 6 && s.Skipped == 1 })
+	if err := adm.Admin(ctx, http.MethodPost, "/text-index/plain/reindex", nil, nil, nil); err == nil || !strings.Contains(err.Error(), "TextSearchNotEnabled") {
+		t.Fatalf("reindex of a bucket without text search: %v", err)
 	}
 
 	search := func(cl *client.Client, body map[string]any) (textResult, error) {
@@ -182,6 +247,37 @@ func TestTextSearch(t *testing.T) {
 	}
 	if got := hitKeys(res); got != "public/a.txt,public/c.html,secret/b.txt" {
 		t.Fatalf("text:請求書: %s", got)
+	}
+	// Relevance by default (all in the body, no word boundary: newest
+	// first), with snippets; key order on request; pages by cursor.
+	if res.Sort != "relevance" || inOrder(res) != "public/c.html,secret/b.txt,public/a.txt" {
+		t.Fatalf("relevance: %s %s", res.Sort, inOrder(res))
+	}
+	if sn := res.Objects[2].Snippets; len(sn) != 1 || sn[0].Field != "body" || len(sn[0].Parts) < 2 || sn[0].Parts[1].Text != "請求書" || !sn[0].Parts[1].Hit {
+		t.Fatalf("snippet: %+v", sn)
+	}
+	byKey, _ := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs", "sort": "key"})
+	if byKey.Sort != "key" || inOrder(byKey) != "public/a.txt,public/c.html,secret/b.txt" {
+		t.Fatalf("key order: %s %s", byKey.Sort, inOrder(byKey))
+	}
+	p1, _ := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs", "limit": 2})
+	p2, _ := search(adm, map[string]any{"q": "text:請求書", "bucket": "docs", "limit": 2, "after": p1.Next})
+	if !p1.Truncated || inOrder(p1)+","+inOrder(p2) != "public/c.html,secret/b.txt,public/a.txt" || p2.Truncated {
+		t.Fatalf("pages: %s | %s (%v %v)", inOrder(p1), inOrder(p2), p1.Truncated, p2.Truncated)
+	}
+	if _, err := search(adm, map[string]any{"q": "text:請求書", "sort": "size"}); err == nil {
+		t.Fatal("an unknown sort was accepted")
+	}
+	res, err = search(adm, map[string]any{"q": `text:売上報告`, "bucket": "docs"})
+	if err != nil {
+		t.Fatalf("docx search: %v", err)
+	}
+	if inOrder(res) != "office/report.docx" || strings.Join(res.Objects[0].TextFields, ",") != "title" {
+		t.Fatalf("docx: %+v", res)
+	}
+	res, _ = search(adm, map[string]any{"q": `text:"specification draft"`, "bucket": "docs"})
+	if inOrder(res) != "office/spec.pdf" {
+		t.Fatalf("pdf: %+v", res)
 	}
 	res, _ = search(adm, map[string]any{"q": `text:見積書`, "bucket": "docs"})
 	if hitKeys(res) != "public/c.html" || strings.Join(res.Objects[0].TextFields, ",") != "title" {

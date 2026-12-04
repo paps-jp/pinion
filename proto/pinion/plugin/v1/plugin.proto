@@ -129,6 +129,20 @@ message SearchTextRequest {
   string after = 4;                // only keys after this one
   repeated string keys = 5;        // non-empty: only check these keys
   map<string, string> config = 6;
+  bool verify = 7;                 // drop candidates whose text does not hold the term
+  bool snippets = 8;               // return the text around the term
+  string sort = 9;                 // "" (key order) or "relevance"
+  int32 offset = 10;               // relevance order: skip this many candidates (instead of after)
+}
+
+message SnippetPart {
+  string text = 1;
+  bool hit = 2;                    // the term
+}
+
+message Snippet {
+  string field = 1;
+  repeated SnippetPart parts = 2;
 }
 
 message TextCandidate {
@@ -136,6 +150,11 @@ message TextCandidate {
   string version_id = 2;
   string etag = 3;                 // of the indexed version
   repeated string fields = 4;      // where the term appears: title, heading, description, alt, body
+  bool boundary = 5;               // an occurrence does not cut a word
+  int64 modified_unix_nano = 6;
+  bool verified = 7;               // found in the stored text
+  int32 rank = 8;                  // of the field: body 0, alt 1, description 2, heading 3, title 4
+  repeated Snippet snippets = 9;
 }
 
 message SearchTextResponse {
@@ -163,6 +182,27 @@ message BucketIndexStatus {
   bool backfill_done = 6;
   int64 updated_unix_nano = 7;
   int64 disk_bytes = 8;
+  int64 retry = 9;                 // skipped objects the current extractors may handle: send them again
+  int32 extractor_version = 10;
+  string merge_note = 11;          // why a merge waits (disk space)
+}
+
+message ListSkippedRequest {
+  string bucket = 1;
+  string reason = 2;               // only this reason
+  bool retry_only = 3;             // only objects to send again (see retry)
+  string after = 4;
+  int32 limit = 5;
+}
+
+message SkippedObject {
+  string key = 1;
+  string reason = 2;
+}
+
+message ListSkippedResponse {
+  repeated SkippedObject objects = 1; // in key order
+  bool truncated = 2;
 }
 
 message IndexStatusResponse {
@@ -196,4 +236,5 @@ service Plugin {
   rpc SearchText(SearchTextRequest) returns (SearchTextResponse);
   rpc IndexStatus(IndexStatusRequest) returns (IndexStatusResponse);
   rpc DropIndex(DropIndexRequest) returns (DropIndexResponse);
+  rpc ListSkipped(ListSkippedRequest) returns (ListSkippedResponse);
 }

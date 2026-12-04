@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/paps-jp/pinion/plugins/search-text/extract"
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
@@ -54,7 +55,30 @@ type Backfill struct {
 // Match is an object whose indexed contents hold a term.
 type Match struct {
 	Key, VersionID, ETag string
-	Field                extract.Field
+	// Field is the heaviest field the term appears in (checked against the
+	// stored text when there is one, else where all its N-grams appear).
+	Field    extract.Field
+	Modified int64
+	// Verified: the term was found in the stored text. Boundary: one of
+	// its occurrences does not cut a word.
+	Verified, Boundary bool
+}
+
+// SearchOptions controls a search.
+type SearchOptions struct {
+	// Verify drops candidates whose stored text does not hold the term
+	// (documents without a stored text, or whose text was cut, are kept).
+	Verify bool
+	// Relevance orders by field, then boundary, then newest, then key
+	// (default: key order).
+	Relevance bool
+}
+
+// ApplyOptions controls indexing.
+type ApplyOptions struct {
+	// NoText does not keep the extracted text: no checks against the text
+	// and no snippets for these documents, a smaller index.
+	NoText bool
 }
 
 // ErrNoTerm reports a term without searchable tokens.
@@ -100,7 +124,9 @@ type Bucket struct {
 	seq     uint64 // the next segment number
 	closed  bool
 	merging bool
-	mergeWG sync.WaitGroup
+	// mergeNote explains why a merge waits.
+	mergeNote string
+	mergeWG   sync.WaitGroup
 
 	cacheMu sync.Mutex
 	cache   map[string]cached
@@ -238,6 +264,10 @@ func (b *Bucket) writeManifest(m manifest) error {
 // until it changes, so it cannot hold up the objects behind it.
 const ReasonExtractFailed = "extract-failed"
 
+// Extractor takes the text out of an object (the plugin sets it to a
+// sandbox that reads complex formats in a worker process).
+var Extractor = extract.Extract
+
 type tf struct {
 	field uint8
 	count uint16
@@ -245,19 +275,19 @@ type tf struct {
 
 // tokenize extracts an object's text and returns its tokens, or the reason
 // it is skipped. A panic while extracting skips the object.
-func tokenize(it Item) (toks map[ngram.Token]tf, reason string) {
+func tokenize(it Item) (toks map[ngram.Token]tf, texts []extract.Text, reason string) {
 	defer func() {
 		if recover() != nil {
-			toks, reason = nil, ReasonExtractFailed
+			toks, texts, reason = nil, nil, ReasonExtractFailed
 		}
 	}()
-	texts, err := extract.Extract(it.ContentType, it.Key, it.Body)
+	texts, err := Extractor(it.ContentType, it.Key, it.Body)
 	var se *extract.SkipError
 	if errors.As(err, &se) {
-		return nil, se.Reason
+		return nil, nil, se.Reason
 	}
 	if err != nil {
-		return nil, ReasonExtractFailed
+		return nil, nil, ReasonExtractFailed
 	}
 	toks = map[ngram.Token]tf{}
 	for _, t := range texts {
@@ -272,13 +302,32 @@ func tokenize(it Item) (toks map[ngram.Token]tf, reason string) {
 		})
 	}
 	if len(toks) == 0 {
-		return nil, extract.ReasonEmpty
+		return nil, nil, extract.ReasonEmpty
 	}
-	return toks, ""
+	return toks, texts, ""
+}
+
+// keepTexts cuts texts to MaxStoredText bytes in all (at a character
+// boundary); it reports whether it cut.
+func keepTexts(ts []extract.Text) ([]extract.Text, bool) {
+	left := MaxStoredText
+	for i, t := range ts {
+		if len(t.S) <= left {
+			left -= len(t.S)
+			continue
+		}
+		cut := t.S[:left]
+		for len(cut) > 0 && !utf8.ValidString(cut) {
+			cut = cut[:len(cut)-1]
+		}
+		out := append(append([]extract.Text(nil), ts[:i]...), extract.Text{Field: t.Field, S: cut})
+		return out, true
+	}
+	return ts, false
 }
 
 // build turns items into the documents and sorted rows of a segment.
-func build(items []Item) ([]Doc, []Row) {
+func build(items []Item, o ApplyOptions) ([]Doc, []Row) {
 	last := map[string]int{}
 	for i, it := range items {
 		last[it.Key] = i
@@ -292,17 +341,21 @@ func build(items []Item) ([]Doc, []Row) {
 	var rows []Row
 	for _, i := range idx {
 		it := items[i]
-		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size}
+		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size, Extractor: extract.Version}
 		switch {
 		case it.Removed:
 			d.Kind = KindRemoved
 		case it.Skipped != "":
 			d.Kind, d.Reason = KindSkipped, it.Skipped
 		default:
-			toks, reason := tokenize(it)
+			toks, texts, reason := tokenize(it)
 			if reason != "" {
 				d.Kind, d.Reason = KindSkipped, reason
 				break
+			}
+			if !o.NoText {
+				kept, cut := keepTexts(texts)
+				d.rec, d.TextCut = encodeTexts(kept), cut
 			}
 			doc := uint32(len(docs))
 			for tok, e := range toks {
@@ -325,6 +378,11 @@ func (b *Bucket) day() string { return b.now().UTC().Format(time.DateOnly) }
 // Apply indexes items (a later item for the same key wins) and stores the
 // backfill progress with them.
 func (b *Bucket) Apply(items []Item, bf *Backfill) error {
+	return b.ApplyWith(items, bf, ApplyOptions{})
+}
+
+// ApplyWith is Apply with options.
+func (b *Bucket) ApplyWith(items []Item, bf *Backfill, o ApplyOptions) error {
 	b.write.Lock()
 	defer b.write.Unlock()
 	if b.isClosed() {
@@ -333,7 +391,7 @@ func (b *Bucket) Apply(items []Item, bf *Backfill) error {
 	var seg *segment
 	var meta segMeta
 	if len(items) > 0 {
-		docs, rows := build(items)
+		docs, rows := build(items, o)
 		seq := b.allocSeq()
 		meta = segMeta{File: fmt.Sprintf("seg-%016x.ngp", seq), Level: 0, Day: b.day(), Docs: len(docs)}
 		path := filepath.Join(b.dir, meta.File)
@@ -422,15 +480,20 @@ func (b *Bucket) isClosed() bool {
 
 // Search returns the live documents holding term, in key order.
 func (b *Bucket) Search(term string) ([]Match, error) {
+	return b.SearchWith(term, SearchOptions{})
+}
+
+// SearchWith returns the live documents holding term.
+func (b *Bucket) SearchWith(term string, o SearchOptions) ([]Match, error) {
 	toks := ngram.Query(term)
 	if len(toks) == 0 {
 		return nil, ErrNoTerm
 	}
-	return b.search(toks)
+	return b.search(toks, ngram.Squeeze(term), o)
 }
 
-func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
-	ck := fmt.Sprint(toks)
+func (b *Bucket) search(toks []ngram.Token, sq string, o SearchOptions) ([]Match, error) {
+	ck := fmt.Sprint(toks, o.Verify, o.Relevance, sq)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	b.cacheMu.Lock()
@@ -454,10 +517,25 @@ func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
 			if l := b.live[e.Key]; l.seg != s || l.doc != d {
 				continue // a newer entry hides it
 			}
-			out = append(out, Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i])})
+			m := Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i]), Modified: e.Modified}
+			if o.Verify || o.Relevance {
+				keep, err := check(s, d, sq, &m)
+				if err != nil {
+					go b.damaged(err)
+					return nil, err
+				}
+				if !keep && o.Verify {
+					continue
+				}
+			}
+			out = append(out, m)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if o.Relevance {
+		sort.Slice(out, func(i, j int) bool { return better(&out[i], &out[j]) })
+	} else {
+		sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	}
 	if len(out) <= 100_000 {
 		b.cacheMu.Lock()
 		if b.cache == nil || len(b.cache) >= 16 {
@@ -465,6 +543,104 @@ func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
 		}
 		b.cache[ck] = cached{b.gen, out}
 		b.cacheMu.Unlock()
+	}
+	return out, nil
+}
+
+// maxHits bounds the occurrences looked at in one field.
+const maxHits = 64
+
+// check looks for the squeezed term in the stored text of document d and
+// sets m's Verified, Boundary and Field. It reports false when the text
+// does not hold the term (a missing or cut text keeps the candidate).
+func check(s *segment, d uint32, sq string, m *Match) (bool, error) {
+	texts, cut, err := s.text(d)
+	if err != nil {
+		return false, err
+	}
+	if texts == nil {
+		return true, nil
+	}
+	found := false
+	var field extract.Field
+	for _, t := range texts {
+		hits := ngram.Analyze(t.S).Find(sq, maxHits)
+		if len(hits) == 0 {
+			continue
+		}
+		if !found || t.Field > field {
+			field = t.Field
+		}
+		found = true
+		for _, h := range hits {
+			if h.Boundary {
+				m.Boundary = true
+				break
+			}
+		}
+	}
+	if !found {
+		return cut, nil
+	}
+	m.Verified, m.Field = true, field
+	return true, nil
+}
+
+// better orders by relevance: heavier field, then a word boundary, then
+// newer, then key.
+func better(a, c *Match) bool {
+	if a.Field != c.Field {
+		return a.Field > c.Field
+	}
+	if a.Boundary != c.Boundary {
+		return a.Boundary
+	}
+	if a.Modified != c.Modified {
+		return a.Modified > c.Modified
+	}
+	return a.Key < c.Key
+}
+
+// Snippet is the text around a term.
+type Snippet struct {
+	Field extract.Field
+	Parts []ngram.Part
+}
+
+// Snippets cuts, for each key, the text around the first occurrence of
+// term in the heaviest field that holds it (context characters on each
+// side). Keys without a stored text, or whose text does not hold the
+// term, get none.
+func (b *Bucket) Snippets(keys []string, term string, context int) (map[string]Snippet, error) {
+	sq := ngram.Squeeze(term)
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := map[string]Snippet{}
+	for _, k := range keys {
+		l, ok := b.live[k]
+		if !ok || l.seg.docs[l.doc].Kind != KindDoc {
+			continue
+		}
+		texts, _, err := l.seg.text(l.doc)
+		if err != nil {
+			go b.damaged(err)
+			return nil, err
+		}
+		var best *Snippet
+		for _, t := range texts {
+			if best != nil && t.Field <= best.Field {
+				continue
+			}
+			a := ngram.Analyze(t.S)
+			hits := a.Find(sq, maxHits)
+			if len(hits) == 0 {
+				continue
+			}
+			best = &Snippet{Field: t.Field, Parts: a.Snippet(hits, 0, context)}
+		}
+		if best != nil {
+			out[k] = *best
+		}
 	}
 	return out, nil
 }
@@ -482,8 +658,7 @@ func (b *Bucket) damaged(err error) {
 	b.log.Warn("text index damaged; rebuilding it", "bucket", b.name, "err", err)
 	for _, s := range b.segs {
 		s.close()
-		blockCache.forget(s)
-		groupCache.forget(s)
+		forgetCaches(s)
 	}
 	b.reset()
 	if err := b.startOver(); err != nil {
@@ -500,6 +675,11 @@ type Status struct {
 	Updated       int64
 	DiskBytes     int64
 	Segments      int
+	// Retry counts skipped objects the current extractors may handle
+	// (skipped by an older version for a retryable reason).
+	Retry int64
+	// MergeNote explains a merge that waits (for example for disk space).
+	MergeNote string
 }
 
 // Status returns the state of the index.
@@ -514,7 +694,47 @@ func (b *Bucket) Status() Status {
 	for _, s := range b.segs {
 		st.DiskBytes += s.size
 	}
+	for _, l := range b.live {
+		if d := &l.seg.docs[l.doc]; retry(d) {
+			st.Retry++
+		}
+	}
+	st.MergeNote = b.mergeNote
 	return st
+}
+
+// retry reports a skipped entry the current extractors may handle.
+func retry(d *Doc) bool {
+	return d.Kind == KindSkipped && d.Extractor < extract.Version && extract.Retryable(d.Reason)
+}
+
+// SkippedItem is an object that is not indexed.
+type SkippedItem struct {
+	Key, Reason string
+}
+
+// ListSkipped lists, in key order after the key after, the objects not
+// indexed (only for reason, when set; only those the current extractors
+// may handle, with retryOnly).
+func (b *Bucket) ListSkipped(reason string, retryOnly bool, after string, limit int) ([]SkippedItem, bool) {
+	b.mu.RLock()
+	var out []SkippedItem
+	for k, l := range b.live {
+		d := &l.seg.docs[l.doc]
+		if d.Kind != KindSkipped || k <= after || reason != "" && d.Reason != reason || retryOnly && !retry(d) {
+			continue
+		}
+		out = append(out, SkippedItem{k, d.Reason})
+	}
+	b.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if limit <= 0 {
+		limit = 1000
+	}
+	if len(out) > limit {
+		return out[:limit], true
+	}
+	return out, false
 }
 
 // close closes the segments; the bucket cannot be used afterwards. A
@@ -534,8 +754,7 @@ func (b *Bucket) close() {
 	defer b.mu.Unlock()
 	for _, s := range b.segs {
 		s.close()
-		blockCache.forget(s)
-		groupCache.forget(s)
+		forgetCaches(s)
 	}
 	b.segs = nil
 }
@@ -546,6 +765,14 @@ func (b *Bucket) close() {
 // more segments of the same day, when the day is over or there are
 // mergeAt of them (b.mu held), or nil.
 func (b *Bucket) mergeRun() []int {
+	r, _ := b.nextRun()
+	return r
+}
+
+// nextRun returns the next run to merge and the Day of its result: the
+// segments of a day (level 1), or the day segments of a month that is
+// over (level 2, Day "YYYY-MM").
+func (b *Bucket) nextRun() ([]int, string) {
 	today := b.day()
 	ss := b.man.Segments
 	for i := 0; i < len(ss); {
@@ -554,11 +781,23 @@ func (b *Bucket) mergeRun() []int {
 			j++
 		}
 		if n := j - i; n >= 2 && (ss[i].Day < today || n >= mergeAt) {
-			return []int{i, j}
+			return []int{i, j}, ss[i].Day
 		}
 		i = j
 	}
-	return nil
+	month := today[:7]
+	for i := 0; i < len(ss); {
+		m := ss[i].Day[:min(7, len(ss[i].Day))]
+		j := i + 1
+		for j < len(ss) && ss[j].Day[:min(7, len(ss[j].Day))] == m && ss[j].Level >= 1 {
+			j++
+		}
+		if j-i >= 2 && ss[i].Level >= 1 && m < month {
+			return []int{i, j}, m
+		}
+		i = j
+	}
+	return nil, ""
 }
 
 func (b *Bucket) mergeLoop() {
@@ -598,7 +837,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.mergeMu.Lock()
 	defer b.mergeMu.Unlock()
 	b.mu.Lock()
-	run := b.mergeRun()
+	run, day := b.nextRun()
 	if run == nil || b.closed {
 		b.mu.Unlock()
 		return false, nil
@@ -606,7 +845,20 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	i, j := run[0], run[1]
 	ins := append([]*segment(nil), b.segs[i:j]...)
 	first := i == 0 // nothing older: removals need not be kept
-	day := b.man.Segments[i].Day
+	level := 1
+	if len(day) == 7 {
+		level = 2 // a month
+	}
+	var need int64
+	for _, s := range ins {
+		need += s.size
+	}
+	if free, ok := freeSpace(b.dir); ok && free < need+need/4 {
+		b.mergeNote = fmt.Sprintf("a merge waits for disk space: %d bytes free, about %d needed", free, need+need/4)
+		b.mu.Unlock()
+		return false, nil
+	}
+	b.mergeNote = ""
 	seq := b.seq
 	b.seq++
 	// Keep, of the run's entries, the live ones.
@@ -662,7 +914,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		return false, err
 	}
 	m := b.man
-	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: 1, Day: day, Docs: len(docs)}), m.Segments[at+len(ins):]...)
+	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: level, Day: day, Docs: len(docs)}), m.Segments[at+len(ins):]...)
 	m.NextSeq = b.seq
 	if err := b.writeManifest(m); err != nil {
 		out.close()
@@ -689,8 +941,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.gen++
 	for _, s := range ins {
 		s.close()
-		blockCache.forget(s)
-		groupCache.forget(s)
+		forgetCaches(s)
 		os.Remove(s.path)
 	}
 	return true, nil

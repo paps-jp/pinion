@@ -17,13 +17,19 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/paps-jp/pinion/plugins/search-text/extract"
 	"github.com/paps-jp/pinion/plugins/search-text/ngram"
 )
 
-// A segment file (.ngp, format version 1):
+// A segment file (.ngp, format version 2; version 1 is read too):
 //
 //	header   "PNGP" uint32(version) uint64(0)
-//	chunks   document table, DocChunk documents per deflated chunk
+//	texts    (version 2) the extracted text of the documents, about
+//	         textBlockSize per deflated block: per document uvarint(number
+//	         of fields), then byte(field) uvarint(length) UTF-8 ...
+//	chunks   document table, DocChunk documents per deflated chunk; version
+//	         2 adds the text's block (1-based, 0 for none), offset, length
+//	         and whether it was cut
 //	groups   token directory, GroupTokens tokens per deflated group:
 //	         uvarint(token - previous token) uvarint(rows) ...
 //	blocks   rows, BlockRows per deflated block, sorted by token then
@@ -39,7 +45,12 @@ import (
 const (
 	headerMagic   = "PNGP"
 	trailerMagic  = "PNGPEND1"
-	formatVersion = 1
+	formatVersion = 2
+	// textBlockSize is the raw size a text block is filled to.
+	textBlockSize = 256 << 10
+	// MaxStoredText bounds the text kept of one document; a longer text is
+	// cut (matches after the cut cannot be checked).
+	MaxStoredText = 1 << 20
 	trailerLen    = 24
 	// BlockRows is the number of rows in a block.
 	BlockRows = 65536
@@ -72,6 +83,15 @@ type Doc struct {
 	Modified, Size       int64
 	Kind                 DocKind
 	Reason               string
+	// The stored text (format version 2): TextBlock is 1-based, 0 when the
+	// document has none; TextCut when it was cut at MaxStoredText.
+	TextBlock, TextOff, TextLen uint32
+	TextCut                     bool
+	// Extractor is the version of the extractors that made the entry (1
+	// for format version 1).
+	Extractor uint32
+
+	rec []byte // the text record to write (build)
 }
 
 // Row is one token of one document.
@@ -116,6 +136,8 @@ type writer struct {
 	chunks []chunkMeta
 	groups []groupMeta
 	blocks []blockMeta
+	texts  []chunkMeta
+	tbuf   []byte // the text block being filled
 	ndocs  uint32
 	rows   uint64
 	ntoks  uint64
@@ -178,8 +200,37 @@ func putString(b []byte, s string) []byte {
 	return append(b, s...)
 }
 
-// docs writes the document table; call it once, before the rows.
+// text stores a document's text record; call it before docs.
+func (w *writer) text(d *Doc, rec []byte, cut bool) error {
+	if len(w.tbuf) > 0 && len(w.tbuf)+len(rec) > textBlockSize {
+		if err := w.flushText(); err != nil {
+			return err
+		}
+	}
+	d.TextBlock, d.TextOff, d.TextLen, d.TextCut = uint32(len(w.texts)+1), uint32(len(w.tbuf)), uint32(len(rec)), cut
+	w.tbuf = append(w.tbuf, rec...)
+	return nil
+}
+
+func (w *writer) flushText() error {
+	if len(w.tbuf) == 0 {
+		return nil
+	}
+	off, l, c, err := w.part(w.tbuf)
+	if err != nil {
+		return err
+	}
+	w.texts = append(w.texts, chunkMeta{off, l, c, 0})
+	w.tbuf = w.tbuf[:0]
+	return nil
+}
+
+// docs writes the document table; call it once, after the texts and
+// before the rows.
 func (w *writer) docs(ds []Doc) error {
+	if err := w.flushText(); err != nil {
+		return err
+	}
 	for i := 0; i < len(ds); i += DocChunk {
 		var raw []byte
 		end := min(i+DocChunk, len(ds))
@@ -191,6 +242,15 @@ func (w *writer) docs(ds []Doc) error {
 			raw = binary.AppendVarint(raw, d.Modified)
 			raw = binary.AppendVarint(raw, d.Size)
 			raw = putString(raw, d.Reason)
+			raw = binary.AppendUvarint(raw, uint64(d.TextBlock))
+			raw = binary.AppendUvarint(raw, uint64(d.TextOff))
+			raw = binary.AppendUvarint(raw, uint64(d.TextLen))
+			if d.TextCut {
+				raw = append(raw, 1)
+			} else {
+				raw = append(raw, 0)
+			}
+			raw = binary.AppendUvarint(raw, uint64(d.Extractor))
 		}
 		off, l, c, err := w.part(raw)
 		if err != nil {
@@ -328,6 +388,12 @@ func (w *writer) finish() error {
 			u(uint64(b.firstDoc))
 			u(uint64(b.n))
 		}
+		u(uint64(len(w.texts)))
+		for _, c := range w.texts {
+			u(uint64(c.off))
+			u(uint64(c.len))
+			u(uint64(c.crc))
+		}
 		off := w.off
 		if err := w.write(ft); err != nil {
 			return err
@@ -363,6 +429,14 @@ func writeSegment(path string, docs []Doc, rows []Row) error {
 	if err != nil {
 		return err
 	}
+	for i := range docs {
+		if docs[i].rec != nil {
+			if err := w.text(&docs[i], docs[i].rec, docs[i].TextCut); err != nil {
+				w.abort()
+				return err
+			}
+		}
+	}
 	if err := w.docs(docs); err != nil {
 		w.abort()
 		return err
@@ -380,15 +454,17 @@ func writeSegment(path string, docs []Doc, rows []Row) error {
 
 // segment is an open segment file.
 type segment struct {
-	path   string
-	f      io.ReaderAt
-	closer io.Closer
-	closed atomic.Bool
-	size   int64
-	docs   []Doc
-	groups []groupMeta
-	blocks []blockMeta
-	nrows  uint64
+	path    string
+	f       io.ReaderAt
+	closer  io.Closer
+	closed  atomic.Bool
+	size    int64
+	docs    []Doc
+	groups  []groupMeta
+	blocks  []blockMeta
+	texts   []chunkMeta
+	nrows   uint64
+	version uint32
 }
 
 func corrupt(path, what string) error {
@@ -425,8 +501,9 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 	if string(h[:4]) != headerMagic {
 		return nil, corrupt(path, "not a segment")
 	}
-	if v := binary.LittleEndian.Uint32(h[4:]); v != formatVersion {
-		return nil, corrupt(path, fmt.Sprintf("format version %d (this release reads %d)", v, formatVersion))
+	version := binary.LittleEndian.Uint32(h[4:])
+	if version < 1 || version > formatVersion {
+		return nil, corrupt(path, fmt.Sprintf("format version %d (this release reads 1 to %d)", version, formatVersion))
 	}
 	var tr [trailerLen]byte
 	if _, err := f.ReadAt(tr[:], size-trailerLen); err != nil {
@@ -446,7 +523,7 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 	if crc32.Checksum(ft, castagnoli) != binary.LittleEndian.Uint32(tr[12:]) {
 		return nil, corrupt(path, "footer checksum")
 	}
-	s := &segment{path: path, f: f, size: size}
+	s := &segment{path: path, f: f, size: size, version: version}
 	bad := false
 	u := func() uint64 {
 		v, n := binary.Uvarint(ft)
@@ -457,7 +534,7 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 		ft = ft[n:]
 		return v
 	}
-	if u() != formatVersion {
+	if u() != uint64(version) {
 		return nil, corrupt(path, "footer version")
 	}
 	ndocs := u()
@@ -487,6 +564,21 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 	for i := range s.blocks {
 		s.blocks[i] = blockMeta{off: int64(u()), len: uint32(u()), crc: uint32(u()), firstTok: u(), firstDoc: uint32(u()), n: uint32(u())}
 	}
+	if version >= 2 {
+		nt := u()
+		if bad || nt > uint64(len(ft)) {
+			return nil, corrupt(path, "footer")
+		}
+		s.texts = make([]chunkMeta, nt)
+		for i := range s.texts {
+			s.texts[i] = chunkMeta{off: int64(u()), len: uint32(u()), crc: uint32(u())}
+		}
+		for _, c := range s.texts {
+			if c.off < 16 || c.off+int64(c.len) > foff {
+				return nil, corrupt(path, "text table")
+			}
+		}
+	}
 	if bad {
 		return nil, corrupt(path, "footer")
 	}
@@ -514,7 +606,7 @@ func readSegment(path string, f io.ReaderAt, size int64) (*segment, error) {
 		}
 		for k := uint32(0); k < c.n; k++ {
 			var d Doc
-			if raw, err = decodeDoc(raw, &d); err != nil {
+			if raw, err = decodeDoc(raw, &d, version); err != nil || d.TextBlock > uint32(len(s.texts)) {
 				return nil, corrupt(path, "document table")
 			}
 			s.docs = append(s.docs, d)
@@ -534,7 +626,7 @@ func getString(b []byte) (string, []byte, error) {
 	return string(b[n : n+int(l)]), b[n+int(l):], nil
 }
 
-func decodeDoc(b []byte, d *Doc) ([]byte, error) {
+func decodeDoc(b []byte, d *Doc, version uint32) ([]byte, error) {
 	if len(b) == 0 {
 		return nil, io.ErrUnexpectedEOF
 	}
@@ -562,8 +654,101 @@ func decodeDoc(b []byte, d *Doc) ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	b = b[n:]
-	d.Reason, b, err = getString(b)
-	return b, err
+	if d.Reason, b, err = getString(b); err != nil || version < 2 {
+		d.Extractor = 1
+		return b, err
+	}
+	var v [3]uint64
+	for i := range v {
+		if v[i], n = binary.Uvarint(b); n <= 0 || v[i] > 1<<32-1 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		b = b[n:]
+	}
+	if len(b) == 0 || b[0] > 1 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	d.TextBlock, d.TextOff, d.TextLen, d.TextCut = uint32(v[0]), uint32(v[1]), uint32(v[2]), b[0] == 1
+	b = b[1:]
+	x, n := binary.Uvarint(b)
+	if n <= 0 || x > 1<<32-1 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	d.Extractor = uint32(x)
+	return b[n:], nil
+}
+
+// encodeTexts encodes a document's text record.
+func encodeTexts(ts []extract.Text) []byte {
+	var b []byte
+	b = binary.AppendUvarint(b, uint64(len(ts)))
+	for _, t := range ts {
+		b = append(b, byte(t.Field))
+		b = putString(b, t.S)
+	}
+	return b
+}
+
+func decodeTexts(b []byte) ([]extract.Text, error) {
+	n, k := binary.Uvarint(b)
+	if k <= 0 || n > uint64(len(b)) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	b = b[k:]
+	out := make([]extract.Text, 0, n)
+	for i := uint64(0); i < n; i++ {
+		if len(b) == 0 || b[0] >= byte(extract.NumFields) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		f := extract.Field(b[0])
+		s, rest, err := getString(b[1:])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extract.Text{Field: f, S: s})
+		b = rest
+	}
+	return out, nil
+}
+
+// textRecord returns the raw text record of document d (nil when it has
+// none) and whether it was cut.
+func (s *segment) textRecord(d uint32) ([]byte, bool, error) {
+	e := &s.docs[d]
+	if e.TextBlock == 0 {
+		return nil, false, nil
+	}
+	i := int(e.TextBlock - 1)
+	var raw []byte
+	if v, ok := textCache.get(cacheKey{s, i}); ok {
+		raw = v.([]byte)
+	} else {
+		c := s.texts[i]
+		var err error
+		if raw, err = s.readPart(c.off, c.len, c.crc); err != nil {
+			return nil, false, err
+		}
+		textCache.put(cacheKey{s, i}, raw, len(raw))
+	}
+	end := uint64(e.TextOff) + uint64(e.TextLen)
+	if end > uint64(len(raw)) {
+		return nil, false, corrupt(s.path, "text range")
+	}
+	return raw[e.TextOff:end], e.TextCut, nil
+}
+
+// text returns the stored text of document d (nil when it has none) and
+// whether it was cut.
+func (s *segment) text(d uint32) ([]extract.Text, bool, error) {
+	rec, cut, err := s.textRecord(d)
+	if err != nil || rec == nil {
+		return nil, cut, err
+	}
+	ts, err := decodeTexts(rec)
+	if err != nil {
+		return nil, false, corrupt(s.path, "text record")
+	}
+	return ts, cut, nil
 }
 
 // maxPart bounds the inflated size of one part (a block is at most
@@ -868,6 +1053,7 @@ func newLRU(max int) *lru {
 var (
 	blockCache = newLRU(256 << 20)
 	groupCache = newLRU(64 << 20)
+	textCache  = newLRU(64 << 20)
 )
 
 func (c *lru) get(k cacheKey) (any, bool) {
@@ -1019,6 +1205,23 @@ func mergeSegments(path string, ins []*segment, keep [][]int32, docs []Doc) erro
 		w.abort()
 		return err
 	}
+	for k, s := range ins {
+		for d, nd := range keep[k] {
+			if nd < 0 {
+				continue
+			}
+			docs[nd].TextBlock, docs[nd].TextOff, docs[nd].TextLen = 0, 0, 0
+			rec, cut, err := s.textRecord(uint32(d))
+			if err != nil {
+				return fail(err)
+			}
+			if rec != nil {
+				if err := w.text(&docs[nd], rec, cut); err != nil {
+					return fail(err)
+				}
+			}
+		}
+	}
 	if err := w.docs(docs); err != nil {
 		return fail(err)
 	}
@@ -1058,4 +1261,11 @@ func mergeSegments(path string, ins []*segment, keep [][]int32, docs []Doc) erro
 		}
 	}
 	return w.finish()
+}
+
+// forgetCaches drops the cached parts of a closed segment.
+func forgetCaches(s *segment) {
+	blockCache.forget(s)
+	groupCache.forget(s)
+	textCache.forget(s)
 }

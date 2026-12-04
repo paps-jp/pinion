@@ -64,10 +64,41 @@ func (n *naive) search(term string, toks []ngram.Token) []Match {
 			field = min(field, best[t])
 		}
 		if ok {
-			out = append(out, Match{Key: k, VersionID: it.VersionID, ETag: it.ETag, Field: extract.Field(field)})
+			out = append(out, Match{Key: k, VersionID: it.VersionID, ETag: it.ETag, Field: extract.Field(field), Modified: it.Modified})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// verified keeps the N-gram matches whose text holds the term, with the
+// heaviest such field and the boundary flag, ordered by relevance.
+func (n *naive) verified(term string, ms []Match) []Match {
+	sq := ngram.Squeeze(term)
+	var out []Match
+	for _, m := range ms {
+		it := n.objs[m.Key]
+		texts, _ := extract.Extract(it.ContentType, it.Key, it.Body)
+		found := false
+		for _, t := range texts {
+			hits := ngram.Analyze(t.S).Find(sq, maxHits)
+			if len(hits) == 0 {
+				continue
+			}
+			if !found || t.Field > m.Field {
+				m.Field = t.Field
+			}
+			found = true
+			for _, h := range hits {
+				m.Boundary = m.Boundary || h.Boundary
+			}
+		}
+		if found {
+			m.Verified, m.Modified = true, it.Modified
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return better(&out[i], &out[j]) })
 	return out
 }
 
@@ -209,12 +240,20 @@ func TestMatchesNaive(t *testing.T) {
 						t.Fatalf("step %d, term %q:\n got %v\nwant %v", step, term, got, want)
 					}
 					// Every token of the term finds the same objects and fields.
-					all, err := b.search(ngram.QueryAll(term))
+					all, err := b.search(ngram.QueryAll(term), ngram.Squeeze(term), SearchOptions{})
 					if err != nil {
 						t.Fatal(err)
 					}
 					if !slices.Equal(all, got) {
 						t.Fatalf("term %q: reduced tokens %v, all tokens %v", term, got, all)
+					}
+					// Checked against the text, by relevance.
+					vgot, err := b.SearchWith(term, SearchOptions{Verify: true, Relevance: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if vwant := ref.verified(term, want); !slices.Equal(vgot, vwant) {
+						t.Fatalf("step %d, term %q, verified:\n got %v\nwant %v", step, term, vgot, vwant)
 					}
 				}
 				st := b.Status()
@@ -381,7 +420,7 @@ func TestDrop(t *testing.T) {
 func FuzzSegment(f *testing.F) {
 	dir := f.TempDir()
 	path := filepath.Join(dir, "seed.ngp")
-	docs, rows := build([]Item{{Key: "a", ContentType: "text/plain", Body: []byte("請求書 invoice total")}, {Key: "b", Removed: true}})
+	docs, rows := build([]Item{{Key: "a", ContentType: "text/plain", Body: []byte("請求書 invoice total")}, {Key: "b", Removed: true}}, ApplyOptions{})
 	if err := writeSegment(path, docs, rows); err != nil {
 		f.Fatal(err)
 	}
@@ -393,8 +432,7 @@ func FuzzSegment(f *testing.F) {
 			return
 		}
 		defer s.close()
-		defer blockCache.forget(s)
-		defer groupCache.forget(s)
+		defer forgetCaches(s)
 		for _, term := range []string{"請求書", "invoice total", "zz"} {
 			s.match(ngram.Query(term))
 		}

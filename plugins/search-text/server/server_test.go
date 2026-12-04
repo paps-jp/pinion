@@ -67,3 +67,54 @@ func TestHandler(t *testing.T) {
 		t.Fatalf("after drop: %+v", st)
 	}
 }
+
+// Relevance order (heavier field, boundary, newer), offsets, checks against
+// the text and snippets.
+func TestHandlerRelevance(t *testing.T) {
+	s, err := index.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := &Handler{Store: s}
+	items := []plugin.IndexItem{
+		{Bucket: "bk", Key: "old-body.txt", ModifiedUnixNano: 1, ContentType: "text/plain", Body: []byte("本文に「請求書」とあります")},
+		{Bucket: "bk", Key: "new-body.txt", ModifiedUnixNano: 2, ContentType: "text/plain", Body: []byte("本文に「請求書」とあります")},
+		{Bucket: "bk", Key: "glued.txt", ModifiedUnixNano: 3, ContentType: "text/plain", Body: []byte("本文に請求書類とあります")},
+		{Bucket: "bk", Key: "title.html", ModifiedUnixNano: 0, ContentType: "text/html", Body: []byte("<title>請求書</title><p>x</p>")},
+		{Bucket: "bk", Key: "apart.txt", ModifiedUnixNano: 9, ContentType: "text/plain", Body: []byte("東京都と京都庁と都庁舎")},
+	}
+	if r := h.IndexObjects(&plugin.IndexRequest{Items: items}); r.Error != "" {
+		t.Fatal(r.Error)
+	}
+	r, err := h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Sort: "relevance", Verify: true, Snippets: true, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(keys(r)) != "[title.html new-body.txt]" || !r.Truncated || r.Candidates[0].Rank != 4 || !r.Candidates[1].Boundary {
+		t.Fatalf("page 1: %v %+v", keys(r), r.Candidates)
+	}
+	if sn := r.Candidates[1].Snippets; len(sn) != 1 || sn[0].Field != "body" || len(sn[0].Parts) != 3 || sn[0].Parts[1].Text != "請求書" || !sn[0].Parts[1].Hit {
+		t.Fatalf("snippet: %+v", sn)
+	}
+	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Sort: "relevance", Verify: true, Limit: 2, Offset: 2})
+	if fmt.Sprint(keys(r)) != "[old-body.txt glued.txt]" || r.Truncated || r.Candidates[1].Boundary {
+		t.Fatalf("page 2: %v", keys(r))
+	}
+	// Checked against the text, a document holding only the N-grams drops.
+	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "東京都庁舎"})
+	if len(r.Candidates) != 1 || r.Candidates[0].Verified {
+		t.Fatalf("N-grams only: %+v", r.Candidates)
+	}
+	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "東京都庁舎", Verify: true})
+	if len(r.Candidates) != 0 {
+		t.Fatalf("verified: %+v", r.Candidates)
+	}
+	// store_text=false keeps no text: the candidate is not dropped.
+	h.IndexObjects(&plugin.IndexRequest{Config: map[string]string{"store_text": "false"}, Items: []plugin.IndexItem{
+		{Bucket: "bk", Key: "apart.txt", ContentType: "text/plain", Body: []byte("東京都と京都庁と都庁舎")}}})
+	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "東京都庁舎", Verify: true})
+	if len(r.Candidates) != 1 || r.Candidates[0].Verified {
+		t.Fatalf("without text: %+v", r.Candidates)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -39,6 +40,11 @@ Usage:
   pinion search-text enable ALIAS/BUCKET [--yes]   index the bucket's contents (shows an estimate first)
   pinion search-text disable ALIAS/BUCKET          stop and drop the bucket's index
   pinion search-text status ALIAS[/BUCKET]         indexing progress
+  pinion search-text skipped ALIAS/BUCKET [--reason R]
+                                                   objects not indexed, and why
+  pinion search-text reindex ALIAS/BUCKET [--prefix P] [--yes]
+                                                   rebuild the index (the whole bucket: results are
+                                                   incomplete until it is done) or send a prefix again
 
 Then search with:  pinion search ALIAS/BUCKET 'text:WORD'
 `
@@ -94,6 +100,8 @@ func (a *App) run(args []string) error {
 	fs.SetOutput(io.Discard)
 	yes := fs.Bool("yes", false, "")
 	asJSON := fs.Bool("json", false, "")
+	prefix := fs.String("prefix", "", "")
+	reason := fs.String("reason", "", "")
 	// Flags may come after the target.
 	var pos []string
 	rest := args[1:]
@@ -154,6 +162,51 @@ func (a *App) run(args []string) error {
 			return err
 		}
 		return a.status(c, bucket)
+	case "skipped":
+		if bucket == "" {
+			return &usageError{"skipped takes ALIAS/BUCKET"}
+		}
+		c, err := a.client(alias)
+		if err != nil {
+			return err
+		}
+		return a.skipped(c, bucket, *reason)
+	case "reindex":
+		if bucket == "" {
+			return &usageError{"reindex takes ALIAS/BUCKET"}
+		}
+		c, err := a.client(alias)
+		if err != nil {
+			return err
+		}
+		if *prefix == "" && !*yes {
+			if !a.Interactive {
+				return &usageError{"pass --yes to rebuild the whole index (results are incomplete until it is done)"}
+			}
+			fmt.Fprint(a.Stdout, "Drop and rebuild the whole index of "+bucket+"? Results are incomplete until it is done. [y/N] ")
+			line, _ := bufio.NewReader(a.Stdin).ReadString('\n')
+			if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
+				fmt.Fprintln(a.Stdout, "Nothing changed.")
+				return nil
+			}
+		}
+		path := "/text-index/" + url.PathEscape(bucket) + "/reindex"
+		if *prefix != "" {
+			path += "?prefix=" + url.QueryEscape(*prefix)
+		}
+		var out map[string]any
+		if err := c.Do(a.Ctx, http.MethodPost, path, nil, &out); err != nil {
+			return err
+		}
+		if a.json() {
+			return json.NewEncoder(a.Stdout).Encode(out)
+		}
+		if *prefix != "" {
+			fmt.Fprintf(a.Stdout, "The objects of %s under %s are being sent again.\n", bucket, *prefix)
+		} else {
+			fmt.Fprintf(a.Stdout, "The index of %s is being rebuilt: pinion search-text status %s/%s\n", bucket, alias, bucket)
+		}
+		return nil
 	}
 	return &usageError{fmt.Sprintf("unknown command %q", args[0])}
 }
@@ -225,6 +278,49 @@ type bucketStatus struct {
 	BackfillDone bool             `json:"backfillDone"`
 	Updated      time.Time        `json:"updated"`
 	DiskBytes    int64            `json:"diskBytes"`
+	Progress     float64          `json:"progress"`
+	Retry        int64            `json:"retry"`
+	MergeNote    string           `json:"mergeNote"`
+}
+
+func (a *App) skipped(c *admin.Client, bucket, reason string) error {
+	after, n := "", 0
+	for {
+		q := url.Values{"limit": {"1000"}}
+		if reason != "" {
+			q.Set("reason", reason)
+		}
+		if after != "" {
+			q.Set("after", after)
+		}
+		var out struct {
+			Objects []struct {
+				Key    string `json:"key"`
+				Reason string `json:"reason"`
+			} `json:"objects"`
+			Truncated bool   `json:"truncated"`
+			Next      string `json:"next"`
+		}
+		if err := c.Do(a.Ctx, http.MethodGet, "/text-index/"+url.PathEscape(bucket)+"/skipped?"+q.Encode(), nil, &out); err != nil {
+			return err
+		}
+		for _, o := range out.Objects {
+			n++
+			if a.json() {
+				json.NewEncoder(a.Stdout).Encode(o)
+			} else {
+				fmt.Fprintf(a.Stdout, "%-22s %s\n", o.Reason, o.Key)
+			}
+		}
+		if !out.Truncated || out.Next == "" {
+			break
+		}
+		after = out.Next
+	}
+	if !a.json() {
+		fmt.Fprintf(a.Stderr, "%d object(s) not indexed\n", n)
+	}
+	return nil
 }
 
 func (a *App) status(c *admin.Client, bucket string) error {
@@ -259,7 +355,7 @@ func (a *App) status(c *admin.Client, bucket string) error {
 		case b.Enabled && b.BackfillDone:
 			state = "ready"
 		case b.Enabled:
-			state = "indexing"
+			state = fmt.Sprintf("indexing %d%%", int(b.Progress*100))
 		}
 		upd := "-"
 		if !b.Updated.IsZero() {
@@ -274,7 +370,14 @@ func (a *App) status(c *admin.Client, bucket string) error {
 			for r, n := range b.SkipReasons {
 				parts = append(parts, fmt.Sprintf("%s %d", r, n))
 			}
-			fmt.Fprintf(a.Stdout, "%s: not indexed: %s\n", b.Bucket, strings.Join(parts, ", "))
+			sort.Strings(parts)
+			fmt.Fprintf(a.Stdout, "%s: not indexed: %s (pinion search-text skipped ALIAS/%s)\n", b.Bucket, strings.Join(parts, ", "), b.Bucket)
+		}
+		if b.Retry > 0 {
+			fmt.Fprintf(a.Stdout, "%s: %d object(s) are being sent again to the newer extractors\n", b.Bucket, b.Retry)
+		}
+		if b.MergeNote != "" {
+			fmt.Fprintf(a.Stdout, "%s: %s\n", b.Bucket, b.MergeNote)
 		}
 	}
 	return nil

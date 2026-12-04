@@ -34,12 +34,35 @@ type SearchTextRequest struct {
 	After        string
 	Keys         []string
 	Config       map[string]string
+	// Verify drops candidates whose stored text does not hold the term;
+	// Snippets returns the text around it; Sort is "" (key order) or
+	// "relevance", which pages with Offset instead of After.
+	Verify, Snippets bool
+	Sort             string
+	Offset           int
+}
+
+// SnippetPart is a piece of a snippet; Hit marks the term.
+type SnippetPart struct {
+	Text string
+	Hit  bool
+}
+
+// Snippet is the text around a term in one field.
+type Snippet struct {
+	Field string
+	Parts []SnippetPart
 }
 
 // TextCandidate is an object whose indexed contents hold the term.
 type TextCandidate struct {
 	Key, VersionID, ETag string
 	Fields               []string
+	Boundary, Verified   bool
+	ModifiedUnixNano     int64
+	// Rank is the weight of the field (body 0 ... title 4).
+	Rank     int
+	Snippets []Snippet
 }
 
 // SearchTextResponse is SearchText's output.
@@ -68,6 +91,95 @@ type BucketIndexStatus struct {
 	BackfillDone    bool
 	UpdatedUnixNano int64
 	DiskBytes       int64
+	// Retry counts skipped objects the plugin's current extractors may
+	// handle (Pinion sends them again); MergeNote explains a waiting merge.
+	Retry            int64
+	ExtractorVersion int
+	MergeNote        string
+}
+
+// ListSkippedRequest is ListSkipped's input.
+type ListSkippedRequest struct {
+	Bucket, Reason string
+	RetryOnly      bool
+	After          string
+	Limit          int
+}
+
+// SkippedObject is an object that is not indexed.
+type SkippedObject struct{ Key, Reason string }
+
+// ListSkippedResponse is ListSkipped's output.
+type ListSkippedResponse struct {
+	Objects   []SkippedObject
+	Truncated bool
+}
+
+// Marshal encodes the message.
+func (r *ListSkippedRequest) Marshal() []byte {
+	e := proto.NewEncoder(32)
+	e.String(1, r.Bucket)
+	e.String(2, r.Reason)
+	e.Bool(3, r.RetryOnly)
+	e.String(4, r.After)
+	e.Int64(5, int64(r.Limit))
+	return e.Bytes()
+}
+
+// Unmarshal decodes the message.
+func (r *ListSkippedRequest) Unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			r.Bucket = f.String()
+		case 2:
+			r.Reason = f.String()
+		case 3:
+			r.RetryOnly = f.Bool()
+		case 4:
+			r.After = f.String()
+		case 5:
+			r.Limit = int(int32(f.U))
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *ListSkippedResponse) Marshal() []byte {
+	e := proto.NewEncoder(32 * (len(r.Objects) + 1))
+	for _, o := range r.Objects {
+		e.Message(1, func(x *proto.Encoder) {
+			x.String(1, o.Key)
+			x.String(2, o.Reason)
+		})
+	}
+	e.Bool(2, r.Truncated)
+	return e.Bytes()
+}
+
+// Unmarshal decodes the message.
+func (r *ListSkippedResponse) Unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			var o SkippedObject
+			err := proto.Decode(f.B, func(g proto.Field) error {
+				switch g.Num {
+				case 1:
+					o.Key = g.String()
+				case 2:
+					o.Reason = g.String()
+				}
+				return nil
+			})
+			r.Objects = append(r.Objects, o)
+			return err
+		case 2:
+			r.Truncated = f.Bool()
+		}
+		return nil
+	})
 }
 
 // IndexStatusResponse is IndexStatus' output.
@@ -188,6 +300,10 @@ func (r *SearchTextRequest) Marshal() []byte {
 		e.BytesAlways(5, []byte(k))
 	}
 	putMap(e, 6, r.Config)
+	e.Bool(7, r.Verify)
+	e.Bool(8, r.Snippets)
+	e.String(9, r.Sort)
+	e.Int64(10, int64(r.Offset))
 	return e.Bytes()
 }
 
@@ -207,6 +323,47 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.Keys = append(r.Keys, f.String())
 		case 6:
 			return getMapEntry(f.B, &r.Config)
+		case 7:
+			r.Verify = f.Bool()
+		case 8:
+			r.Snippets = f.Bool()
+		case 9:
+			r.Sort = f.String()
+		case 10:
+			r.Offset = int(int32(f.U))
+		}
+		return nil
+	})
+}
+
+func (sn *Snippet) marshal(e *proto.Encoder) {
+	e.String(1, sn.Field)
+	for _, p := range sn.Parts {
+		e.Message(2, func(x *proto.Encoder) {
+			x.String(1, p.Text)
+			x.Bool(2, p.Hit)
+		})
+	}
+}
+
+func (sn *Snippet) unmarshal(b []byte) error {
+	return proto.Decode(b, func(f proto.Field) error {
+		switch f.Num {
+		case 1:
+			sn.Field = f.String()
+		case 2:
+			var p SnippetPart
+			err := proto.Decode(f.B, func(g proto.Field) error {
+				switch g.Num {
+				case 1:
+					p.Text = g.String()
+				case 2:
+					p.Hit = g.Bool()
+				}
+				return nil
+			})
+			sn.Parts = append(sn.Parts, p)
+			return err
 		}
 		return nil
 	})
@@ -218,6 +375,13 @@ func (c *TextCandidate) marshal(e *proto.Encoder) {
 	e.String(3, c.ETag)
 	for _, f := range c.Fields {
 		e.BytesAlways(4, []byte(f))
+	}
+	e.Bool(5, c.Boundary)
+	e.Int64(6, c.ModifiedUnixNano)
+	e.Bool(7, c.Verified)
+	e.Int64(8, int64(c.Rank))
+	for i := range c.Snippets {
+		e.Message(9, c.Snippets[i].marshal)
 	}
 }
 
@@ -232,6 +396,20 @@ func (c *TextCandidate) unmarshal(b []byte) error {
 			c.ETag = f.String()
 		case 4:
 			c.Fields = append(c.Fields, f.String())
+		case 5:
+			c.Boundary = f.Bool()
+		case 6:
+			c.ModifiedUnixNano = f.Int64()
+		case 7:
+			c.Verified = f.Bool()
+		case 8:
+			c.Rank = int(int32(f.U))
+		case 9:
+			var sn Snippet
+			if err := sn.unmarshal(f.B); err != nil {
+				return err
+			}
+			c.Snippets = append(c.Snippets, sn)
 		}
 		return nil
 	})
@@ -301,6 +479,9 @@ func (s *BucketIndexStatus) marshal(e *proto.Encoder) {
 	e.Bool(6, s.BackfillDone)
 	e.Int64(7, s.UpdatedUnixNano)
 	e.Int64(8, s.DiskBytes)
+	e.Int64(9, s.Retry)
+	e.Int64(10, int64(s.ExtractorVersion))
+	e.String(11, s.MergeNote)
 }
 
 func (s *BucketIndexStatus) unmarshal(b []byte) error {
@@ -333,6 +514,12 @@ func (s *BucketIndexStatus) unmarshal(b []byte) error {
 			s.UpdatedUnixNano = f.Int64()
 		case 8:
 			s.DiskBytes = f.Int64()
+		case 9:
+			s.Retry = f.Int64()
+		case 10:
+			s.ExtractorVersion = int(int32(f.U))
+		case 11:
+			s.MergeNote = f.String()
 		}
 		return nil
 	})

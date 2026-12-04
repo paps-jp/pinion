@@ -74,50 +74,8 @@ func voiced(base rune, semi bool) rune {
 // Normalize returns the normalized characters of s: kept characters, and
 // separators as ' ' (and '\n' for line ends).
 func Normalize(s string) []rune {
-	out := make([]rune, 0, len(s)/2)
-	for _, r := range s {
-		switch {
-		case r >= 0xFF01 && r <= 0xFF5E: // full-width ASCII
-			r -= 0xFEE0
-		case r == 0x3000:
-			r = ' '
-		case r >= 0xFF66 && r <= 0xFF9D:
-			r = halfKana[r-0xFF66]
-		case r == 0xFF9E || r == 0x309B:
-			r = 0x3099
-		case r == 0xFF9F || r == 0x309C:
-			r = 0x309A
-		}
-		if (r == 0x3099 || r == 0x309A) && len(out) > 0 {
-			if v := voiced(out[len(out)-1], r == 0x309A); v != 0 {
-				out[len(out)-1] = v
-				continue
-			}
-		}
-		r = unicode.ToLower(r)
-		if r >= 0x30A1 && r <= 0x30F6 {
-			r -= 0x60 // katakana to hiragana
-		} else if r == 0x30FD || r == 0x30FE {
-			r -= 0x60
-		}
-		switch {
-		case r == '\n' || r == '\r' || r == '\v' || r == '\f' || r == 0x2028 || r == 0x2029:
-			if len(out) > 0 && out[len(out)-1] != hardSep {
-				if out[len(out)-1] == softSep {
-					out[len(out)-1] = hardSep
-				} else {
-					out = append(out, hardSep)
-				}
-			}
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r):
-			out = append(out, r)
-		default:
-			if len(out) > 0 && out[len(out)-1] != softSep && out[len(out)-1] != hardSep {
-				out = append(out, softSep)
-			}
-		}
-	}
-	return out
+	n, _ := normalize([]rune(s), false)
+	return n
 }
 
 // isWordRune reports a character of the scripts that separate words with

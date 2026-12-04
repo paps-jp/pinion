@@ -314,6 +314,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.search(w, r, id)
 	case res == "search" && name == "" && m == http.MethodPost:
 		return h.searchPost(w, r, id, body)
+	case res == "search" && name == "capabilities" && m == http.MethodGet:
+		return h.searchCapabilities(w, r, id)
 	case res == "text-index":
 		return h.textIndex(w, r, id, name)
 	case res == "users":

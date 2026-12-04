@@ -257,6 +257,16 @@ func Conformance(ctx context.Context, dir string, log *slog.Logger) ([]Result, e
 			}
 			return err
 		})
+		check("search/v1: lists the objects it did not index", func() error {
+			r, err := ts.ListSkipped(ctx, ListSkippedRequest{Bucket: bucket})
+			if err != nil {
+				return err
+			}
+			if len(r.Objects) != 1 || r.Objects[0].Key != "big.bin" || r.Objects[0].Reason != "too-large" {
+				return fmt.Errorf("want big.bin (too-large), got %+v", r.Objects)
+			}
+			return nil
+		})
 		check("search/v1: a refused term is not repeated in the error", func() error {
 			const odd = "x"
 			r, err := ts.Search(ctx, SearchTextRequest{Bucket: bucket, Term: odd})

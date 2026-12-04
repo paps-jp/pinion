@@ -188,12 +188,18 @@ func runSearch(a *App, args []string) error {
 	fl := newFlags()
 	limit := fl.String("limit", "100")
 	all := fl.Bool("all")
+	sortBy := fl.String("sort", "")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
 	}
 	if len(pos) < 1 {
 		return usagef("expected `pinion %s`", searchUsage)
+	}
+	switch *sortBy {
+	case "", "relevance", "key":
+	default:
+		return usagef("--sort must be relevance or key")
 	}
 	t, err := a.parseTarget(pos[0], true)
 	if err != nil {
@@ -210,7 +216,7 @@ func runSearch(a *App, args []string) error {
 	after, found, scanned := "", 0, 0
 	warned := false
 	for {
-		res, err := t.c.Search(a.Ctx, t.Bucket, query, n-found, after)
+		res, err := t.c.SearchSorted(a.Ctx, t.Bucket, query, n-found, after, *sortBy)
 		if err != nil {
 			return err
 		}
@@ -230,6 +236,17 @@ func runSearch(a *App, args []string) error {
 				in = "  (" + strings.Join(o.TextFields, ", ") + ")"
 			}
 			fmt.Fprintf(a.Stdout, "%s  %8s  %s/%s%s\n", o.Modified.Local().Format(time.DateTime), humanSize(o.Size), o.Bucket, o.Key, in)
+			for _, sn := range o.Snippets {
+				var b strings.Builder
+				for _, p := range sn.Parts {
+					if p.Hit {
+						b.WriteString("[" + p.Text + "]")
+					} else {
+						b.WriteString(p.Text)
+					}
+				}
+				fmt.Fprintf(a.Stdout, "    %s: %s\n", sn.Field, b.String())
+			}
 		}
 		if !res.Truncated || res.Next == "" || (!*all && found >= n) {
 			if !a.JSON {
@@ -248,7 +265,7 @@ func runSearch(a *App, args []string) error {
 	}
 }
 
-const searchUsage = `search ALIAS[/BUCKET] QUERY... [--limit 100] [--all]`
+const searchUsage = `search ALIAS[/BUCKET] QUERY... [--limit 100] [--all] [--sort relevance|key]`
 
 // runMCPToken creates temporary credentials for an AI client that speaks
 // MCP over HTTP (POST /pinion/mcp with Authorization: Bearer ...).

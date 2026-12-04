@@ -24,6 +24,7 @@ type SearchHandler interface {
 	SearchText(*SearchTextRequest) (*SearchTextResponse, error)
 	IndexStatus(*IndexStatusRequest) *IndexStatusResponse
 	DropIndex(*DropIndexRequest) *DropIndexResponse
+	ListSkipped(*ListSkippedRequest) *ListSkippedResponse
 }
 
 var searchHandler SearchHandler
@@ -57,19 +58,41 @@ type IndexRequest struct {
 type IndexResponse struct{ Error string }
 
 // SearchTextRequest asks for the objects of a bucket whose contents hold
-// Term, in key order after After (or among Keys when set).
+// Term, in key order after After (or among Keys when set). With Sort
+// "relevance" the order is the plugin's (heavier field, word boundary,
+// newer first) and Offset pages instead of After. Verify drops candidates
+// whose text does not hold the term; Snippets asks for the text around it.
 type SearchTextRequest struct {
-	Bucket, Term string
-	Limit        int
-	After        string
-	Keys         []string
-	Config       map[string]string
+	Bucket, Term     string
+	Limit            int
+	After            string
+	Keys             []string
+	Config           map[string]string
+	Verify, Snippets bool
+	Sort             string
+	Offset           int
+}
+
+// SnippetPart is a piece of a snippet; Hit marks the term.
+type SnippetPart struct {
+	Text string
+	Hit  bool
+}
+
+// Snippet is the text around a term in one field.
+type Snippet struct {
+	Field string
+	Parts []SnippetPart
 }
 
 // TextCandidate is an object whose indexed contents hold the term.
 type TextCandidate struct {
 	Key, VersionID, ETag string
 	Fields               []string
+	Boundary, Verified   bool
+	ModifiedUnixNano     int64
+	Rank                 int // of the field: body 0, alt 1, description 2, heading 3, title 4
+	Snippets             []Snippet
 }
 
 // SearchTextResponse lists candidates in key order. Error (which must not
@@ -99,6 +122,95 @@ type BucketIndexStatus struct {
 	BackfillDone    bool
 	UpdatedUnixNano int64
 	DiskBytes       int64
+	// Retry counts skipped objects the current extractors may handle:
+	// Pinion lists them with ListSkipped (RetryOnly) and sends them again.
+	Retry            int64
+	ExtractorVersion int
+	MergeNote        string // why a merge waits
+}
+
+// ListSkippedRequest lists objects not indexed, in key order after After.
+type ListSkippedRequest struct {
+	Bucket, Reason string
+	RetryOnly      bool
+	After          string
+	Limit          int
+}
+
+// SkippedObject is an object that is not indexed.
+type SkippedObject struct{ Key, Reason string }
+
+// ListSkippedResponse is a page of skipped objects.
+type ListSkippedResponse struct {
+	Objects   []SkippedObject
+	Truncated bool
+}
+
+// Marshal encodes the message.
+func (r *ListSkippedRequest) Marshal() []byte {
+	e := &encoder{}
+	e.str(1, r.Bucket)
+	e.str(2, r.Reason)
+	e.bool(3, r.RetryOnly)
+	e.str(4, r.After)
+	e.int(5, int64(r.Limit))
+	return e.b
+}
+
+// Unmarshal decodes the message.
+func (r *ListSkippedRequest) Unmarshal(b []byte) error {
+	return decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			r.Bucket = string(f.b)
+		case 2:
+			r.Reason = string(f.b)
+		case 3:
+			r.RetryOnly = f.u != 0
+		case 4:
+			r.After = string(f.b)
+		case 5:
+			r.Limit = int(int32(f.u))
+		}
+		return nil
+	})
+}
+
+// Marshal encodes the message.
+func (r *ListSkippedResponse) Marshal() []byte {
+	e := &encoder{}
+	for _, o := range r.Objects {
+		e.msg(1, func(x *encoder) {
+			x.str(1, o.Key)
+			x.str(2, o.Reason)
+		})
+	}
+	e.bool(2, r.Truncated)
+	return e.b
+}
+
+// Unmarshal decodes the message.
+func (r *ListSkippedResponse) Unmarshal(b []byte) error {
+	return decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			var o SkippedObject
+			err := decode(f.b, func(g field) error {
+				switch g.num {
+				case 1:
+					o.Key = string(g.b)
+				case 2:
+					o.Reason = string(g.b)
+				}
+				return nil
+			})
+			r.Objects = append(r.Objects, o)
+			return err
+		case 2:
+			r.Truncated = f.u != 0
+		}
+		return nil
+	})
 }
 
 // IndexStatusResponse lists the buckets the plugin has an index of.
@@ -221,6 +333,10 @@ func (r *SearchTextRequest) Marshal() []byte {
 		e.strAlways(5, k)
 	}
 	e.strMap(6, r.Config)
+	e.bool(7, r.Verify)
+	e.bool(8, r.Snippets)
+	e.str(9, r.Sort)
+	e.int(10, int64(r.Offset))
 	return e.b
 }
 
@@ -240,6 +356,47 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.Keys = append(r.Keys, string(f.b))
 		case 6:
 			return mapEntry(f.b, &r.Config)
+		case 7:
+			r.Verify = f.u != 0
+		case 8:
+			r.Snippets = f.u != 0
+		case 9:
+			r.Sort = string(f.b)
+		case 10:
+			r.Offset = int(int32(f.u))
+		}
+		return nil
+	})
+}
+
+func (sn *Snippet) marshal(e *encoder) {
+	e.str(1, sn.Field)
+	for _, p := range sn.Parts {
+		e.msg(2, func(x *encoder) {
+			x.str(1, p.Text)
+			x.bool(2, p.Hit)
+		})
+	}
+}
+
+func (sn *Snippet) unmarshal(b []byte) error {
+	return decode(b, func(f field) error {
+		switch f.num {
+		case 1:
+			sn.Field = string(f.b)
+		case 2:
+			var p SnippetPart
+			err := decode(f.b, func(g field) error {
+				switch g.num {
+				case 1:
+					p.Text = string(g.b)
+				case 2:
+					p.Hit = g.u != 0
+				}
+				return nil
+			})
+			sn.Parts = append(sn.Parts, p)
+			return err
 		}
 		return nil
 	})
@@ -251,6 +408,13 @@ func (c *TextCandidate) marshal(e *encoder) {
 	e.str(3, c.ETag)
 	for _, f := range c.Fields {
 		e.strAlways(4, f)
+	}
+	e.bool(5, c.Boundary)
+	e.int(6, c.ModifiedUnixNano)
+	e.bool(7, c.Verified)
+	e.int(8, int64(c.Rank))
+	for i := range c.Snippets {
+		e.msg(9, c.Snippets[i].marshal)
 	}
 }
 
@@ -265,6 +429,20 @@ func (c *TextCandidate) unmarshal(b []byte) error {
 			c.ETag = string(f.b)
 		case 4:
 			c.Fields = append(c.Fields, string(f.b))
+		case 5:
+			c.Boundary = f.u != 0
+		case 6:
+			c.ModifiedUnixNano = int64(f.u)
+		case 7:
+			c.Verified = f.u != 0
+		case 8:
+			c.Rank = int(int32(f.u))
+		case 9:
+			var sn Snippet
+			if err := sn.unmarshal(f.b); err != nil {
+				return err
+			}
+			c.Snippets = append(c.Snippets, sn)
 		}
 		return nil
 	})
@@ -334,6 +512,9 @@ func (s *BucketIndexStatus) marshal(e *encoder) {
 	e.bool(6, s.BackfillDone)
 	e.int(7, s.UpdatedUnixNano)
 	e.int(8, s.DiskBytes)
+	e.int(9, s.Retry)
+	e.int(10, int64(s.ExtractorVersion))
+	e.str(11, s.MergeNote)
 }
 
 func (s *BucketIndexStatus) unmarshal(b []byte) error {
@@ -366,6 +547,12 @@ func (s *BucketIndexStatus) unmarshal(b []byte) error {
 			s.UpdatedUnixNano = int64(f.u)
 		case 8:
 			s.DiskBytes = int64(f.u)
+		case 9:
+			s.Retry = int64(f.u)
+		case 10:
+			s.ExtractorVersion = int(int32(f.u))
+		case 11:
+			s.MergeNote = string(f.b)
 		}
 		return nil
 	})
@@ -464,6 +651,14 @@ func callSearch(method string, req []byte) (res []byte, ok bool, err error) {
 		}
 		out := safely(func() *IndexStatusResponse { return searchHandler.IndexStatus(&in) },
 			func(string) *IndexStatusResponse { return &IndexStatusResponse{} })
+		return out.Marshal(), true, nil
+	case "ListSkipped":
+		var in ListSkippedRequest
+		if err := in.Unmarshal(req); err != nil {
+			return nil, true, err
+		}
+		out := safely(func() *ListSkippedResponse { return searchHandler.ListSkipped(&in) },
+			func(string) *ListSkippedResponse { return &ListSkippedResponse{} })
 		return out.Marshal(), true, nil
 	case "DropIndex":
 		var in DropIndexRequest

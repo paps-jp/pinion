@@ -101,6 +101,19 @@ func (t *TextSearch) IndexStatus(ctx context.Context, bucket string) ([]BucketIn
 	return r.Buckets, nil
 }
 
+// ListSkipped lists objects the plugin did not index.
+func (t *TextSearch) ListSkipped(ctx context.Context, req ListSkippedRequest) (ListSkippedResponse, error) {
+	out, err := t.call(ctx, "ListSkipped", req.Marshal())
+	if err != nil {
+		return ListSkippedResponse{}, err
+	}
+	var r ListSkippedResponse
+	if err := r.Unmarshal(out); err != nil {
+		return ListSkippedResponse{}, fmt.Errorf("plugin %s: bad response: %w", t.name, err)
+	}
+	return r, nil
+}
+
 // DropIndex discards a bucket's index.
 func (t *TextSearch) DropIndex(ctx context.Context, bucket string) error {
 	out, err := t.call(ctx, "DropIndex", (&DropIndexRequest{Bucket: bucket}).Marshal())

@@ -59,6 +59,8 @@ jobs:
           (cd plugins/search-text && go build -trimpath -ldflags "-s -w" -o "../../dist/$name/pinion-search-text$ext" .)
           mkdir -p "dist/$name/plugins/search-text"
           cp plugins/search-text/pinion-plugin.yaml "dist/$name/plugins/search-text/"
+          # The PDF reader embeds tables made from Adobe's CMap resources (BSD-3-Clause).
+          cp plugins/search-text/extract/cid/LICENSE-Adobe-cmap-resources.md "dist/$name/plugins/search-text/"
           cp LICENSE-MIT LICENSE-APACHE README.md "dist/$name/"
           cd dist
           if [ "$GOOS" = windows ]; then zip -qr "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi

@@ -1,33 +1,37 @@
 # pinion-search-text
 
-Pinion's bundled text search plugin (extension point `search/v1`, [docs/plugins/abi-v1.md](../../docs/plugins/abi-v1.md)). It indexes the contents of objects in the buckets where text search is enabled and answers the `text:` terms of `pinion search`. License: MIT OR Apache-2.0, like Pinion.
+Pinion's bundled text search plugin (extension point `search/v1`, [docs/plugins/abi-v1.md](../../docs/plugins/abi-v1.md)). It indexes the contents of objects in the buckets where text search is enabled and answers the `text:` terms of `pinion search`. License: MIT OR Apache-2.0, like Pinion; the CID tables in `extract/cid` are made from Adobe's CMap resources (BSD-3-Clause, notice in `extract/cid/LICENSE-Adobe-cmap-resources.md`, shipped next to the plugin).
 
 ```sh
 pinion search-text enable local/docs        # shows an estimate, then enables (--yes to skip the question)
 pinion search-text status local             # progress per bucket
 pinion search local/docs 'text:請求書 AND modified<30d'
-pinion search-text disable local/docs       # stops and drops the index
+pinion search-text skipped local/docs       # objects not indexed, and why
+pinion search-text reindex local/docs       # drop and rebuild (--prefix P: send a prefix again)
+pinion search-text disable local/docs       # stop and drop the index
 ```
 
-Nothing is indexed until a bucket is enabled. The release archives and the image ship the executable next to `pinion` and the manifest in `plugins/search-text/`, which Pinion loads at start (`PINION_BUNDLED_PLUGINS=off` to not load it).
+The Console has the same: "Search contents too" on the search pages, and a Text search section on the bucket page. Nothing is indexed until a bucket is enabled. The release archives and the image ship the executable next to `pinion` and the manifest in `plugins/search-text/`, which Pinion loads at start (`PINION_BUNDLED_PLUGINS=off` to not load it).
 
 ## How it works
 
-- **Pinion sends the contents.** The plugin never reads objects and holds no credentials. Pinion queues every change of an enabled bucket and sends the object's current contents (or its removal); objects written before enabling come from a backfill whose cursor the plugin stores with its index.
-- **Extraction** (`extract`): plain text (and CSV, logs), Markdown (front matter title and description, headings, image alt text), HTML and XML (title, headings, meta description, alt text; scripts and styles skipped), JSON and JSON Lines (string values; `title`, `name`, `description`, ... become fields). UTF-8 only; other charsets and binary files are skipped with a reason shown by `status`.
+- **Pinion sends the contents.** The plugin never reads objects and holds no credentials. Pinion queues every change of an enabled bucket and sends the object's current contents (or its removal); objects written before enabling come from a backfill whose cursor the plugin stores with its index. Objects skipped by an older version of the extractors are sent again when a newer version may read them.
+- **Extraction** (`extract`): plain text (and CSV, logs), Markdown (front matter title and description, headings, image alt text), HTML and XML (title, headings, meta description, alt text; scripts and styles skipped), JSON and JSON Lines (string values; `title`, `name`, `description`, ... become fields), Office Open XML (docx, xlsx, pptx: properties, headings, slide titles, text, notes) and PDF (text layer: ToUnicode maps, CID fonts of the Adobe collections Japan1, GB1, CNS1 and Korea1, UTF-16 and simple encodings; a damaged cross-reference table is tolerated). UTF-8 only for text formats; encrypted, damaged and unsupported files are skipped with a reason shown by `skipped`.
+- **Sandbox** (`sandbox`): Office and PDF files are read by a worker process (the plugin's own executable), one object at a time, with a 30 s time limit and a 1 GiB memory limit; a file that crashes, hangs or exhausts it is skipped as `extract-failed` and the next one gets a new worker.
 - **Normalization and N-grams** (`ngram`): full-width ASCII, half-width katakana and voiced marks are folded (a subset of NFKC: the standard library has no NFKC), letters are lower-cased and katakana becomes hiragana. Runs of CJK and other characters written without spaces give 2- and 3-character windows; words of the other scripts give word and word-pair tokens. No dictionary.
-- **Search**: a term needs the tokens that are not implied by others (a 3-character window implies its 2-character windows, a word pair its words), which gives the same answer with fewer lookups. The rarest token is read first; for the others only the blocks that may hold a candidate are decompressed. Pinion then keeps the candidates whose ETag is current and that the caller may read.
-- **Index** (`index`): one directory per bucket under `PINION_PLUGIN_DATA_DIR/index`, with immutable segment files (`.ngp`: document table, token directory in groups of 4,096, rows in blocks of 65,536 compressed with `compress/flate`, CRC-32C on every part) and a `manifest.json`. Each call writes a small segment; the segments of a day are merged into one. Files are written under a temporary name, synced and renamed; a damaged segment makes the bucket start over, and Pinion sends the objects again.
-
-Stage 1 does not check matches against the text (the N-grams of a long document can match a term whose characters are not next to each other), nor show the words around a match; that is stage 2.
+- **Search**: a term needs the tokens that are not implied by others (a 3-character window implies its 2-character windows, a word pair its words). The rarest token is read first; for the others only the blocks that may hold a candidate are decompressed. Each candidate is then checked against its stored text: the term, with separators dropped except one space between two words, must appear as it is ("山田 花子" finds "山田花子"). The check also tells whether an occurrence cuts a word, and gives the snippet.
+- **Relevance**: heavier field first (title, heading, description, image text, body), then a match that does not cut a word, then newer objects.
+- **Index** (`index`): one directory per bucket under `PINION_PLUGIN_DATA_DIR/index`, with immutable segment files (`.ngp` version 2: the extracted text, document table, token directory in groups of 4,096, rows in blocks of 65,536, all compressed with `compress/flate` and checked with CRC-32C; version 1 files of the first release stay readable) and a `manifest.json`. Each call writes a small segment; the segments of a day are merged into one, and the days of a month once it is over (a merge waits while the disk lacks room). Files are written under a temporary name, synced and renamed; a damaged segment makes the bucket start over, and Pinion sends the objects again. `store_text: "false"` in the manifest's config keeps no text (smaller index, no checks or snippets).
 
 ## Development
 
 ```sh
 cd plugins/search-text
-go test ./...                       # includes a comparison with a naive full scan
+go test ./...                       # includes comparisons with a naive full scan
 go test -run '^$' -fuzz FuzzSegment -fuzztime 1m ./index
+go test -run '^$' -fuzz FuzzPDF -fuzztime 1m ./extract
 go test -race ./...                 # needs cgo (on Windows: in Docker)
+go run ./extract/internal/gencid -o extract/cid DIR   # rebuild the CID tables from Adobe's Uni*-UTF32-H CMaps
 ```
 
-The end-to-end test, `TestTextSearch` in `internal/s3`, builds the plugin and runs it under a real server.
+The end-to-end test, `TestTextSearch` in `internal/s3`, builds the plugin and runs it under a real server; `TestSearchTextPlugin` in `internal/plugin` runs the search/v1 conformance checks.

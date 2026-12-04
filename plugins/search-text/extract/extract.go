@@ -52,6 +52,21 @@ const (
 	ReasonEmpty       = "no-text"
 )
 
+// Version is the version of the extractors. It goes up when they learn a
+// format, so that objects skipped by an older version can be sent again
+// (Retryable).
+var Version uint32 = 3 // 2: Office, 3: PDF
+
+// Retryable reports whether an object skipped for reason may be extracted
+// by a newer version of the extractors.
+func Retryable(reason string) bool {
+	switch reason {
+	case ReasonUnsupported, ReasonCharset, "extract-failed":
+		return true
+	}
+	return false
+}
+
 // SkipError reports an object whose text cannot be taken out.
 type SkipError struct{ Reason string }
 
@@ -67,7 +82,24 @@ const (
 	Markdown
 	HTML
 	JSON
+	Docx
+	Xlsx
+	Pptx
+	PDF
 )
+
+// Isolated reports formats whose readers are complex enough to run in a
+// separate process (untrusted binary input).
+func (k Kind) Isolated() bool { return k == Docx || k == Xlsx || k == Pptx || k == PDF }
+
+var officeTypes = map[string]Kind{
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   Docx,
+	"application/vnd.ms-word.document.macroenabled.12":                          Docx,
+	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         Xlsx,
+	"application/vnd.ms-excel.sheet.macroenabled.12":                            Xlsx,
+	"application/vnd.openxmlformats-officedocument.presentationml.presentation": Pptx,
+	"application/vnd.ms-powerpoint.presentation.macroenabled.12":                Pptx,
+}
 
 // KindOf decides the format from the content type, or the key's extension
 // when the type says nothing (empty or application/octet-stream).
@@ -87,8 +119,13 @@ func KindOf(contentType, key string) (Kind, string) {
 			return k, cs // text/plain for a .md file
 		}
 		return Plain, cs
-	case mt == "" || mt == "application/octet-stream" || mt == "binary/octet-stream":
+	case mt == "" || mt == "application/octet-stream" || mt == "binary/octet-stream" || mt == "application/zip" || mt == "application/x-zip-compressed":
 		return byExt(key), cs
+	case mt == "application/pdf" || mt == "application/x-pdf":
+		return PDF, cs
+	}
+	if k, ok := officeTypes[mt]; ok {
+		return k, cs
 	}
 	return Unknown, cs
 }
@@ -103,6 +140,14 @@ func byExt(key string) Kind {
 		return HTML
 	case ".json", ".jsonl", ".ndjson":
 		return JSON
+	case ".docx", ".docm":
+		return Docx
+	case ".xlsx", ".xlsm":
+		return Xlsx
+	case ".pptx", ".pptm":
+		return Pptx
+	case ".pdf":
+		return PDF
 	}
 	return Unknown
 }
@@ -110,8 +155,13 @@ func byExt(key string) Kind {
 // Extract returns the text of an object, or a *SkipError.
 func Extract(contentType, key string, body []byte) ([]Text, error) {
 	kind, cs := KindOf(contentType, key)
-	if kind == Unknown {
+	switch kind {
+	case Unknown:
 		return nil, &SkipError{ReasonUnsupported}
+	case Docx, Xlsx, Pptx:
+		return nonEmpty(office(kind, body))
+	case PDF:
+		return nonEmpty(pdfText(body))
 	}
 	switch cs {
 	case "", "utf-8", "utf8", "us-ascii", "ascii":
@@ -145,6 +195,19 @@ func Extract(contentType, key string, body []byte) ([]Text, error) {
 		return nil, &SkipError{ReasonEmpty}
 	}
 	return out, nil
+}
+
+// nonEmpty turns an extraction without text into a skip.
+func nonEmpty(ts []Text, err error) ([]Text, error) {
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range ts {
+		if strings.TrimSpace(t.S) != "" {
+			return ts, nil
+		}
+	}
+	return nil, &SkipError{ReasonEmpty}
 }
 
 // ---------------------------------------------------------------- Markdown
