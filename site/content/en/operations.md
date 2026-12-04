@@ -422,6 +422,8 @@ A Pinion deployment consists of the following parts; protect each one in its own
 
 - The on-disk format is versioned. A newer Pinion reads older formats; an older Pinion refuses drives written in a newer format ("written by a newer Pinion ... upgrade Pinion").
 - When the format version goes up (for example single drives from v2 to v3), the drive is converted once and cannot go back. If you might downgrade, copy the data before upgrading.
+- From v1.0.0-rc.13, new objects on erasure sets are written with CRC-32C block hashes and `meta.json` v4, which v1.0.0-rc.12 and older refuse to read. Set `PINION_BITROT_HASH=sha256` while you may still need to go back.
+- From v1.0.0-rc.13, a single drive on Linux says format v4 in `format.json` while the server runs with the meta log (`PINION_META_LOG`, on by default), and older builds refuse it. A stop puts it back to v3 once its last checkpoint has finished; a stop waits at most 5 seconds for it, so on a busy volume the drive can stay at v4, as it does after a crash. Before going back to an older build, check `format.json`: if it still says 4, start v1.0.0-rc.13 or later once with `PINION_META_LOG=off`, which replays the log, waits for the sync and sets v3, and stop it.
 - A single drive also goes to format v5 for good the first time it starts with `PINION_PACK=on`, even with the same build. Try the setting on a copy if you may need older builds.
 - On a cluster, run the same version on every node. Replacing nodes one at a time (a rolling upgrade) is not a documented procedure in this release.
 

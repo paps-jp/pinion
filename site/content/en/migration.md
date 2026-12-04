@@ -420,6 +420,7 @@ This example assumes MinIO ran in Docker with its data in `/srv/minio/data`, and
 | Item | Behaviour |
 |---|---|
 | Copy | All versions of a key are copied with their version IDs, dates, ETags, metadata, tags and Object Lock unchanged |
+| Small objects | From v1.0.0-rc.13, a small single-part version is stored inside `meta.json`, as a PUT stores it, so it needs one file instead of two. Large and multipart versions go to data files |
 | Deleting MinIO's files | MinIO's files of a converted key are deleted **30 seconds** later, so reads that opened them before the conversion can finish. Keys stored below that key are left alone |
 | Resuming | Progress is saved in `.pinion.sys/convert.json` in Pinion's data directory. After a restart the conversion continues where it stopped |
 | Finishing | After each pass the bucket is walked again. When nothing is left to convert, the bucket is `done` |
