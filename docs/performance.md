@@ -267,7 +267,7 @@ A throwaway program compared, on the production host (btrfs on SSD, 22 TB, 65% f
 
 - The only `syncfs` of the file run took **4 minutes 30 seconds**: it commits every dirty page of the file system, the live server's included. The meta log's checkpoint has the same cost on a busy volume (it runs in the background, but writes slowed to 0–213 per second at times in this run).
 - Reading 2,000 random `meta.json` files of the live bucket (236 million keys): p50 56–67 µs, p99 0.6–3.3 ms. Directory lookups stay cached (27 GB of page cache), so reads are no reason for packs.
-- The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) was then built as `PINION_PACK=on` (off by default; see `docs/disk-format.md`). Before that, the takeover's conversion was changed to store small versions inline (one file per key instead of two). The built store has not been measured on the production host yet: turning it on there makes the drive format v5 for good.
+- The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) was then built as `PINION_PACK=on` (off by default; see `docs/disk-format.md`). Before that, the takeover's conversion was changed to store small versions inline (one file per key instead of two). The built store was measured afterwards (below).
 
 ### 2026-12-04: the meta log on the production host, and its stop and start
 
@@ -303,3 +303,17 @@ i9-12900F (Windows), MB/s of data, medians of interleaved runs (`-tags purego` �
 | Set EC 12+4 `GetDegraded/16MiB` | 2,206–2,455 | 3,894–4,400 |
 
 A single PUT is still bound by the ETag's MD5 (one stream); small objects and healthy reads (no Reed–Solomon) do not change.
+
+### 2026-12-04: the pack store on the production host
+
+The disk backend (`Set/PutParallel/4KiB/fsync`, new keys, `PINION_BENCH_PACK=1` for the pack store) in a throwaway directory on the production volume (btrfs on SSD, 66% full, the live server writing; load average 11), at the lowest CPU and I/O priority, the two modes interleaved twice. Puts per second:
+
+| Writers | Meta log (key directory + `meta.json`) | Pack store |
+|---|---|---|
+| 1 (5 s) | 46–52 | 52–55 |
+| 16 (5 s) | 367–400 | 364–374 |
+| 64 (40 s, including a checkpoint) | 640–709 | 1,088–1,200 |
+
+- Up to 16 writers both are bound by the shared fsync of the log, which the two modes have in common.
+- With 64 writers the pack store does about 1.7 times as many writes: a write creates no directory and no file, and its checkpoint has no `syncfs` to run (the log alone is the record). The prototype measured 750 → 1,271 under the same kind of load.
+- Space and cold reads were not measured again (the prototype: 13.6 → 5.6 KB per 4 KiB object, reads alike).

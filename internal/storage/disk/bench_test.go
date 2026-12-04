@@ -16,11 +16,12 @@ import (
 //	go test -run '^$' -bench Set -benchmem ./internal/storage/disk/
 //
 // PINION_BENCH_META_LOG=0 syncs each meta.json on its own instead of using the
-// meta log of the key index (Linux).
+// meta log of the key index (Linux). PINION_BENCH_PACK=1 keeps the metadata
+// of the new small keys in the key index's log (format v5).
 func BenchmarkSet(b *testing.B) {
 	storagebench.Run(b, func(b *testing.B, fsync bool) storage.SetBackend {
 		s, err := Open(b.TempDir(), topology.Drive{}, "", Options{Fsync: fsync, InlineMax: storagebench.InlineMax(),
-			NoMetaLog: os.Getenv("PINION_BENCH_META_LOG") == "0"})
+			NoMetaLog: os.Getenv("PINION_BENCH_META_LOG") == "0", Pack: os.Getenv("PINION_BENCH_PACK") == "1"})
 		if err != nil {
 			b.Fatal(err)
 		}
