@@ -107,6 +107,20 @@ The Buckets page lists every bucket with these columns:
 - **Create**: in the Create bucket form at the bottom, enter a name, pick a purpose (template) and click Create. The purposes are the same as in the [setup wizard](#setup-wizard), plus Plain for a bucket without extra settings. Names are 3 to 63 characters of lowercase letters, digits, `.` and `-`, starting and ending with a letter or digit.
 - **Delete**: click Delete on the row. Only empty buckets can be deleted; to delete a bucket with its contents, use `pinion rb --force`.
 
+## Bucket settings
+
+A bucket has two tabs: Objects (below) and Settings. The Settings tab has one panel per setting:
+
+- **Versioning**: Enable, or Suspend (overwrites and deletes then keep no previous version; existing versions stay). A bucket with Object Lock cannot suspend it.
+- **Trash**: enter a number of days (1 to 3650) and click Apply. This enables versioning and adds a rule that removes old versions after that many days. Disable removes the rule; versioning stays enabled (in S3, versioning can only be suspended once it was enabled).
+- **Object Lock**: pick GOVERNANCE (users with `s3:BypassGovernanceRetention` can lift it) or COMPLIANCE (nobody can, root included) and a number of days. The default retention applies to versions written afterwards. On a bucket without Object Lock, this enables it (and versioning) for good; the Console asks first. Remove default retention takes the default away and keeps the locks already set. See [Object Lock](/object-lock/).
+- **Lifecycle rules**: the bucket's own rules, with what each does. Add rule takes a name, a key prefix and any of: delete objects after N days, delete old versions after N days (optionally keeping the newest N), clean up unfinished uploads after N days. A rule with the same name is replaced. Rules with tag or size conditions are shown but are set with `pinion lifecycle set`. The trash rules are managed by the Trash panel.
+- **Replication**: the destinations this bucket is copied to. Add destination picks one of the targets registered on the [Protection](#protection) page, optionally a key prefix and whether deletes are replicated too; it enables versioning. Send existing objects queues what is already in the bucket (`pinion replicate resync`). See [Replication](/replication/).
+- **Quota**: the upper limit on the size of the bucket (see [Bucket quotas](/operations/#bucket-quotas)).
+- **Access (bucket policy)**: the bucket policy as JSON. Write a policy opens an editor (starting from a public-read policy), Make readable by anyone sets one in a click, and Remove policy deletes it.
+
+Every change is an S3 request signed with your key, so a user without the permission (for example `s3:PutBucketObjectLockConfiguration`) gets `AccessDenied`.
+
 ## Work with objects
 
 Click a bucket name to open its objects. Keys are shown as folders split at `/`, and the breadcrumbs at the top take you back up.
@@ -117,7 +131,6 @@ Click a bucket name to open its objects. Keys are shown as folders split at `/`,
 - **Delete**: click Delete on the row. In a bucket with versioning (the trash), this only adds a delete marker and the earlier versions remain.
 - **History**: click History to list the versions of the key (version ID, latest and delete marker badges, size, modification time). You can download an old version or delete a version permanently. Deleting a version cannot be undone.
 - **Search in the bucket**: the search box above the list searches this bucket only, with the same syntax as [Search](#search).
-- **Trash**: in the Trash panel below the list, enter a number of days (1 to 3650) and click Apply. This enables versioning and adds a rule that removes old versions after that many days. Disable removes the rule; versioning stays enabled (in S3, versioning can only be suspended once it was enabled).
 
 Restoring from the trash and rewinding to a point in time are covered in [Protect data](/data-protection/).
 
@@ -164,7 +177,12 @@ The Protection page shows how well this server protects its data, as a level fro
 | 3 | Plus the trash on every bucket and offsite replication. Also protects against mistakes and site outages |
 | 4 | Plus an immutable copy with Object Lock. Also protects against ransomware |
 
-Next steps at the bottom lists what raises the level. Buckets without a trash get an Enable (7 days) button that sets a 7-day trash at once. Other steps (more drives, replication, a configuration backup) are shown as the CLI commands to run.
+Next steps lists what raises the level. Buckets without a trash get an Enable (7 days) button that sets a 7-day trash at once.
+
+Administrators also see two panels:
+
+- **Replication destinations**: the S3 servers buckets can be copied to (another Pinion, MinIO, AWS S3 and so on), with their queue, failures, lag and last error. Register destination takes a name, the endpoint, the destination bucket (which must exist), a key that can write there, and optionally a region and a CA certificate. Which buckets are copied is set in each bucket's Settings. Removing a destination stops the replication of the buckets that use it.
+- **Configuration backup**: download IAM and the settings of every bucket as a file encrypted with a passphrase of at least 12 characters (the same file as `pinion admin backup-config`), or restore one. A restore replaces the current users and policies and creates missing buckets; object data is not part of the backup.
 
 On multi-drive servers the page also shows each drive's state and free space, and the healing counters with the time of the last full check. `pinion status` in the CLI shows the same information.
 
@@ -247,7 +265,7 @@ server {
 
 - Uploads from the Console go one file at a time, up to 5 GiB per file (the limit of a single PUT). For larger files or whole folders, use the CLI (`pinion cp --recursive`, which switches to multipart upload automatically) or an SDK.
 - The object list shows 50 to 1,000 entries per page (100 by default; Next moves on), History up to 2,000 versions, and Search 200 results per page.
-- Replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
+- Default encryption, event notifications and replication rules with tag filters cannot be configured in the Console. Use the CLI or the API.
 
 ## Troubleshooting
 

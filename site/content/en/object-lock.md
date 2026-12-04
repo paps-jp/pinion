@@ -45,7 +45,7 @@ It combines with `--trash` (`pinion mb --lock governance:30d --trash 30d local/b
 
 ### Enable it on an existing bucket
 
-A bucket with versioning enabled can get Object Lock later.
+A bucket with versioning enabled can get Object Lock later. In the Console, use the Object Lock panel of the bucket's Settings tab (see [Console](/console/#bucket-settings)); it enables versioning too.
 
 1. Enable versioning (buckets with the trash already have it).
 

@@ -284,3 +284,11 @@ button, a.btn { white-space: nowrap; }
 dialog.modal table.kv th { width: auto; white-space: nowrap; padding-left: 0; }
 dialog.modal table.kv td.num { width: 1%; padding-right: 0; }
 th { white-space: nowrap; }
+input.num-in { width: 96px; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.small { font-size: 12.5px; }
+.error.small { margin-top: 2px; min-height: 0; }
+h2.sub2 { margin-top: 20px; }
+pre.policy { max-height: 280px; overflow: auto; margin: 0 0 12px; background: var(--side); }
+input[type=file] { max-width: 100%; }
+section.panel > table { margin-bottom: 12px; }

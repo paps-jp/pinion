@@ -49,8 +49,8 @@ const I18N = {
     "prot.l2": "複数ノードの EC", "prot.l2.d": "ディスクとノードの故障に耐えます。",
     "prot.l3": "+ ゴミ箱 + 別拠点へのレプリケーション", "prot.l3.d": "誤削除と拠点の障害からも守ります。",
     "prot.l4": "+ 書き換えできないコピー（Object Lock）", "prot.l4.d": "ランサムウェアからも守ります（3-2-1 ルール）。",
-    "prot.trashOff": "{name}：ゴミ箱を有効にする", "prot.offsite": "別の S3 へ自動でレプリケーションする：pinion replicate add local/BUCKET --to OTHER/BUCKET",
-    "prot.backupCfg": "IAM とバケット設定をバックアップする：pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS",
+    "prot.trashOff": "{name}：ゴミ箱を有効にする", "prot.offsite": "別の S3 へ自動で写す：下の「レプリケーションの送り先」で送り先を登録し、各バケットの「設定」で有効にします",
+    "prot.backupCfg": "IAM とバケットの設定をバックアップする：下の「設定のバックアップ」からダウンロードします",
     "prot.buckets": "バケットごとの状態", "prot.enable7": "7 日で有効にする",
     "drives.title": "ドライブ", "drives.online": "稼働中", "drives.offline": "停止", "drives.free": "空き",
     "heal.title": "自動修復（Heal）", "heal.stats": "確認 {checked} 件・修復 {healed} 件・失敗 {failed} 件・待ち {queued} 件",
@@ -95,6 +95,51 @@ const I18N = {
     "iam.keyPolicyHint": "持ち主の権限のうち、このポリシーでも許す操作だけができるようになります。",
     "iam.limited": "絞り込みあり", "iam.never": "なし", "iam.confirmKey": "アクセスキー {name} を削除しますか？この鍵はすぐに使えなくなります。",
     "iam.noKeys": "アクセスキーはまだありません。",
+    "bucket.objects": "オブジェクト", "bucket.settings": "設定",
+    "set.versioningDesc": "有効にすると、上書きや削除の前のバージョンを残します。ゴミ箱、Object Lock、レプリケーションに必要です。",
+    "set.enable": "有効にする", "set.suspend": "一時停止", "set.confirmSuspend": "バージョニングを一時停止しますか？これからの上書きと削除では、前のバージョンが残りません（今あるバージョンは残ります）。",
+    "set.lockKeepsVersioning": "Object Lock が有効なバケットでは、バージョニングを止められません。", "set.daysUnit": "日",
+    "set.lock": "Object Lock", "set.lockDesc": "書いたバージョンを、決めた期間だけ消せない・書き換えられないようにします。ランサムウェアや誤操作からデータを守ります。",
+    "set.lockForever": "Object Lock は一度有効にすると無効に戻せません。バージョニングも止められなくなります（既定の保持期間はあとから変えたり外したりできます）。",
+    "set.mode": "モード", "set.mode.GOVERNANCE": "GOVERNANCE（権限があれば解除できる）", "set.mode.COMPLIANCE": "COMPLIANCE（誰も解除できない）",
+    "set.modeHint": "既定の保持期間は、このあと書くバージョンに付きます。今あるバージョンは変わりません。",
+    "set.enableLock": "Object Lock を有効にする", "set.clearDefault": "既定の保持期間を外す", "set.lockNoDefault": "有効（既定なし）", "set.years": "{n} 年",
+    "set.confirmLock": "バケット {name} で Object Lock を有効にしますか？無効には戻せません。",
+    "set.confirmCompliance": "COMPLIANCE モードでは、このあと書くバージョンを {n} 日間、root を含めて誰も消せません。よろしいですか？",
+    "set.lc.title": "ライフサイクルのルール", "set.lc.desc": "条件に合うオブジェクトを自動で消すルールです（ゴミ箱のルールは上の「ゴミ箱」で設定します）。",
+    "set.lc.add": "ルールを追加", "set.lc.actions": "すること", "set.lc.actionsHint": "使う欄にだけ数を入れます。同じ名前のルールは置き換わります。",
+    "set.lc.expireIn": "日たったオブジェクトを消す", "set.lc.noncurrentIn": "日たった古いバージョンを消す", "set.lc.keepIn": "個の古いバージョンは日数に関係なく残す",
+    "set.lc.abortIn": "日たっても終わらないアップロードを片付ける",
+    "set.lc.expire": "{n} 日で消す", "set.lc.expireDate": "{d} に消す", "set.lc.noncurrent": "古いバージョンを {n} 日で消す",
+    "set.lc.noncurrentKeep": "古いバージョンを {n} 日で消す（新しい {k} 個は残す）", "set.lc.markers": "不要な削除マーカーを消す",
+    "set.lc.abort": "途中のアップロードを {n} 日で片付ける", "set.lc.other": "タグ・サイズの条件あり（CLI で設定）",
+    "set.lc.confirmDelete": "ルール {name} を削除しますか？", "set.prefix": "対象のキーの先頭（prefix）", "set.prefixHint": "空ならバケットのすべてのキーが対象です。",
+    "set.allKeys": "（すべて）",
+    "set.rep.title": "レプリケーション", "set.rep.desc": "新しいバージョンを、別の S3 のバケットへ自動で写します（バージョニングを有効にします）。",
+    "set.rep.add": "送り先を追加", "set.rep.target": "送り先", "set.rep.markers": "削除（削除マーカー）も写す",
+    "set.rep.addHint": "このあと書いたバージョンから写します。今あるオブジェクトは「今あるオブジェクトを送る」で写します。",
+    "set.rep.noTargets": "送り先がまだ登録されていません。「保護レベル」ページの「レプリケーションの送り先」で追加してください。",
+    "set.rep.toProtection": "保護レベルのページを開く", "set.rep.withMarkers": "削除も写す", "set.rep.noMarkers": "削除は写さない",
+    "set.rep.confirmDelete": "{name} へのレプリケーションをやめますか？送り先のデータは残ります。",
+    "set.rep.resync": "今あるオブジェクトを送る", "set.rep.resyncDone": "{n} 個のバージョンを送る準備をしました", "set.rep.resyncRunning": "裏で続けています。進み具合は保護レベルのページで確かめられます。",
+    "set.pol.access": "アクセス（バケットポリシー）", "set.pol.desc": "鍵を持たない人や、ほかのユーザーに許す操作を JSON で書きます。",
+    "set.pol.custom": "設定あり", "set.pol.title": "バケットポリシー", "set.pol.hint": "AWS S3 のバケットポリシーと同じ書き方です。",
+    "set.pol.add": "ポリシーを書く", "set.pol.makePublic": "誰でも読めるようにする", "set.pol.remove": "ポリシーを外す",
+    "set.pol.confirmPublic": "バケット {name} のオブジェクトを、鍵なしで誰でも読めるようにしますか？", "set.pol.confirmDelete": "バケットポリシーを外しますか？",
+    "rep.title": "レプリケーションの送り先", "rep.desc": "バケットを写す先の S3（別の Pinion や MinIO、AWS S3 など）を登録します。どのバケットを写すかは、各バケットの「設定」で決めます。",
+    "rep.add": "送り先を登録", "rep.id": "名前", "rep.idHint": "英小文字・数字・- の 63 文字まで。", "rep.endpoint": "エンドポイント",
+    "rep.bucket": "送り先のバケット", "rep.bucketHint": "送り先にあらかじめ作っておきます（バージョニングを有効にしておきます）。", "rep.region": "リージョン（任意）",
+    "rep.keyHint": "送り先で書き込める鍵。暗号化して保存します。", "rep.ca": "CA 証明書（任意、PEM）", "rep.caHint": "送り先が自分で作った証明書を使うときに入れます。",
+    "rep.insecure": "TLS の証明書を確かめない（試すときだけ）", "rep.dest": "送り先", "rep.queued": "待ち", "rep.completed": "完了", "rep.failed": "失敗", "rep.lag": "遅れ",
+    "rep.none": "送り先はまだありません。", "rep.confirmDelete": "送り先 {name} の登録を消しますか？これを使うバケットのレプリケーションは止まります。",
+    "rep.resyncLine": "{b} の再送：{s}、{n} 個のキーを確認、{q} 個のバージョンを送る準備", "rep.state.running": "実行中", "rep.state.finished": "完了", "rep.state.stopped": "停止", "rep.state.failed": "失敗",
+    "bak.title": "設定のバックアップ", "bak.desc": "IAM（ユーザー、グループ、ポリシー、アクセスキー）と、すべてのバケットの設定を、パスフレーズで暗号化したファイルとしてダウンロードします。オブジェクトのデータは含みません。",
+    "bak.pass": "パスフレーズ（12 文字以上）", "bak.passHint": "パスフレーズは保存しません。忘れると復元できないので、別の場所に控えてください。",
+    "bak.download": "ダウンロード", "bak.downloaded": "バックアップをダウンロードしました", "bak.short": "パスフレーズは 12 文字以上にしてください",
+    "bak.restore": "復元", "bak.restoreDesc": "バックアップのファイルから、IAM とバケットの設定を戻します。今の IAM はバックアップの内容で置き換わり、ないバケットは作られます。",
+    "bak.restoreBtn": "復元する", "bak.noFile": "バックアップのファイルを選んでください",
+    "bak.confirm": "IAM とバケットの設定を、このバックアップの内容に戻しますか？今のユーザーとポリシーは置き換わります。",
+    "bak.restored": "復元しました（バケット {b} 個、ユーザー {u} 人）",
   },
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users & access", "nav.approvals": "Approvals",
@@ -141,8 +186,8 @@ const I18N = {
     "prot.l2": "Erasure coding across nodes", "prot.l2.d": "Survives disk and node failures.",
     "prot.l3": "+ trash + offsite replication", "prot.l3.d": "Also protects against mistakes and site outages.",
     "prot.l4": "+ immutable copy (Object Lock)", "prot.l4.d": "Also protects against ransomware (3-2-1 rule).",
-    "prot.trashOff": "{name}: enable the trash", "prot.offsite": "Replicate to another S3 automatically: pinion replicate add local/BUCKET --to OTHER/BUCKET",
-    "prot.backupCfg": "Back up IAM and bucket settings: pinion admin backup-config local --out backup.json --passphrase-env BACKUP_PASS",
+    "prot.trashOff": "{name}: enable the trash", "prot.offsite": "Replicate to another S3 automatically: register a destination under Replication destinations below, then turn it on in a bucket's Settings",
+    "prot.backupCfg": "Back up IAM and the bucket settings: download a backup under Configuration backup below",
     "prot.buckets": "Buckets", "prot.enable7": "Enable (7 days)",
     "drives.title": "Drives", "drives.online": "online", "drives.offline": "offline", "drives.free": "free",
     "heal.title": "Healing", "heal.stats": "{checked} checked, {healed} healed, {failed} failed, {queued} queued",
@@ -187,6 +232,51 @@ const I18N = {
     "iam.keyPolicyHint": "The key may then do only what both its owner's rights and this policy allow.",
     "iam.limited": "narrowed", "iam.never": "never", "iam.confirmKey": "Delete access key {name}? It stops working at once.",
     "iam.noKeys": "No access keys yet.",
+    "bucket.objects": "Objects", "bucket.settings": "Settings",
+    "set.versioningDesc": "Keeps the previous version on every overwrite and delete. The trash, Object Lock and replication need it.",
+    "set.enable": "Enable", "set.suspend": "Suspend", "set.confirmSuspend": "Suspend versioning? Overwrites and deletes from now on keep no previous version (existing versions stay).",
+    "set.lockKeepsVersioning": "Versioning cannot be suspended on a bucket with Object Lock.", "set.daysUnit": "days",
+    "set.lock": "Object Lock", "set.lockDesc": "Keeps every version from being deleted or overwritten for a set time: a guard against ransomware and mistakes.",
+    "set.lockForever": "Object Lock cannot be turned off once enabled, and versioning can then no longer be suspended (the default retention can be changed or removed later).",
+    "set.mode": "Mode", "set.mode.GOVERNANCE": "GOVERNANCE (can be lifted with a permission)", "set.mode.COMPLIANCE": "COMPLIANCE (nobody can lift it)",
+    "set.modeHint": "The default retention applies to versions written from now on; existing versions keep theirs.",
+    "set.enableLock": "Enable Object Lock", "set.clearDefault": "Remove default retention", "set.lockNoDefault": "on (no default)", "set.years": "{n} years",
+    "set.confirmLock": "Enable Object Lock on bucket {name}? It cannot be turned off again.",
+    "set.confirmCompliance": "In COMPLIANCE mode nobody, root included, can delete the versions written from now on for {n} days. Continue?",
+    "set.lc.title": "Lifecycle rules", "set.lc.desc": "Rules that delete matching objects automatically (the trash has its own panel above).",
+    "set.lc.add": "Add rule", "set.lc.actions": "Actions", "set.lc.actionsHint": "Fill in only the lines you need. A rule with the same name is replaced.",
+    "set.lc.expireIn": "days: delete objects this old", "set.lc.noncurrentIn": "days: delete old versions this old", "set.lc.keepIn": "old versions: always keep this many",
+    "set.lc.abortIn": "days: clean up uploads not finished by then",
+    "set.lc.expire": "delete after {n} days", "set.lc.expireDate": "delete on {d}", "set.lc.noncurrent": "delete old versions after {n} days",
+    "set.lc.noncurrentKeep": "delete old versions after {n} days (keep the newest {k})", "set.lc.markers": "remove useless delete markers",
+    "set.lc.abort": "clean up uploads after {n} days", "set.lc.other": "tag or size conditions (set with the CLI)",
+    "set.lc.confirmDelete": "Delete rule {name}?", "set.prefix": "Key prefix", "set.prefixHint": "Leave empty for every key of the bucket.",
+    "set.allKeys": "(all)",
+    "set.rep.title": "Replication", "set.rep.desc": "Copies new versions to a bucket on another S3 server automatically (enables versioning).",
+    "set.rep.add": "Add destination", "set.rep.target": "Destination", "set.rep.markers": "Replicate deletes (delete markers) too",
+    "set.rep.addHint": "Versions written from now on are copied. Copy the existing objects with \"Send existing objects\".",
+    "set.rep.noTargets": "No destination is registered yet. Add one under Replication destinations on the Protection page.",
+    "set.rep.toProtection": "Open the Protection page", "set.rep.withMarkers": "deletes too", "set.rep.noMarkers": "no deletes",
+    "set.rep.confirmDelete": "Stop replicating to {name}? The data at the destination stays.",
+    "set.rep.resync": "Send existing objects", "set.rep.resyncDone": "{n} version(s) queued for replication", "set.rep.resyncRunning": "It continues in the background; follow it on the Protection page.",
+    "set.pol.access": "Access (bucket policy)", "set.pol.desc": "A JSON document of what anonymous visitors and other users may do with this bucket.",
+    "set.pol.custom": "set", "set.pol.title": "Bucket policy", "set.pol.hint": "Written as an AWS S3 bucket policy.",
+    "set.pol.add": "Write a policy", "set.pol.makePublic": "Make readable by anyone", "set.pol.remove": "Remove policy",
+    "set.pol.confirmPublic": "Let anyone read the objects of bucket {name} without a key?", "set.pol.confirmDelete": "Remove the bucket policy?",
+    "rep.title": "Replication destinations", "rep.desc": "Register the S3 servers to copy buckets to (another Pinion, MinIO, AWS S3 and so on). Which buckets go where is set in each bucket's Settings.",
+    "rep.add": "Register destination", "rep.id": "Name", "rep.idHint": "Up to 63 lowercase letters, digits and dashes.", "rep.endpoint": "Endpoint",
+    "rep.bucket": "Destination bucket", "rep.bucketHint": "Create it at the destination first, with versioning on.", "rep.region": "Region (optional)",
+    "rep.keyHint": "A key that can write at the destination; it is stored encrypted.", "rep.ca": "CA certificate (optional, PEM)", "rep.caHint": "For a destination with a self-made certificate.",
+    "rep.insecure": "Do not verify the TLS certificate (for tests only)", "rep.dest": "Destination", "rep.queued": "Queued", "rep.completed": "Done", "rep.failed": "Failed", "rep.lag": "Lag",
+    "rep.none": "No destinations yet.", "rep.confirmDelete": "Remove destination {name}? Buckets replicating to it stop replicating.",
+    "rep.resyncLine": "Resync of {b}: {s}, {n} key(s) looked at, {q} version(s) queued", "rep.state.running": "running", "rep.state.finished": "finished", "rep.state.stopped": "stopped", "rep.state.failed": "failed",
+    "bak.title": "Configuration backup", "bak.desc": "Download IAM (users, groups, policies, access keys) and the settings of every bucket as a file encrypted with a passphrase. Object data is not included.",
+    "bak.pass": "Passphrase (12+ characters)", "bak.passHint": "The passphrase is not stored. Without it the backup cannot be restored, so keep it somewhere else.",
+    "bak.download": "Download", "bak.downloaded": "Backup downloaded", "bak.short": "Use a passphrase of at least 12 characters",
+    "bak.restore": "Restore", "bak.restoreDesc": "Bring IAM and the bucket settings back from a backup file. The current IAM is replaced by the backup, and missing buckets are created.",
+    "bak.restoreBtn": "Restore", "bak.noFile": "Choose a backup file",
+    "bak.confirm": "Restore IAM and the bucket settings from this backup? The current users and policies are replaced.",
+    "bak.restored": "Restored ({b} bucket(s), {u} user(s))",
   },
 };
 
@@ -452,8 +542,8 @@ async function viewBucket(main, bucket, prefix) {
     acc += part + "/";
     crumbs.append(" / ", h("a", { href: "#/b/" + enc(bucket) + "/" + acc.split("/").map(enc).join("/") }, part));
   }
-  const panel = h("section", { class: "panel" }, crumbs);
-  main.append(panel);
+  const panel = h("section", { class: "panel" });
+  main.append(crumbs, bucketTabs(bucket, "objects"), panel);
 
   const fileInput = h("input", { type: "file", multiple: true, hidden: true, onchange: () => upload([...fileInput.files]) });
   const drop = h("div", { class: "drop" }, t("objects.drop"), h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); fileInput.click(); } }, t("objects.choose")), fileInput);
@@ -617,35 +707,157 @@ async function viewBucket(main, bucket, prefix) {
     } catch (e) { showErr(e); }
   }
 
-  // Trash settings for this bucket.
-  const info = (await api("GET", "/buckets")).buckets.find((b) => b.name === bucket) || {};
-  const days = h("input", { type: "number", min: "1", max: "3650", value: String(info.trashDays || 7), "aria-label": t("trash.title") });
-  main.append(h("section", { class: "panel" }, h("h2", {}, t("trash.title"), " ",
-    info.trashDays ? h("span", { class: "badge on" }, t("days", { n: info.trashDays })) : h("span", { class: "badge" }, t("off"))),
-    h("p", { class: "muted" }, t("trash.desc")),
-    h("div", { class: "row" }, days, h("button", { onclick: () => setTrash(parseInt(days.value, 10) || 0) }, t("trash.apply")),
-      info.trashDays ? h("button", { class: "ghost", onclick: () => setTrash(0) }, t("trash.disable")) : "")));
+}
+
+// bucketTabs is the tab bar of a bucket: its objects and its settings.
+function bucketTabs(bucket, current) {
+  return h("nav", { class: "tabs", "aria-label": bucket }, [["objects", "#/b/" + enc(bucket) + "/", "bucket.objects"], ["settings", "#/bs/" + enc(bucket), "bucket.settings"]]
+    .map(([k, href, label]) => h("a", { href, class: k === current ? "active" : "", "aria-current": k === current ? "page" : null }, t(label))));
+}
+
+// numInput is a small number field.
+function numInput(value, min, max) {
+  return h("input", { type: "number", min: String(min), max: String(max), value: value ? String(value) : "", class: "num-in" });
+}
+
+const PUBLIC_READ = (bucket) => ({
+  Version: "2012-10-17",
+  Statement: [{ Effect: "Allow", Principal: "*", Action: ["s3:GetObject"], Resource: ["arn:aws:s3:::" + bucket + "/*"] }],
+});
+
+async function viewBucketSettings(main, bucket) {
+  main.append(h("div", { class: "crumbs" }, h("a", { href: "#/buckets" }, t("nav.buckets")), " / ", h("a", { href: "#/b/" + enc(bucket) + "/" }, bucket)),
+    bucketTabs(bucket, "settings"));
+  const base = "/buckets/" + enc(bucket);
+  const [s, list] = await Promise.all([api("GET", base + "/settings"), api("GET", "/buckets")]);
+  const info = list.buckets.find((b) => b.name === bucket) || {};
+  const section = (title, badge, desc, ...rest) => h("section", { class: "panel" }, h("h2", {}, title, " ", badge || ""), desc ? h("p", { class: "muted" }, desc) : "", ...rest);
+
+  // Versioning.
+  const locked = s.lock.enabled;
+  main.append(section(t("col.versioning"), versioningBadge(s.versioning), t("set.versioningDesc"),
+    h("div", { class: "row" },
+      s.versioning !== "Enabled" ? h("button", { onclick: () => act(() => api("POST", base + "/versioning", { status: "Enabled" })) }, t("set.enable")) : "",
+      s.versioning === "Enabled" && !locked ? h("button", { class: "ghost", onclick: () => confirm(t("set.confirmSuspend")) &&
+        act(() => api("POST", base + "/versioning", { status: "Suspended" })) }, t("set.suspend")) : "",
+      locked ? h("span", { class: "muted" }, t("set.lockKeepsVersioning")) : "")));
+
+  // Trash.
+  const days = numInput(info.trashDays || 7, 1, 3650);
+  main.append(section(t("trash.title"), info.trashDays ? h("span", { class: "badge on" }, t("days", { n: info.trashDays })) : h("span", { class: "badge" }, t("off")),
+    t("trash.desc"),
+    h("div", { class: "row" }, days, h("span", { class: "muted" }, t("set.daysUnit")),
+      h("button", { onclick: () => act(() => api("POST", base + "/trash", { days: parseInt(days.value, 10) || 0 }), t("trash.saved")) }, t("trash.apply")),
+      info.trashDays ? h("button", { class: "ghost", onclick: () => act(() => api("POST", base + "/trash", { days: 0 }), t("trash.saved")) }, t("trash.disable")) : "")));
+
+  // Object Lock.
+  const mode = h("select", { "aria-label": t("set.mode") }, ["GOVERNANCE", "COMPLIANCE"].map((m) => h("option", { value: m, selected: m === (s.lock.mode || "GOVERNANCE") }, t("set.mode." + m))));
+  const ldays = numInput(s.lock.days || (s.lock.years ? s.lock.years * 365 : 30), 1, 36500);
+  const lockBadge = !locked ? h("span", { class: "badge" }, t("off"))
+    : s.lock.mode ? h("span", { class: "badge on" }, s.lock.mode + " " + (s.lock.days ? t("days", { n: s.lock.days }) : t("set.years", { n: s.lock.years })))
+      : h("span", { class: "badge warn" }, t("set.lockNoDefault"));
+  main.append(section(t("set.lock"), lockBadge, t("set.lockDesc"),
+    locked ? "" : h("p", { class: "notice" }, t("set.lockForever")),
+    h("div", { class: "row" }, mode, ldays, h("span", { class: "muted" }, t("set.daysUnit")),
+      h("button", { onclick: () => {
+        const n = parseInt(ldays.value, 10) || 0;
+        if (!locked && !confirm(t("set.confirmLock", { name: bucket }))) return;
+        if (mode.value === "COMPLIANCE" && !confirm(t("set.confirmCompliance", { n }))) return;
+        act(() => api("POST", base + "/lock", { mode: mode.value, days: n }));
+      } }, locked ? t("trash.apply") : t("set.enableLock")),
+      locked && s.lock.mode ? h("button", { class: "ghost", onclick: () => act(() => api("POST", base + "/lock", {})) }, t("set.clearDefault")) : ""),
+    h("p", { class: "hint" }, t("set.modeHint"))));
+
+  // Lifecycle rules (the trash rules are managed above).
+  const ruleText = (r) => [r.expireDays ? t("set.lc.expire", { n: r.expireDays }) : "", r.expireDate ? t("set.lc.expireDate", { d: r.expireDate }) : "",
+    r.noncurrentDays ? t(r.keepVersions ? "set.lc.noncurrentKeep" : "set.lc.noncurrent", { n: r.noncurrentDays, k: r.keepVersions }) : "",
+    r.expiredMarkers ? t("set.lc.markers") : "", r.abortDays ? t("set.lc.abort", { n: r.abortDays }) : ""].filter(Boolean).join(" · ");
+  const lcEditor = () => {
+    const id = h("input", { type: "text", required: true, maxlength: "255", autocomplete: "off" });
+    const prefix = h("input", { type: "text", placeholder: "logs/", autocomplete: "off" });
+    const exp = numInput(0, 1, 36500), nc = numInput(0, 1, 36500), keep = numInput(0, 1, 100), abort = numInput(0, 1, 3650);
+    const line = (input, label) => h("div", { class: "row" }, input, h("span", {}, label));
+    modal(t("set.lc.add"), [field(t("col.name"), id), field(t("set.prefix"), prefix, t("set.prefixHint")),
+      field(t("set.lc.actions"), h("div", { class: "stack" }, line(exp, t("set.lc.expireIn")), line(nc, t("set.lc.noncurrentIn")),
+        line(keep, t("set.lc.keepIn")), line(abort, t("set.lc.abortIn"))), t("set.lc.actionsHint"))],
+    t("create.submit"), async () => {
+      const n = (el) => parseInt(el.value, 10) || 0;
+      await api("POST", base + "/lifecycle", { id: id.value.trim(), prefix: prefix.value, expireDays: n(exp), noncurrentDays: n(nc), keepVersions: n(keep), abortDays: n(abort) });
+      toast(t("saved")); render();
+    });
+  };
+  const own = s.lifecycle.filter((r) => !r.trash);
+  main.append(section(t("set.lc.title"), own.length ? h("span", { class: "badge on" }, String(own.length)) : h("span", { class: "badge" }, t("off")), t("set.lc.desc"),
+    own.length ? h("table", {}, h("tbody", {}, own.map((r) => h("tr", {},
+      h("td", { class: "mono" }, r.id), h("td", { class: "mono" }, r.prefix || t("set.allKeys")),
+      h("td", {}, ruleText(r), r.other ? h("span", { class: "badge warn" }, t("set.lc.other")) : "", r.status !== "Enabled" ? h("span", { class: "badge" }, t("off")) : ""),
+      h("td", { class: "num" }, h("button", { class: "danger", onclick: () => confirm(t("set.lc.confirmDelete", { name: r.id })) &&
+        act(() => api("DELETE", base + "/lifecycle?id=" + enc(r.id)), t("objects.deleted")) }, t("delete"))))))) : "",
+    h("div", { class: "row" }, btn("plus", t("set.lc.add"), { class: "ghost", onclick: lcEditor }))));
+
+  // Replication (targets are registered on the Protection page).
+  const repEditor = async () => {
+    let targets = [];
+    try { targets = (await adm("GET", "/replication/targets")).targets || []; } catch (e) { showErr(e); return; }
+    if (!targets.length) { modal(t("set.rep.add"), [h("p", {}, t("set.rep.noTargets")), h("a", { href: "#/protection" }, t("set.rep.toProtection"))]); return; }
+    const target = h("select", {}, targets.map((x) => h("option", { value: x.id }, x.id + " → " + x.endpoint + "/" + x.bucket)));
+    const prefix = h("input", { type: "text", autocomplete: "off" });
+    const markers = h("input", { type: "checkbox" });
+    modal(t("set.rep.add"), [field(t("set.rep.target"), target), field(t("set.prefix"), prefix, t("set.prefixHint")),
+      h("label", { class: "check" }, markers, h("span", {}, t("set.rep.markers"))), h("p", { class: "hint" }, t("set.rep.addHint"))],
+    t("create.submit"), async () => {
+      await api("POST", base + "/replication", { target: target.value, prefix: prefix.value, deleteMarkers: markers.checked });
+      toast(t("saved")); render();
+    });
+  };
+  main.append(section(t("set.rep.title"), s.replication.length ? h("span", { class: "badge on" }, t("on")) : h("span", { class: "badge" }, t("off")), t("set.rep.desc"),
+    s.replication.length ? h("table", {}, h("tbody", {}, s.replication.map((r) => h("tr", {},
+      h("td", { class: "mono" }, r.target + " → " + r.destBucket), h("td", { class: "mono" }, r.prefix || t("set.allKeys")),
+      h("td", {}, r.deleteMarkers ? t("set.rep.withMarkers") : t("set.rep.noMarkers"), r.status !== "Enabled" ? h("span", { class: "badge" }, t("off")) : ""),
+      h("td", { class: "num" }, h("button", { class: "danger", onclick: () => confirm(t("set.rep.confirmDelete", { name: r.target })) &&
+        act(() => api("DELETE", base + "/replication?rule=" + enc(r.id)), t("objects.deleted")) }, t("delete"))))))) : "",
+    h("div", { class: "row" }, btn("plus", t("set.rep.add"), { class: "ghost", onclick: repEditor }),
+      s.replication.length ? h("button", { class: "ghost", onclick: async () => {
+        try {
+          const r = await adm("POST", "/replication/resync?bucket=" + enc(bucket) + "&wait=5");
+          toast(r.state === "running" ? t("set.rep.resyncRunning") : t("set.rep.resyncDone", { n: r.queued || 0 }));
+        } catch (e) { showErr(e); }
+      } }, t("set.rep.resync")) : "")));
 
   // Quota (needs the admin:GetBucketQuota permission; hidden without it).
   try {
-    const q = await api("GET", "/buckets/" + enc(bucket) + "/quota");
+    const q = await api("GET", base + "/quota");
     const size = h("input", { type: "text", value: q.size ? fmtSize(q.size).replace(/\s+/g, "") : "", placeholder: "500GiB", "aria-label": t("quota.title") });
     const pct = q.size ? Math.min(100, Math.round(100 * q.used / q.size)) : 0;
-    main.append(h("section", { class: "panel" }, h("h2", {}, t("quota.title"), " ",
-      q.size ? h("span", { class: "badge" + (pct >= 90 ? " warn" : " on") }, pct + "%") : h("span", { class: "badge" }, t("off"))),
-      h("p", { class: "muted" }, t("quota.desc")),
+    const setQuota = (v) => act(() => api("POST", base + "/quota", { size: v.trim() }), t("quota.saved"));
+    main.append(section(t("quota.title"), q.size ? h("span", { class: "badge" + (pct >= 90 ? " warn" : " on") }, pct + "%") : h("span", { class: "badge" }, t("off")),
+      t("quota.desc"),
       h("p", {}, q.size ? t("quota.used", { used: fmtSize(q.used), size: fmtSize(q.size), pct }) : t("quota.none", { used: fmtSize(q.used) })),
       h("div", { class: "row" }, size, h("button", { onclick: () => setQuota(size.value) }, t("trash.apply")),
         q.size ? h("button", { class: "ghost", onclick: () => setQuota("") }, t("quota.remove")) : "")));
   } catch (e) { /* no permission: the panel is not shown */ }
 
-  async function setQuota(v) {
-    try { await api("POST", "/buckets/" + enc(bucket) + "/quota", { size: v.trim() }); toast(t("quota.saved")); render(); } catch (e) { showErr(e); }
-  }
-
-  async function setTrash(n) {
-    try { await api("POST", "/buckets/" + enc(bucket) + "/trash", { days: n }); toast(t("trash.saved")); render(); } catch (e) { showErr(e); }
-  }
+  // Access: the bucket policy.
+  const polEditor = (start) => {
+    const doc = h("textarea", { class: "mono code", rows: "16", spellcheck: "false" });
+    doc.value = JSON.stringify(start, null, 2);
+    modal(t("set.pol.title"), [field(t("iam.document"), doc, t("set.pol.hint"))], t("iam.save"), async () => {
+      let text;
+      try { text = JSON.stringify(JSON.parse(doc.value)); } catch (e) { throw new Error(t("iam.badJSON", { e: e.message })); }
+      await api("PUT", base + "/policy", undefined, text);
+      toast(t("saved")); render();
+    }, { wide: true });
+  };
+  let current = null;
+  try { current = s.policy ? JSON.parse(s.policy) : null; } catch (e) { /* shown as is */ }
+  main.append(section(t("set.pol.access"), info.public ? h("span", { class: "badge warn" }, t("public")) : s.policy ? h("span", { class: "badge" }, t("set.pol.custom")) : h("span", { class: "badge" }, t("private")),
+    t("set.pol.desc"),
+    s.policy ? h("pre", { class: "pv-text policy" }, current ? JSON.stringify(current, null, 2) : s.policy) : "",
+    h("div", { class: "row" },
+      h("button", { class: "ghost", onclick: () => polEditor(current || PUBLIC_READ(bucket)) }, s.policy ? t("iam.edit") : t("set.pol.add")),
+      !s.policy ? h("button", { class: "ghost", onclick: () => confirm(t("set.pol.confirmPublic", { name: bucket })) &&
+        act(() => api("PUT", base + "/policy", undefined, JSON.stringify(PUBLIC_READ(bucket)))) }, t("set.pol.makePublic")) : "",
+      s.policy ? h("button", { class: "danger", onclick: () => confirm(t("set.pol.confirmDelete")) && act(() => api("DELETE", base + "/policy"), t("objects.deleted")) }, t("set.pol.remove")) : "")));
 }
 
 async function viewProtection(main) {
@@ -664,8 +876,8 @@ async function viewProtection(main) {
     } }, t("prot.enable7"))));
   }
   if (level < 1) next.append(h("li", { class: "mono" }, t("prot.ec")));
-  if (level < 3) next.append(h("li", { class: "mono" }, t("prot.offsite")));
-  next.append(h("li", { class: "mono" }, t("prot.backupCfg")));
+  if (level < 3) next.append(h("li", {}, t("prot.offsite")));
+  next.append(h("li", {}, t("prot.backupCfg")));
   main.append(h("section", { class: "panel" }, h("h1", {}, t("prot.title")),
     h("p", {}, h("strong", {}, t("prot.current", { n: level })), " ", allTrash ? h("span", { class: "badge on" }, t("trash.title") + " ✓") : ""),
     info.server && info.server.protection ? h("p", { class: "muted" }, info.server.protection) : "", levels));
@@ -688,6 +900,89 @@ async function viewProtection(main) {
       h("p", { class: "muted" }, hs.lastRun ? t("heal.last", { t: new Date(hs.lastRun).toLocaleString() }) : t("heal.never"))));
   }
   main.append(h("section", { class: "panel" }, h("h2", {}, t("prot.next")), next));
+  if (me && me.admin) {
+    await replicationTargets(main);
+    main.append(backupPanel());
+  }
+}
+
+// replicationTargets lists the replication destinations (absent when
+// replication is not enabled on the server).
+async function replicationTargets(main) {
+  let st;
+  try { st = await adm("GET", "/replication/targets"); } catch (e) { return; }
+  const targets = st.targets || [];
+  const editor = () => {
+    const id = h("input", { type: "text", required: true, pattern: "[a-z0-9][a-z0-9\\-]{0,62}", autocomplete: "off", placeholder: "dr-site" });
+    const endpoint = h("input", { type: "text", required: true, autocomplete: "off", placeholder: "https://s3.example.com:9000" });
+    const bucket = h("input", { type: "text", required: true, autocomplete: "off" });
+    const region = h("input", { type: "text", autocomplete: "off", placeholder: "us-east-1" });
+    const ak = h("input", { type: "text", required: true, autocomplete: "off", spellcheck: "false" });
+    const sk = h("input", { type: "password", required: true, autocomplete: "new-password" });
+    const insecure = h("input", { type: "checkbox" });
+    const ca = h("textarea", { class: "mono code", rows: "4", spellcheck: "false", placeholder: "-----BEGIN CERTIFICATE-----" });
+    modal(t("rep.add"), [field(t("rep.id"), id, t("rep.idHint")), field(t("rep.endpoint"), endpoint), field(t("rep.bucket"), bucket, t("rep.bucketHint")),
+      field(t("rep.region"), region), field(t("login.ak"), ak), field(t("login.sk"), sk, t("rep.keyHint")),
+      field(t("rep.ca"), ca, t("rep.caHint")), h("label", { class: "check" }, insecure, h("span", {}, t("rep.insecure")))],
+    t("create.submit"), async () => {
+      await adm("POST", "/replication/targets", { id: id.value.trim(), endpoint: endpoint.value.trim(), bucket: bucket.value.trim(), region: region.value.trim(),
+        accessKey: ak.value.trim(), secretKey: sk.value, insecure: insecure.checked, ca: ca.value.trim() });
+      toast(t("saved")); render();
+    }, { wide: true });
+  };
+  const lag = (s) => s >= 3600 ? Math.round(s / 360) / 10 + " h" : s >= 60 ? Math.round(s / 60) + " min" : Math.round(s) + " s";
+  main.append(h("section", { class: "panel" }, h("h2", {}, t("rep.title")), h("p", { class: "muted" }, t("rep.desc")),
+    targets.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("rep.id")), h("th", {}, t("rep.dest")), h("th", { class: "num" }, t("rep.queued")),
+      h("th", { class: "num hide-sm" }, t("rep.completed")), h("th", { class: "num hide-sm" }, t("rep.failed")), h("th", { class: "num" }, t("rep.lag")), h("th", {}))),
+    h("tbody", {}, targets.map((x) => h("tr", {},
+      h("td", { class: "mono" }, x.id),
+      h("td", {}, h("div", { class: "mono break" }, x.endpoint + "/" + x.bucket), x.lastError ? h("div", { class: "error small" }, x.lastError) : ""),
+      h("td", { class: "num" }, String(x.queued || 0)), h("td", { class: "num hide-sm" }, String(x.completed || 0)),
+      h("td", { class: "num hide-sm" }, String(x.failed || 0)), h("td", { class: "num" }, x.queued ? lag(x.oldestSeconds || 0) : "—"),
+      h("td", { class: "num" }, h("button", { class: "danger", onclick: () => confirm(t("rep.confirmDelete", { name: x.id })) &&
+        act(() => adm("DELETE", "/replication/targets/" + enc(x.id)), t("objects.deleted")) }, t("delete"))))))) : h("p", { class: "muted" }, t("rep.none")),
+    (st.resyncs || []).length ? h("ul", { class: "small" }, st.resyncs.map((r) => h("li", {}, t("rep.resyncLine", { b: r.bucket, s: I18N.en["rep.state." + r.state] ? t("rep.state." + r.state) : r.state, n: r.scanned || 0, q: r.queued || 0 })))) : "",
+    h("div", { class: "row" }, btn("plus", t("rep.add"), { class: "ghost", onclick: editor }))));
+}
+
+// backupPanel downloads and restores the encrypted configuration backup
+// (IAM and the settings of every bucket).
+function backupPanel() {
+  const pass = h("input", { type: "password", minlength: "12", autocomplete: "new-password", "aria-label": t("bak.pass"), placeholder: t("bak.pass") });
+  const rpass = h("input", { type: "password", minlength: "12", autocomplete: "off", "aria-label": t("bak.pass"), placeholder: t("bak.pass") });
+  const file = h("input", { type: "file", accept: ".json,application/json" });
+  const send = async (method, body) => {
+    const resp = await fetch("api/admin/config/" + (method === "GET" ? "backup" : "restore"), { method, body, credentials: "same-origin",
+      headers: { "X-Pinion-Console": "1", "X-Pinion-Passphrase": method === "GET" ? pass.value : rpass.value } });
+    if (!resp.ok) throw new APIError(resp.status, await resp.json().catch(() => ({})));
+    return resp;
+  };
+  return h("section", { class: "panel" }, h("h2", {}, t("bak.title")), h("p", { class: "muted" }, t("bak.desc")),
+    h("form", { class: "row", onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (pass.value.length < 12) { toast(t("bak.short"), true); return; }
+      try {
+        const blob = await (await send("GET")).blob();
+        const a = h("a", { href: URL.createObjectURL(blob), download: "pinion-config-backup-" + new Date().toISOString().slice(0, 10) + ".json" });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        pass.value = "";
+        toast(t("bak.downloaded"));
+      } catch (e) { showErr(e); }
+    } }, pass, btn("download", t("bak.download"), { type: "submit" })),
+    h("p", { class: "hint" }, t("bak.passHint")),
+    h("h2", { class: "sub2" }, t("bak.restore")), h("p", { class: "muted" }, t("bak.restoreDesc")),
+    h("form", { class: "row", onsubmit: async (ev) => {
+      ev.preventDefault();
+      if (!file.files.length) { toast(t("bak.noFile"), true); return; }
+      if (!confirm(t("bak.confirm"))) return;
+      try {
+        const r = await (await send("POST", file.files[0])).json();
+        rpass.value = "";
+        toast(t("bak.restored", { b: r.buckets || 0, u: r.users || 0 }));
+        render();
+      } catch (e) { showErr(e); }
+    } }, file, rpass, btn("upload", t("bak.restoreBtn"), { type: "submit", class: "ghost" })));
 }
 
 async function viewApprovals(main, all) {
@@ -1139,7 +1434,7 @@ function chrome(hash) {
     $("#avatar").textContent = (me.user || "?").slice(0, 1).toUpperCase();
     $("#avatar").title = me.user;
   }
-  const route = hash.startsWith("#/b/") ? "buckets" : (hash.slice(2).split("/")[0] || "buckets");
+  const route = hash.startsWith("#/b/") || hash.startsWith("#/bs/") ? "buckets" : (hash.slice(2).split("/")[0] || "buckets");
   document.querySelectorAll("#nav a").forEach((a) => {
     const on = a.dataset.route === route;
     a.classList.toggle("active", on);
@@ -1180,6 +1475,7 @@ async function render() {
   $("#main").scrollTop = 0;
   try {
     if (hash === "#/login") { if (me) { go("#/buckets"); return; } viewLogin(main); }
+    else if (hash.startsWith("#/bs/")) await viewBucketSettings(main, decodeURIComponent(hash.slice(5)));
     else if (hash.startsWith("#/b/")) {
       const rest = hash.slice(4);
       const i = rest.indexOf("/");

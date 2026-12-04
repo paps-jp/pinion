@@ -28,7 +28,7 @@ description: 新しく書いたバージョンを、別の S3（Pinion、MinIO�
 
 ## レプリケーションを設定する
 
-例として、`local/prod` を、別拠点の Pinion の `dr/prod-copy` へ複製します。
+例として、`local/prod` を、別拠点の Pinion の `dr/prod-copy` へ複製します。Console でも同じことができます。「保護レベル」ページで送り先を登録し、バケットの「設定」タブで追加します（[Console](/console/#バケットの設定)）。
 
 1. 送り先を alias として登録します。
 

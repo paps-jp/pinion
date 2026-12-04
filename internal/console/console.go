@@ -710,6 +710,9 @@ func (h *Handler) bucketOp(ctx context.Context, w http.ResponseWriter, r *http.R
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trashDays": in.Days})
 	default:
+		if ok, err := h.bucketSettings(ctx, w, r, c, bucket, op); ok {
+			return err
+		}
 		return &apiErr{Status: http.StatusNotFound, Code: "NotFound", Message: "no such bucket operation"}
 	}
 	return nil

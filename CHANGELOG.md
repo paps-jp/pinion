@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Console: the Users page is now Users & access, with tabs for users, groups, policies and access keys (service accounts). Administrators can change a user's policies and groups, give a user a new secret key, create, edit, disable and delete groups, write their own policies in a JSON editor (built-in policies can be viewed and copied as a new one), and create access keys for any user with an optional expiry date and a narrowing policy. Users who are not administrators see their own access keys and can create and delete them. The Console forwards these requests to the admin API signed with the signed-in user's key, so the permissions are the same as with `pinion admin`.
+- Console: a bucket has a Settings tab next to its objects: versioning (enable or suspend), the trash, Object Lock (enable it, set or remove the default retention, with a warning before it is enabled for good or set to COMPLIANCE), lifecycle rules (add rules that delete objects, old versions or unfinished uploads, and delete rules), replication to a registered destination (add, remove, send the existing objects), the quota and the bucket policy (a JSON editor, or readable by anyone in a click). The trash and quota panels moved there from below the object list.
+- Console: administrators see, on the Protection page, the replication destinations with their queue, failures and lag, can register and remove destinations, and can download and restore the encrypted configuration backup (as `pinion admin backup-config`).
+- Documentation: two links to the bucket quota section of the Japanese operations page pointed to an anchor that does not exist.
 - Console: moving to another page while one is still loading no longer shows both pages.
 
 ## v1.0.0-rc.13
