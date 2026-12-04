@@ -1430,24 +1430,11 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.mu.Unlock()
 	// The kept entries are read outside the lock (the run stays open until
 	// the merge swaps it in or gives up).
-	docs := make([]Doc, 0, ndocs)
-	for k, s := range ins {
-		for d, nd := range keep[k] {
-			if nd < 0 {
-				continue
-			}
-			e, err := s.entry(uint32(d))
-			if err != nil {
-				return false, err
-			}
-			docs = append(docs, *e)
-		}
-	}
 
 	name := fmt.Sprintf("seg-%016x.ngp", seq)
 	path := filepath.Join(b.dir, name)
 	tmp := path + ".tmp"
-	if err := mergeSegments(tmp, ins, keep, docs, b.key); err != nil {
+	if err := mergeSegments(tmp, ins, keep, b.key); err != nil {
 		os.Remove(tmp)
 		return false, err
 	}
@@ -1475,7 +1462,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		return false, err
 	}
 	m := b.man
-	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: level, Day: day, Docs: len(docs)}), m.Segments[at+len(ins):]...)
+	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: level, Day: day, Docs: ndocs}), m.Segments[at+len(ins):]...)
 	m.NextSeq = b.seq
 	if err := b.writeManifest(m); err != nil {
 		out.close()

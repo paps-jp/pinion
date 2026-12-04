@@ -266,39 +266,47 @@ func (w *writer) docs(ds []Doc) error {
 		return err
 	}
 	for i := 0; i < len(ds); i += DocChunk {
-		var raw []byte
-		end := min(i+DocChunk, len(ds))
-		for _, d := range ds[i:end] {
-			raw = append(raw, byte(d.Kind))
-			raw = putString(raw, d.Key)
-			raw = putString(raw, d.VersionID)
-			raw = putString(raw, d.ETag)
-			raw = binary.AppendVarint(raw, d.Modified)
-			raw = binary.AppendVarint(raw, d.Size)
-			raw = putString(raw, d.Reason)
-			raw = binary.AppendUvarint(raw, uint64(d.TextBlock))
-			raw = binary.AppendUvarint(raw, uint64(d.TextOff))
-			raw = binary.AppendUvarint(raw, uint64(d.TextLen))
-			if d.TextCut {
-				raw = append(raw, 1)
-			} else {
-				raw = append(raw, 0)
-			}
-			raw = binary.AppendUvarint(raw, uint64(d.Extractor))
-			raw = putString(raw, d.DocKey)
-			raw = putString(raw, d.Group)
-			raw = binary.AppendVarint(raw, d.Time)
-			raw = binary.AppendUvarint(raw, uint64(d.Line))
-			raw = putString(raw, d.Attrs)
-			raw = append(raw, b2u8(d.Imported))
-		}
-		off, l, c, err := w.part(raw)
-		if err != nil {
+		if err := w.docChunk(ds[i:min(i+DocChunk, len(ds))]); err != nil {
 			return err
 		}
-		w.chunks = append(w.chunks, chunkMeta{off, l, c, uint32(end - i)})
 	}
-	w.ndocs = uint32(len(ds))
+	return nil
+}
+
+// docChunk writes a chunk of the document table: DocChunk documents, fewer
+// only for the last chunk. Text blocks and chunks may come in any order.
+func (w *writer) docChunk(ds []Doc) error {
+	raw := make([]byte, 0, 64*len(ds))
+	for _, d := range ds {
+		raw = append(raw, byte(d.Kind))
+		raw = putString(raw, d.Key)
+		raw = putString(raw, d.VersionID)
+		raw = putString(raw, d.ETag)
+		raw = binary.AppendVarint(raw, d.Modified)
+		raw = binary.AppendVarint(raw, d.Size)
+		raw = putString(raw, d.Reason)
+		raw = binary.AppendUvarint(raw, uint64(d.TextBlock))
+		raw = binary.AppendUvarint(raw, uint64(d.TextOff))
+		raw = binary.AppendUvarint(raw, uint64(d.TextLen))
+		if d.TextCut {
+			raw = append(raw, 1)
+		} else {
+			raw = append(raw, 0)
+		}
+		raw = binary.AppendUvarint(raw, uint64(d.Extractor))
+		raw = putString(raw, d.DocKey)
+		raw = putString(raw, d.Group)
+		raw = binary.AppendVarint(raw, d.Time)
+		raw = binary.AppendUvarint(raw, uint64(d.Line))
+		raw = putString(raw, d.Attrs)
+		raw = append(raw, b2u8(d.Imported))
+	}
+	off, l, c, err := w.part(raw)
+	if err != nil {
+		return err
+	}
+	w.chunks = append(w.chunks, chunkMeta{off, l, c, uint32(len(ds))})
+	w.ndocs += uint32(len(ds))
 	return nil
 }
 
@@ -1441,7 +1449,7 @@ func (it *rowIter) next() {
 
 // mergeSegments writes the documents of ins kept by keep (keep[i][d] is the
 // new number of document d of ins[i], or -1) into path.
-func mergeSegments(path string, ins []*segment, keep [][]int32, docs []Doc, key []byte) error {
+func mergeSegments(path string, ins []*segment, keep [][]int32, key []byte) error {
 	w, err := newWriter(path, key)
 	if err != nil {
 		return err
@@ -1450,24 +1458,50 @@ func mergeSegments(path string, ins []*segment, keep [][]int32, docs []Doc, key 
 		w.abort()
 		return err
 	}
+	// The kept entries, read from the runs (through the cache) and written a
+	// chunk at a time with their texts: memory holds one chunk, not the
+	// table of the merged segment.
+	chunk := make([]Doc, 0, DocChunk)
+	var n int32
 	for k, s := range ins {
 		for d, nd := range keep[k] {
 			if nd < 0 {
 				continue
 			}
-			docs[nd].TextBlock, docs[nd].TextOff, docs[nd].TextLen = 0, 0, 0
+			if nd != n {
+				return fail(fmt.Errorf("search-text: merge: document %d out of order", nd))
+			}
+			n++
+			e, err := s.entry(uint32(d))
+			if err != nil {
+				return fail(err)
+			}
+			doc := *e
+			doc.rec = nil
+			doc.TextBlock, doc.TextOff, doc.TextLen = 0, 0, 0
 			rec, cut, err := s.textRecord(uint32(d))
 			if err != nil {
 				return fail(err)
 			}
 			if rec != nil {
-				if err := w.text(&docs[nd], rec, cut); err != nil {
+				if err := w.text(&doc, rec, cut); err != nil {
 					return fail(err)
 				}
 			}
+			if chunk = append(chunk, doc); len(chunk) == DocChunk {
+				if err := w.docChunk(chunk); err != nil {
+					return fail(err)
+				}
+				chunk = chunk[:0]
+			}
 		}
 	}
-	if err := w.docs(docs); err != nil {
+	if len(chunk) > 0 {
+		if err := w.docChunk(chunk); err != nil {
+			return fail(err)
+		}
+	}
+	if err := w.flushText(); err != nil {
 		return fail(err)
 	}
 	its := make([]*rowIter, len(ins))
