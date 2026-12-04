@@ -17,17 +17,21 @@ import (
 
 // A run file:
 //
-//	"PNIX" 1                              magic and format version
+//	"PNIX" version                        magic and format version (1, or 2 in a pack index)
 //	block...                              uvarint count, entries, CRC32C (about 64 KiB each)
 //	meta                                  uvarint blocks, per block: first key, offset, length;
 //	                                      bloom: uvarint k, uvarint bits, bytes; uvarint entries
 //	u64 meta offset, u32 meta CRC32C, "PNIX"
+//
+// Version 2 entries carry the LSN of the change and, for a pack key, the
+// location of its record in the log (codec.go).
 const (
-	runMagic   = "PNIX"
-	runVersion = 1
-	blockSize  = 64 << 10
-	bloomBits  = 10 // per entry
-	bloomK     = 7
+	runMagic    = "PNIX"
+	runVersion1 = 1
+	runVersion2 = 2
+	blockSize   = 64 << 10
+	bloomBits   = 10 // per entry
+	bloomK      = 7
 )
 
 // ---------------------------------------------------------------- bloom
@@ -78,9 +82,10 @@ type blockRef struct {
 	length int64
 }
 
-// writeRun writes the entries of next (sorted, unique keys) to path and
-// returns the number of entries. n is a size hint for the bloom filter.
-func writeRun(path string, n int, fsync bool, next func() (entry, bool, error)) (int64, error) {
+// writeRun writes the entries of next (sorted, unique keys) to path in run
+// format version and returns the number of entries. n is a size hint for
+// the bloom filter.
+func writeRun(path string, version byte, n int, fsync bool, next func() (entry, bool, error)) (int64, error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return 0, err
@@ -99,7 +104,7 @@ func writeRun(path string, n int, fsync bool, next func() (entry, bool, error)) 
 		off += int64(len(b))
 		return err
 	}
-	if err := write(append([]byte(runMagic), runVersion)); err != nil {
+	if err := write(append([]byte(runMagic), version)); err != nil {
 		return 0, err
 	}
 	bl := newBloom(n)
@@ -134,7 +139,7 @@ func writeRun(path string, n int, fsync bool, next func() (entry, bool, error)) 
 		if count == 0 {
 			first = e.Key
 		}
-		body = appendEntry(body, e)
+		body = appendEntry(body, e, version == runVersion2)
 		count++
 		total++
 		bl.add(e.Key)
@@ -191,6 +196,7 @@ func writeRun(path string, n int, fsync bool, next func() (entry, bool, error)) 
 type run struct {
 	seq     uint64
 	path    string
+	version byte
 	blocks  []blockRef
 	bloom   *bloom
 	entries int64
@@ -228,7 +234,7 @@ func readRunMeta(f *os.File) (*run, error) {
 	if _, err := f.ReadAt(head, 0); err != nil || string(head[:4]) != runMagic {
 		return nil, fmt.Errorf("%w: header", ErrCorrupt)
 	}
-	if head[4] != runVersion {
+	if head[4] != runVersion1 && head[4] != runVersion2 {
 		return nil, fmt.Errorf("kindex: unsupported run version %d", head[4])
 	}
 	foot := make([]byte, 16)
@@ -247,7 +253,7 @@ func readRunMeta(f *os.File) (*run, error) {
 		return nil, fmt.Errorf("%w: meta checksum", ErrCorrupt)
 	}
 	d := &decoder{b: meta}
-	r := &run{}
+	r := &run{version: head[4]}
 	nb := d.uvarint()
 	if nb > uint64(len(meta)) {
 		return nil, ErrCorrupt
@@ -291,7 +297,7 @@ func (r *run) readBlock(i int) ([]entry, error) {
 	if err != nil && err != io.EOF {
 		return nil, err
 	}
-	es, err := decodeBlock(buf)
+	es, err := decodeBlock(buf, r.version == runVersion2)
 	if err != nil {
 		return nil, fmt.Errorf("%s block %d: %w", r.path, i, err)
 	}

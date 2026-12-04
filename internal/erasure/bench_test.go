@@ -97,7 +97,7 @@ func BenchmarkEncodeStream(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, err := c.EncodeStream(bytes.NewReader(data), ws, BlockSize, g.k); err != nil {
+				if _, err := c.EncodeStream(bytes.NewReader(data), ws, BlockSize, g.k, HashCRC32C); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -120,7 +120,7 @@ func BenchmarkDecodeStream(b *testing.B) {
 			bufs[i] = &bytes.Buffer{}
 			ws[i] = bufs[i]
 		}
-		if _, err := c.EncodeStream(bytes.NewReader(data), ws, BlockSize, g.k+g.m); err != nil {
+		if _, err := c.EncodeStream(bytes.NewReader(data), ws, BlockSize, g.k+g.m, HashCRC32C); err != nil {
 			b.Fatal(err)
 		}
 		files := make([][]byte, len(bufs))
@@ -130,7 +130,7 @@ func BenchmarkDecodeStream(b *testing.B) {
 		open := func(shard int, off, n int64) (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(files[shard][off : off+n])), nil
 		}
-		layout := Layout{Size: streamSize, K: g.k, BlockSize: BlockSize}
+		layout := Layout{Size: streamSize, K: g.k, BlockSize: BlockSize, Hash: HashCRC32C}
 		for _, degraded := range []bool{false, true} {
 			name := fmt.Sprintf("%d+%d/healthy", g.k, g.m)
 			var skip []bool

@@ -10,29 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/kindex"
 	"github.com/paps-jp/pinion/internal/topology"
 )
-
-// abandon stops a set as if the process died: no checkpoint, the format
-// version stays as it is.
-func (s *Set) abandon() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, b := range s.buckets {
-		b.idx.Abandon()
-	}
-}
-
-func formatVersionOf(t *testing.T, root string) int {
-	t.Helper()
-	f, ok, err := ReadFormat(root)
-	if err != nil || !ok {
-		t.Fatalf("format: %v %v", ok, err)
-	}
-	return f.Version
-}
 
 // walHasLog reports whether a bucket's WAL still holds meta log records.
 func walHasLog(t *testing.T, s *Set, bucket string) bool {
@@ -58,6 +41,10 @@ func walHasLog(t *testing.T, s *Set, bucket string) bool {
 // sync (or leaves them empty, or keeps a removed key) loses nothing that
 // was acknowledged: the next start replays the log.
 func TestMetaLogCrash(t *testing.T) {
+	// The test checks what a clean stop leaves: Close must not give up on
+	// a file system sync that is slow on a busy CI machine.
+	defer func(old time.Duration) { kindex.CloseWait = old }(kindex.CloseWait)
+	kindex.CloseWait = 5 * time.Minute
 	ctx := context.Background()
 	root := t.TempDir()
 	open := func(o Options) *Set {
@@ -139,8 +126,10 @@ func TestMetaLogCrash(t *testing.T) {
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("listing after the crash: %v %v", keys, err)
 	}
-	if walHasLog(t, s, "b") {
-		t.Fatal("the replay left meta log records")
+	// Opening did not wait for a file system sync: the replayed records
+	// stay until a checkpoint (here Close) has synced.
+	if !walHasLog(t, s, "b") {
+		t.Fatal("the replay dropped the log before a sync")
 	}
 
 	// A clean stop leaves a drive an older build opens (v3, key records).
@@ -184,7 +173,7 @@ func TestMetaLogDowngradeGuard(t *testing.T) {
 	if f.Version != formatVersionLog {
 		t.Fatalf("format v%d while running", f.Version)
 	}
-	f.Version = formatVersionLog + 1
+	f.Version = formatVersionPack + 1
 	if err := writeFormat(root, f); err != nil {
 		t.Fatal(err)
 	}

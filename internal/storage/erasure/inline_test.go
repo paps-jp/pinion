@@ -82,8 +82,9 @@ func TestInlineSmallObjects(t *testing.T) {
 	if dataFiles(r.dirs[0]) != 1 {
 		t.Fatal("an object over the limit is not in a data file")
 	}
-	if m := readMetaFile(t, r, 0, "b", "big"); !strings.Contains(m, `"v":2`) {
-		t.Fatalf("metadata without inline data is not v2: %.100s", m)
+	// No inline data; v4 for the CRC-32C shard hashes.
+	if m := readMetaFile(t, r, 0, "b", "big"); !strings.Contains(m, `"v":4`) || strings.Contains(m, `"inline"`) {
+		t.Fatalf("metadata of a data file: %.100s", m)
 	}
 	if got, err := r.get("b", "big", "", 0, -1); err != nil || !bytes.Equal(got, big) {
 		t.Fatalf("get big: %v", err)
@@ -198,7 +199,7 @@ func TestInlineOff(t *testing.T) {
 	if dataFiles(r.dirs[0]) != 1 {
 		t.Fatal("inline data was not turned off")
 	}
-	if m := readMetaFile(t, r, 0, "b", "k"); !strings.Contains(m, `"v":2`) {
+	if m := readMetaFile(t, r, 0, "b", "k"); strings.Contains(m, `"inline"`) {
 		t.Fatalf("meta: %s", m)
 	}
 }

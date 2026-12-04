@@ -75,9 +75,13 @@ func (s *Set) encodeTo(ctx context.Context, r io.Reader, e objmeta.EC, path stri
 	if err != nil {
 		return 0, "", nil, err
 	}
+	lay, err := layoutOf(e, 0)
+	if err != nil {
+		return 0, "", nil, err
+	}
 	_, wq := quorums(e.K, e.M)
 	sw := s.openShardWriters(ctx, path)
-	res, err := c.EncodeStream(r, sw.byShard(e), int(e.BlockSize), wq)
+	res, err := c.EncodeStream(r, sw.byShard(e), int(e.BlockSize), wq, lay.Hash)
 	sw.close(e, res.Errs)
 	if err == nil && countNil(sw.errs) < wq {
 		err = storage.ErrWriteQuorum
@@ -302,18 +306,18 @@ func (s *Set) statVersion(ctx context.Context, bucketName, key, vid string) (*ob
 		}
 		return nil, nil, false, storage.ErrObjectNotFound
 	}
-	st, err := s.readMeta(ctx, bucketName, key)
+	m, err := s.readMetaEarly(ctx, bucketName, key)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	v, latest, err := objmeta.FindVersion(st.m, vid)
+	v, latest, err := objmeta.FindVersion(m, vid)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	if v.DeleteMarker {
-		return st.m, v, latest, &storage.DeleteMarkerError{VersionID: v.VersionID}
+		return m, v, latest, &storage.DeleteMarkerError{VersionID: v.VersionID}
 	}
-	return st.m, v, latest, nil
+	return m, v, latest, nil
 }
 
 func (s *Set) StatObject(ctx context.Context, bucketName, key, vid string) (storage.ObjectInfo, error) {
@@ -351,13 +355,13 @@ func (s *Set) ListVersions(ctx context.Context, bucketName, key string) ([]stora
 	if _, ok := b.idx.Get(key); !ok {
 		return nil, nil
 	}
-	st, err := s.readMeta(ctx, bucketName, key)
+	m, err := s.readMetaEarly(ctx, bucketName, key)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]storage.ObjectInfo, len(st.m.Versions))
-	for i := range st.m.Versions {
-		out[i] = st.m.Versions[i].Info(bucketName, key, i == 0)
+	out := make([]storage.ObjectInfo, len(m.Versions))
+	for i := range m.Versions {
+		out[i] = m.Versions[i].Info(bucketName, key, i == 0)
 	}
 	return out, nil
 }
@@ -597,8 +601,12 @@ func (r *partsReader) openPart(part objmeta.PartRef, off, n int64) (io.ReadClose
 		pos[sh] = p
 	}
 	path := r.dir + "/" + part.File
+	lay, err := layoutOf(r.ec, part.Size)
+	if err != nil {
+		return nil, err
+	}
 	return r.c.NewReader(ec.ReadOptions{
-		Layout: ec.Layout{Size: part.Size, K: r.ec.K, BlockSize: r.ec.BlockSize},
+		Layout: lay,
 		Offset: off, Length: n,
 		Open: func(shard int, off, n int64) (io.ReadCloser, error) {
 			return r.s.drives[pos[shard]].Open(r.ctx, path, off, n)

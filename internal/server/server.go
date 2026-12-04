@@ -146,11 +146,19 @@ type Config struct {
 	// InlineMax is the largest object stored inside meta.json instead of a
 	// data file (0: the default for the set size, negative: off).
 	InlineMax int64
+	// BitrotSHA256 makes erasure sets write new shard files with the SHA-256
+	// block hash older builds read, instead of CRC-32C
+	// (PINION_BITROT_HASH=sha256).
+	BitrotSHA256 bool
 	// NoMetaLog turns off the meta log of the single-drive backend
 	// (PINION_META_LOG=off): each meta.json is then synced on its own.
 	NoMetaLog bool
-	EventLog  bool
-	Log       *slog.Logger
+	// Pack keeps the metadata of new small keys of the single-drive backend
+	// in its key index's log (PINION_PACK=on): no directory or meta.json per
+	// key. The drive becomes format v5 for good.
+	Pack     bool
+	EventLog bool
+	Log      *slog.Logger
 }
 
 // Instance is an assembled server.
@@ -633,7 +641,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			if err != nil {
 				return nil, err
 			}
-			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax, NoMetaLog: cfg.NoMetaLog})
+			set, err := factory(topo.Pools[0].Sets[0], ext.BackendOptions{DeploymentID: depID, Fsync: cfg.Fsync, InlineMax: cfg.InlineMax, NoMetaLog: cfg.NoMetaLog, Pack: cfg.Pack})
 			if err != nil {
 				return nil, err
 			}
@@ -727,7 +735,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 	}
 	var backends []storage.SetBackend
 	for si := 0; si < info.Sets; si++ {
-		o := erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax}
+		o := erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax, SHA256: cfg.BitrotSHA256}
 		if cl != nil {
 			set := si
 			o.Distributed = true

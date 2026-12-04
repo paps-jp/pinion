@@ -91,8 +91,21 @@ func TestInlineMarshalVersions(t *testing.T) {
 	if f := UnreferencedFiles(back.Versions[:1], back.Versions[1:]); len(f) != 0 {
 		t.Fatalf("files of an inline version: %v", f)
 	}
+	// A data file with CRC-32C block hashes makes it v4, whatever else the
+	// versions hold; SHA-256 (no name) does not.
+	m.Versions = append(m.Versions, Version{VersionID: "c", Parts: []PartRef{{N: 1, File: "d-3"}}, EC: &EC{K: 2, M: 2}})
+	if raw, _ = Marshal(m); !strings.HasPrefix(string(raw), `{"v":3,`) {
+		t.Fatalf("SHA-256 shards: %s", raw)
+	}
+	m.Versions[2].EC.Hash = "crc32c"
+	if raw, _ = Marshal(m); !strings.HasPrefix(string(raw), `{"v":4,`) {
+		t.Fatalf("CRC-32C shards: %s", raw)
+	}
+	if back, err := Parse(raw, "test"); err != nil || back.Versions[2].EC.Hash != "crc32c" {
+		t.Fatalf("parse v4: %v", err)
+	}
 	// A newer version is refused.
-	if _, err := Parse([]byte(`{"v":4,"key":"k"}`), "test"); !errors.Is(err, storage.ErrUnsupportedFormat) {
-		t.Fatalf("v4: %v", err)
+	if _, err := Parse([]byte(`{"v":5,"key":"k"}`), "test"); !errors.Is(err, storage.ErrUnsupportedFormat) {
+		t.Fatalf("v5: %v", err)
 	}
 }

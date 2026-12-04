@@ -46,6 +46,13 @@ const formatVersion = 3
 // after a crash.
 const formatVersionLog = 4
 
+// formatVersionPack marks a drive whose key indexes are pack indexes: the
+// metadata of small keys lives in the indexes' logs instead of meta.json
+// files (Options.Pack, internal/storage/kindex/pack.go). It is set before
+// the indexes are converted and stays: a build that does not know it would
+// not see those keys.
+const formatVersionPack = 5
+
 // ErrMinIOData is returned when a drive contains MinIO data.
 var ErrMinIOData = errors.New("this directory contains MinIO data (.minio.sys): start Pinion on an empty data directory and " +
 	"serve the MinIO data in place with --minio-takeover DIR, or copy it with `pinion migrate import`")
@@ -79,9 +86,9 @@ func loadOrInitFormat(root string, drive topology.Drive, deploymentID string) (F
 			return Format{}, fmt.Errorf("%w: drive %s is part of an erasure-coded pool; start the server with all drives of the pool",
 				storage.ErrUnsupportedFormat, root)
 		}
-		if f.Version > formatVersionLog {
+		if f.Version > formatVersionPack {
 			return Format{}, fmt.Errorf("%w: drive %s was written by a newer Pinion (format v%d, this build supports v%d); upgrade Pinion",
-				storage.ErrUnsupportedFormat, root, f.Version, formatVersionLog)
+				storage.ErrUnsupportedFormat, root, f.Version, formatVersionPack)
 		}
 		if deploymentID != "" && f.DeploymentID != deploymentID {
 			return Format{}, fmt.Errorf("drive %s belongs to deployment %s, expected %s", root, f.DeploymentID, deploymentID)

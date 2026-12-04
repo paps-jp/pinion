@@ -4,6 +4,8 @@ package disk
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -56,7 +58,7 @@ func (s *Set) HideLowerLocked(bucket, key string) error {
 	if err != nil {
 		return err
 	}
-	m, err := s.loadMeta(bucket, key)
+	m, kind, err := s.loadMeta(b, key)
 	if err != nil {
 		return err
 	}
@@ -64,11 +66,7 @@ func (s *Set) HideLowerLocked(bucket, key string) error {
 		return nil
 	}
 	m.LowerHidden = true
-	dir := s.objDir(bucket, key)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return s.saveMetaLocked(b, dir, m)
+	return s.saveMetaLocked(b, s.objDir(bucket, key), m, kind)
 }
 
 // ImportVersion is a version copied from the MinIO deployment underneath.
@@ -82,14 +80,16 @@ type ImportVersion struct {
 
 // ImportLocked installs the versions of key (newest first) exactly as given
 // (IDs, dates, ETags, metadata, Object Lock) and hides the MinIO key
-// underneath. The caller holds the key lock and the key must not have
-// versions in this set yet.
+// underneath. A small single-part version is stored inside meta.json, as a
+// PUT would store it; the inline data of the key stays within
+// objmeta.InlineKeyMax. The caller holds the key lock and the key must not
+// have versions in this set yet.
 func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 	b, err := s.getBucket(bucket)
 	if err != nil {
 		return err
 	}
-	m, err := s.loadMeta(bucket, key)
+	m, kind, err := s.loadMeta(b, key)
 	if err != nil {
 		return err
 	}
@@ -103,13 +103,23 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 		}
 	}()
 	versions := make([]objmeta.Version, 0, len(vs))
+	var inlined int64 // inline bytes of the key so far
 	for _, iv := range vs {
 		v := iv.Version
 		v.Parts = append([]objmeta.PartRef(nil), v.Parts...)
-		if !v.DeleteMarker {
-			if iv.Data == nil {
-				return fmt.Errorf("import %s/%s: version %s has no data", bucket, key, v.VersionID)
+		if !v.DeleteMarker && iv.Data == nil {
+			return fmt.Errorf("import %s/%s: version %s has no data", bucket, key, v.VersionID)
+		}
+		if !v.DeleteMarker && !v.Multipart && len(v.Parts) == 1 && v.Parts[0].Size <= s.inlineMax &&
+			inlined+v.Parts[0].Size <= objmeta.InlineKeyMax {
+			if err := importInline(&v, iv.Data); err != nil {
+				return fmt.Errorf("import %s/%s: %w", bucket, key, err)
 			}
+			inlined += int64(len(v.Inline))
+			versions = append(versions, v)
+			continue
+		}
+		if !v.DeleteMarker {
 			var total int64
 			for i := range v.Parts {
 				p := &v.Parts[i]
@@ -140,6 +150,12 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 		versions = append(versions, v)
 	}
 	dir := s.objDir(bucket, key)
+	if len(moves) == 0 {
+		// Inline data and delete markers only: a pack key, or a directory
+		// with just meta.json (made by saveMetaLocked).
+		m.Versions, m.LowerHidden = versions, true
+		return s.saveMetaLocked(b, dir, m, kind)
+	}
 	dirs, err := mkdirKey(dir)
 	if err != nil {
 		return err
@@ -153,12 +169,35 @@ func (s *Set) ImportLocked(bucket, key string, vs []ImportVersion) error {
 		return err
 	}
 	m.Versions, m.LowerHidden = versions, true
-	if err := s.saveMetaLocked(b, dir, m); err != nil {
+	if err := s.saveMetaLocked(b, dir, m, kind); err != nil {
 		for _, name := range moves {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 		return err
 	}
+	return nil
+}
+
+// importInline reads the one part of v from data (which must end there) and
+// stores it as the version's inline data.
+func importInline(v *objmeta.Version, data io.Reader) error {
+	p := &v.Parts[0]
+	buf := make([]byte, p.Size)
+	if _, err := io.ReadFull(data, buf); err != nil {
+		return fmt.Errorf("version %s: %w", v.VersionID, err)
+	}
+	// The source must end here (and its own checks, such as the ETag, run
+	// at the end).
+	if extra, err := io.Copy(io.Discard, data); err != nil {
+		return err
+	} else if extra > 0 || p.Size != v.Size {
+		return fmt.Errorf("version %s has %d bytes, not %d", v.VersionID, p.Size+extra, v.Size)
+	}
+	if p.ETag == "" {
+		sum := md5.Sum(buf)
+		p.ETag = hex.EncodeToString(sum[:])
+	}
+	v.SetInline(buf)
 	return nil
 }
 

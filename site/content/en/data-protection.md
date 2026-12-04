@@ -362,7 +362,7 @@ All checked data is intact.
 | Setup | What is checked | When something is damaged |
 |---|---|---|
 | Single drive | That the file of every version exists and has the right size. By default (deep) the MD5 is recomputed and compared with the ETag. For encrypted objects only the size is checked (their content is authenticated with AES-GCM when it is read) | Cannot be repaired. Restore it from a copy elsewhere |
-| Multiple drives | The SHA-256 of every block, and missing shards | `pinion admin heal` rebuilds it from the other drives |
+| Multiple drives | The CRC-32C (SHA-256 in older objects) of every block, and missing shards | `pinion admin heal` rebuilds it from the other drives |
 
 When damaged objects are found, they are listed and the command exits with code 1. Run it regularly and hook it into your monitoring. On multi-drive servers, the server itself also checks and repairs data every `PINION_HEAL_INTERVAL` (default `24h`; see [Distributed setup](/distributed/)). Comparing with a replica (`pinion verify --replica`) is covered in [Replication](/replication/).
 

@@ -23,7 +23,7 @@ Design rationale and roadmap: `docs/design-study.md`.
 4. **Contracts are stable:** S3 error codes (`internal/s3err`), CLI exit codes
    (0 ok, 1 error, 2 usage), `--output json` field names, environment
    variables, and the on-disk format. Add fields; never rename or remove them.
-5. **On-disk format is versioned** (single drives write format v3 with the on-disk key index, v4 while the meta log is in use and v3 again after a clean stop; erasure pools v3, deployments with several pools v4 plus `.pinion.sys/pools.json` — `topology.FormatVersion` = 4 is the newest readable; object `metaVersion` = 2, or 3 for metadata holding inline data (`objmeta.MetaVersion` = 3 is the newest readable); v1 drives are upgraded in place and v1 metadata stays readable).
+5. **On-disk format is versioned** (single drives write format v3 with the on-disk key index, v4 while the meta log is in use and v3 again after a clean stop; erasure pools v3, deployments with several pools v4 plus `.pinion.sys/pools.json` — `topology.FormatVersion` = 4 is the newest readable; object `metaVersion` = 2, 3 for metadata holding inline data, 4 when a version's shard files use the CRC-32C block hash (`objmeta.MetaVersion` = 4 is the newest readable); v1 drives are upgraded in place and v1 metadata stays readable).
    Readers refuse newer versions. Any format change needs a version bump and a
    migration plan.
 6. **Never commit data on a failed body.** Storage backends read the body to

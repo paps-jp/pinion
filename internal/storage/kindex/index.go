@@ -50,6 +50,17 @@ type Options struct {
 	// Open uses them to replay a meta log.
 	ReadMeta  func(key string) ([]byte, error)
 	ApplyMeta func(key string, raw []byte) error
+	// Pack turns the index into a pack index (pack.go): the log keeps the
+	// meta.json of small keys (LogPack) and its segments stay until the
+	// garbage collector reclaims them. The change is one-way; an index
+	// that is a pack index already opens as one without it.
+	Pack bool
+	// Entry returns the listing entry of a meta.json kept in the log; ok
+	// is false when it describes no key (pack index).
+	Entry func(key string, raw []byte) (e objmeta.Entry, ok bool, err error)
+	// GCRate bounds the bytes per second the garbage collector of a pack
+	// index reads (default 16 MiB/s).
+	GCRate int64
 }
 
 // Index is the on-disk key index of one bucket. It is safe for concurrent
@@ -89,6 +100,17 @@ type Index struct {
 	stop     chan struct{}
 	kick     chan struct{}
 
+	// Pack index (pack.go).
+	pack       bool
+	lsn        atomic.Uint64 // the last LSN assigned (assigned under walMu)
+	walFrom    uint64        // first segment the runs do not cover (mu)
+	replayFrom position      // first record whose file changes may not be durable (mu)
+	syncNeeded bool          // records since the last checkpoint change files (walMu)
+	segMu      sync.Mutex
+	segs       map[uint64]*segStat // per segment on disk (segMu)
+	gcKick     chan struct{}
+	gcMu       sync.Mutex // one collection at a time
+
 	bg         sync.WaitGroup
 	compacting bool
 	bgErr      error
@@ -102,6 +124,31 @@ type manifest struct {
 	Keys    int64    `json:"keys"`
 	Objects int64    `json:"objects"`
 	Bytes   int64    `json:"bytes"`
+	// Version 2 (pack index): the first segment the runs do not cover, the
+	// first record whose file changes may not be durable, the last LSN
+	// assigned, and per segment the lowest LSN and the bytes of live pack
+	// records (when the runs were written).
+	WALFrom    uint64    `json:"walFrom,omitempty"`
+	ReplayFrom *position `json:"replayFrom,omitempty"`
+	LSN        uint64    `json:"lsn,omitempty"`
+	Segs       []segInfo `json:"segs,omitempty"`
+}
+
+// readManifest reads the manifest of dir.
+func readManifest(dir string) (manifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return manifest{}, ErrNoIndex
+	}
+	if err != nil {
+		return manifest{}, err
+	}
+	var m manifest
+	if err := json.Unmarshal(raw, &m); err != nil || (m.Version != 1 && m.Version != 2) ||
+		(m.Version == 2 && m.ReplayFrom == nil) {
+		return manifest{}, fmt.Errorf("%w: manifest.json", ErrCorrupt)
+	}
+	return m, nil
 }
 
 func (o *Options) defaults() {
@@ -113,6 +160,9 @@ func (o *Options) defaults() {
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
+	}
+	if o.GCRate == 0 {
+		o.GCRate = 16 << 20
 	}
 }
 
@@ -139,8 +189,22 @@ func Exists(dir string) bool {
 
 // Build writes a new index of the given entries (any order) to dir,
 // replacing anything there, and opens it.
+//
+// With Options.Pack the log stays (it holds the metadata of the pack keys):
+// es are the keys whose meta.json is a file, and the pack keys come from
+// the log (BuildPack).
 func Build(dir string, es []objmeta.Entry, o Options) (*Index, error) {
 	o.defaults()
+	if o.Pack {
+		return BuildPack(dir, o, func(add func(objmeta.Entry) error) error {
+			for _, e := range es {
+				if err := add(e); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, err
 	}
@@ -151,7 +215,7 @@ func Build(dir string, es []objmeta.Entry, o Options) (*Index, error) {
 	m := manifest{Version: 1, Next: 2}
 	if len(es) > 0 {
 		i := 0
-		if _, err := writeRun(runPath(dir, 1), len(es), o.Fsync, func() (entry, bool, error) {
+		if _, err := writeRun(runPath(dir, 1), runVersion1, len(es), o.Fsync, func() (entry, bool, error) {
 			if i == len(es) {
 				return entry{}, false, nil
 			}
@@ -203,26 +267,48 @@ func writeManifest(dir string, m manifest, fsync bool) error {
 }
 
 // Open opens the index in dir and recovers the changes named by its WAL.
+// With Options.Pack an index that is not a pack index yet becomes one.
 func Open(dir string, o Options) (*Index, error) {
 	o.defaults()
+	m, err := readManifest(dir)
+	switch {
+	case err != nil && o.Pack:
+		// Not openV1: it would read the pack segments as a WAL.
+		return nil, err
+	case err == nil && m.Version == 2:
+		return openPack(dir, o, m)
+	case err == nil && o.Pack:
+		if err := convertToPack(dir, o); err != nil {
+			return nil, err
+		}
+		if m, err = readManifest(dir); err != nil {
+			return nil, err
+		}
+		return openPack(dir, o, m)
+	}
+	return openV1(dir, o)
+}
+
+// openV1 opens an index that is not a pack index.
+func openV1(dir string, o Options) (*Index, error) {
 	// The meta log first: what it holds may be missing from meta.json,
-	// and everything below (and a rebuild) reads meta.json.
-	n, err := replay(dir, o)
+	// and everything below (and a rebuild) reads meta.json. An index that
+	// runs the meta log keeps the replayed segments until its checkpoint
+	// has synced the file system (pending), so opening does not wait for a
+	// sync.
+	deferSync := o.MetaLog && o.Durable != nil
+	n, pending, err := replay(dir, o, deferSync)
 	if err != nil {
 		return nil, err
 	}
 	if n > 0 {
 		o.Log.Info("metadata replayed from the WAL", "dir", dir, "keys", n)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNoIndex
-	}
+	m, err := readManifest(dir)
 	if err != nil {
 		return nil, err
 	}
-	var m manifest
-	if err := json.Unmarshal(raw, &m); err != nil || m.Version != 1 {
+	if m.Version != 1 {
 		return nil, fmt.Errorf("%w: manifest.json", ErrCorrupt)
 	}
 	x := &Index{dir: dir, o: o, active: &memtable{}, nextSeq: m.Next,
@@ -301,17 +387,27 @@ func Open(dir string, o Options) (*Index, error) {
 		x.closeRuns()
 		return nil, err
 	}
-	if x.active.len() > 0 {
-		// Persist the recovered changes; the old WAL segments go with it.
-		x.freezeLocked()
-		if err := x.flushFrozen(); err != nil {
-			x.Close()
-			return nil, err
+	if len(pending) > 0 {
+		// Replayed metadata is not synced yet: its segments stay, marked
+		// for the checkpoint, and the recovered changes stay in the active
+		// memtable; the flush that freezes it deletes the segments once
+		// the sync is done (flushFrozen, makeDurable).
+		for _, seq := range pending {
+			x.payload[seq] = true
 		}
-	}
-	for _, seq := range wals {
-		if seq < x.walSeq {
-			os.Remove(walPath(dir, seq))
+	} else {
+		if x.active.len() > 0 {
+			// Persist the recovered changes; the old WAL segments go with it.
+			x.freezeLocked()
+			if err := x.flushFrozen(); err != nil {
+				x.Close()
+				return nil, err
+			}
+		}
+		for _, seq := range wals {
+			if seq < x.walSeq {
+				os.Remove(walPath(dir, seq))
+			}
 		}
 	}
 	if o.MetaLog {
@@ -333,26 +429,45 @@ func (x *Index) openWAL() error {
 		return err
 	}
 	x.walBytes = 0
-	if x.o.MetaLog {
+	switch {
+	case x.pack:
+		_, err = f.WriteString(packMagic)
+		x.walBytes = int64(len(packMagic))
+	case x.o.MetaLog:
 		_, err = f.WriteString(walMagic)
 		x.walBytes = int64(len(walMagic))
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil && x.o.Fsync && (x.pack || x.o.MetaLog) {
+		// The segment's records are what makes a change durable: its
+		// name must survive a crash with them.
+		err = syncDir(x.dir)
+	}
 	if err != nil {
 		return err
 	}
 	x.walSeq, x.walOpen = seq, true
 	x.nextSeq++
+	if x.pack {
+		// The records written from now on get higher LSNs; a copy with a
+		// lower one lowers min when it dies (moveLive).
+		x.segMu.Lock()
+		x.segs[seq] = &segStat{min: x.lsn.Load()}
+		x.segMu.Unlock()
+	}
 	return nil
 }
 
 // Ticket names the WAL record of a change: its segment and contents.
 type Ticket struct {
-	seg  uint64
-	body []byte
-	open bool // counted in Index.open until Put, Del or Abort
+	seg     uint64
+	body    []byte
+	pos     loc    // the record (pack index)
+	lsn     uint64 // its LSN (pack index)
+	open    bool   // counted in Index.open until Put, Del or Abort
+	openKey uint64 // its key in Index.open: the segment, or the LSN in a pack index
 }
 
 // Log records that key is about to change. Call it before writing the
@@ -366,12 +481,17 @@ func (x *Index) Log(key string) (Ticket, error) {
 // log appends a record and waits for the group commit.
 func (x *Index) log(body []byte) (Ticket, error) {
 	x.walMu.Lock()
-	seg, err := x.appendLocked(body, false)
+	pos, lsn, err := x.appendLocked(body, false)
 	n := x.walN
-	t := Ticket{seg: seg, body: body}
-	if err == nil && x.o.MetaLog {
-		t.open = true
-		x.open[seg]++
+	t := Ticket{seg: pos.seg, body: body, pos: pos, lsn: lsn}
+	if err == nil && x.ticketOpens(body[0]) {
+		// The writer changes a file after this record: a checkpoint waits
+		// for it before the file system sync.
+		t.open, t.openKey = true, pos.seg
+		if x.pack {
+			t.openKey = lsn
+		}
+		x.open[t.openKey]++
 	}
 	x.walMu.Unlock()
 	if err != nil {
@@ -388,19 +508,51 @@ func (x *Index) log(body []byte) (Ticket, error) {
 	return t, nil
 }
 
-// appendLocked appends a record to the current segment and returns the
-// segment. syncNow syncs it before returning (used with walMu held, where
-// syncWAL cannot run); otherwise the caller waits for syncWAL.
-func (x *Index) appendLocked(body []byte, syncNow bool) (uint64, error) {
-	if !x.walOpen {
-		return 0, errors.New("kindex: index is closed")
+// ticketOpens reports whether a record of kind is followed by a file change
+// that a checkpoint must wait for.
+func (x *Index) ticketOpens(kind byte) bool {
+	if x.pack {
+		// With or without the meta log: the writer of a pack index logs
+		// every file change (F, R, G) and syncs the file itself when the
+		// meta log is off.
+		return kind == recMeta || kind == recSum || kind == recGone
 	}
-	rec := frame(body, x.o.MetaLog)
+	return x.o.MetaLog
+}
+
+// appendLocked appends a record to the current segment and returns where it
+// lies and, in a pack index, its new LSN. syncNow syncs it before returning
+// (used with walMu held, where syncWAL cannot run); otherwise the caller
+// waits for syncWAL.
+func (x *Index) appendLocked(body []byte, syncNow bool) (loc, uint64, error) {
+	return x.writeLocked(body, 0, syncNow)
+}
+
+// writeLocked is appendLocked; a pack record keeps lsn when it is not 0 (a
+// record the garbage collector copies).
+func (x *Index) writeLocked(body []byte, lsn uint64, syncNow bool) (loc, uint64, error) {
+	if !x.walOpen {
+		return loc{}, 0, errors.New("kindex: index is closed")
+	}
+	var rec []byte
+	if x.pack {
+		if lsn == 0 {
+			lsn = x.lsn.Add(1)
+		}
+		rec = packFrame(body, lsn)
+	} else {
+		rec = frame(body, x.o.MetaLog)
+	}
 	f, err := os.OpenFile(walPath(x.dir, x.walSeq), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
-		return 0, err
+		return loc{}, 0, err
 	}
 	_, err = f.Write(rec)
+	if err != nil {
+		// A torn record would end the segment for recovery, hiding the
+		// records after it.
+		f.Truncate(x.walBytes)
+	}
 	if err == nil && syncNow && x.o.Fsync {
 		err = f.Sync()
 	}
@@ -408,22 +560,29 @@ func (x *Index) appendLocked(body []byte, syncNow bool) (uint64, error) {
 		err = cerr
 	}
 	if err != nil {
-		return 0, err
+		return loc{}, 0, err
 	}
+	at := loc{seg: x.walSeq, off: uint32(x.walBytes), n: uint32(len(rec))}
 	x.walN++
-	if x.o.MetaLog {
+	x.walBytes += int64(len(rec))
+	switch {
+	case x.pack:
+		if k := body[0]; k == recMeta || k == recSum || k == recGone {
+			x.syncNeeded = true
+		}
+	case x.o.MetaLog:
 		x.payload[x.walSeq] = true
-		if x.walBytes += int64(len(rec)); x.walBytes > checkpointBytes {
-			select {
-			case x.kick <- struct{}{}:
-			default:
-			}
+	}
+	if (x.pack || x.o.MetaLog) && x.walBytes > checkpointBytes {
+		select {
+		case x.kick <- struct{}{}:
+		default:
 		}
 	}
 	if !syncNow && x.o.Fsync && (len(x.dirty) == 0 || x.dirty[len(x.dirty)-1] != x.walSeq) {
 		x.dirty = append(x.dirty, x.walSeq)
 	}
-	return x.walSeq, nil
+	return at, lsn, nil
 }
 
 // walSyncs counts the WAL fsyncs of syncWAL (tests).
@@ -639,10 +798,18 @@ func (x *Index) change(t Ticket, e entry) error {
 		if body == nil {
 			body = recBody(recKey, e.Key, nil)
 		}
-		if _, err := x.appendLocked(body, true); err != nil {
+		pos, lsn, err := x.appendLocked(body, true)
+		if err != nil {
 			x.releaseLocked(t)
 			x.walMu.Unlock()
 			return err
+		}
+		t.pos, t.lsn = pos, lsn
+	}
+	if x.pack {
+		e.lsn = t.lsn
+		if t.body != nil && t.body[0] == recPack {
+			e.loc = t.pos
 		}
 	}
 	err := x.apply(e)
@@ -689,6 +856,9 @@ func (x *Index) apply(e entry) error {
 	if err != nil {
 		return err
 	}
+	if x.pack {
+		x.moveLive(old, e.loc, had)
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if had && !old.tomb {
@@ -714,6 +884,11 @@ func (x *Index) freezeLocked() {
 	x.frozen, x.active = x.active, &memtable{}
 	x.frozenAt = manifest{Keys: x.keys, Objects: x.objects, Bytes: x.bytes}
 	x.frozenSeg = x.walSeq
+	if x.pack {
+		// The live bytes of the segments the run covers (the new segment
+		// has none yet).
+		x.frozenAt.Segs = x.segInfos()
+	}
 }
 
 // flushFrozen writes the frozen memtable to a new run, then drops the WAL
@@ -731,7 +906,7 @@ func (x *Index) flushFrozen() error {
 	fro.all(func(e entry) bool { es = append(es, e); return true })
 	i := 0
 	tmp := runPath(x.dir, seq) + ".tmp"
-	if _, err := writeRun(tmp, len(es), x.o.Fsync, func() (entry, bool, error) {
+	if _, err := writeRun(tmp, x.runVersion(), len(es), x.o.Fsync, func() (entry, bool, error) {
 		if i == len(es) {
 			return entry{}, false, nil
 		}
@@ -749,9 +924,14 @@ func (x *Index) flushFrozen() error {
 	}
 	x.mu.Lock()
 	x.runs = append(x.runs, r)
+	walFrom := x.walFrom
+	if x.pack {
+		x.walFrom = x.frozenSeg
+	}
 	m := x.manifestLocked(x.frozenAt)
 	if err := writeManifest(x.dir, m, x.o.Fsync); err != nil {
 		x.runs = x.runs[:len(x.runs)-1]
+		x.walFrom = walFrom
 		x.mu.Unlock()
 		r.release()
 		return err
@@ -760,10 +940,20 @@ func (x *Index) flushFrozen() error {
 	x.frozen = nil
 	upto := x.frozenSeg
 	x.mu.Unlock()
+	if x.pack {
+		// The segments stay: they hold the metadata of the pack keys, and
+		// the garbage collector reclaims them.
+		x.maybeCompact()
+		x.kickGC()
+		return nil
+	}
 	// The segments the run covers go, once the metadata they may carry
 	// (meta log) is durable. Newer segments (a checkpoint rotates them
 	// too) hold changes of the active memtable and stay.
-	if err := x.makeDurable(upto); err != nil {
+	if err := x.makeDurable(upto, x.stop, 0); errors.Is(err, ErrNotCheckpointed) {
+		// Closing: the segments stay, and the next Open replays them.
+		return nil
+	} else if err != nil {
 		return err
 	}
 	x.ckMu.Lock()
@@ -784,7 +974,19 @@ func (x *Index) manifestLocked(c manifest) manifest {
 	for _, r := range x.runs {
 		m.Runs = append(m.Runs, r.seq)
 	}
+	if x.pack {
+		rf := x.replayFrom
+		m.Version, m.WALFrom, m.ReplayFrom, m.LSN, m.Segs = 2, x.walFrom, &rf, x.lsn.Load(), c.Segs
+	}
 	return m
+}
+
+// runVersion is the format of the runs this index writes.
+func (x *Index) runVersion() byte {
+	if x.pack {
+		return runVersion2
+	}
+	return runVersion1
 }
 
 // ---------------------------------------------------------------- compaction
@@ -874,7 +1076,7 @@ func (x *Index) compact(group []*run, seq uint64, dropTombs bool) error {
 		}
 	}
 	tmp := runPath(x.dir, seq) + ".tmp"
-	if _, err := writeRun(tmp, int(total), x.o.Fsync, next); err != nil {
+	if _, err := writeRun(tmp, x.runVersion(), int(total), x.o.Fsync, next); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, runPath(x.dir, seq)); err != nil {
@@ -928,8 +1130,9 @@ func (x *Index) closeRuns() {
 }
 
 // Abandon stops the index as if the process died: background work ends,
-// files are released, and no checkpoint runs (crash tests of the backends;
-// the next Open recovers).
+// files are released, and no checkpoint runs. It serves an index whose
+// files are about to be deleted (a bucket) and crash tests; the next Open
+// recovers.
 func (x *Index) Abandon() {
 	x.mu.Lock()
 	if x.closed {
@@ -951,7 +1154,9 @@ func (x *Index) Abandon() {
 // Close waits for background work and closes the files. Unflushed changes
 // stay in the WAL and are recovered by the next Open. With the meta log, a
 // last checkpoint leaves only key records (readable by older builds); its
-// error is returned.
+// error is returned. When its file system sync takes longer than CloseWait,
+// Close returns ErrNotCheckpointed and leaves the log for the next Open to
+// replay.
 func (x *Index) Close() error {
 	x.mu.Lock()
 	if x.closed {
@@ -962,7 +1167,7 @@ func (x *Index) Close() error {
 	x.mu.Unlock()
 	close(x.stop)
 	x.bg.Wait()
-	err := x.Checkpoint()
+	err := x.checkpoint(nil, CloseWait)
 	x.walMu.Lock()
 	x.walOpen = false
 	x.walMu.Unlock()

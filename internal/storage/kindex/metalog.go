@@ -164,13 +164,20 @@ func walSegments(dir string) ([]uint64, error) {
 // index or the metadata). For each key, the last record that was not
 // aborted decides: new metadata is written if meta.json differs, a removal
 // is redone, and a separately synced meta.json is checked (when it did not
-// reach the disk, the record before it decides). Then the file system is
-// made durable and the segments are rewritten as key records, which the
-// usual recovery reads. It returns the number of keys changed.
-func replay(dir string, o Options) (int, error) {
+// reach the disk, the record before it decides). The usual recovery then
+// reads the keys the segments name.
+//
+// The replayed meta.json files are not synced yet, so the segments must
+// stay until they are. With defer set (an index that runs the meta log),
+// replay leaves that to the index's checkpoint and returns the segments to
+// keep: a file system sync can take minutes on a busy volume, and the
+// index opens without waiting for it. Otherwise it syncs (Durable) and
+// rewrites the segments as key records itself. It returns the number of
+// keys changed.
+func replay(dir string, o Options, deferSync bool) (int, []uint64, error) {
 	segs, err := walSegments(dir)
 	if err != nil || len(segs) == 0 {
-		return 0, err
+		return 0, nil, err
 	}
 	type rec struct {
 		kind    byte
@@ -196,17 +203,17 @@ func replay(dir string, o Options) (int, error) {
 			stacks[key] = st
 		})
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if ml && records > 0 { // an empty segment holds nothing to replay
 			logs = append(logs, seq)
 		}
 	}
 	if len(logs) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if o.ReadMeta == nil || o.ApplyMeta == nil {
-		return 0, errors.New("kindex: the WAL holds metadata changes and replaying them needs Options.ReadMeta and ApplyMeta")
+		return 0, nil, errors.New("kindex: the WAL holds metadata changes and replaying them needs Options.ReadMeta and ApplyMeta")
 	}
 	keys := make([]string, 0, len(stacks))
 	for k, st := range stacks {
@@ -220,7 +227,7 @@ func replay(dir string, o Options) (int, error) {
 		st := stacks[k]
 		cur, err := o.ReadMeta(k)
 		if err != nil {
-			return changed, fmt.Errorf("kindex: replay %q: %w", k, err)
+			return changed, nil, fmt.Errorf("kindex: replay %q: %w", k, err)
 		}
 	walk:
 		for i := len(st) - 1; i >= 0; i-- {
@@ -231,7 +238,7 @@ func replay(dir string, o Options) (int, error) {
 			case recMeta:
 				if !bytes.Equal(cur, r.payload) {
 					if err := o.ApplyMeta(k, r.payload); err != nil {
-						return changed, fmt.Errorf("kindex: replay %q: %w", k, err)
+						return changed, nil, fmt.Errorf("kindex: replay %q: %w", k, err)
 					}
 					changed++
 				}
@@ -239,7 +246,7 @@ func replay(dir string, o Options) (int, error) {
 			case recGone:
 				if cur != nil {
 					if err := o.ApplyMeta(k, nil); err != nil {
-						return changed, fmt.Errorf("kindex: replay %q: %w", k, err)
+						return changed, nil, fmt.Errorf("kindex: replay %q: %w", k, err)
 					}
 					changed++
 				}
@@ -253,17 +260,20 @@ func replay(dir string, o Options) (int, error) {
 			}
 		}
 	}
+	if deferSync {
+		return changed, logs, nil
+	}
 	if o.Durable != nil {
 		if err := o.Durable(); err != nil {
-			return changed, fmt.Errorf("kindex: replay: %w", err)
+			return changed, nil, fmt.Errorf("kindex: replay: %w", err)
 		}
 	}
 	for _, seq := range logs {
 		if err := rewriteKeys(dir, seq, o.Fsync); err != nil {
-			return changed, err
+			return changed, nil, err
 		}
 	}
-	return changed, nil
+	return changed, nil, nil
 }
 
 // rewriteKeys replaces a meta log segment by a legacy segment of the keys
@@ -324,9 +334,10 @@ func syncDir(dir string) error {
 
 // LogMeta records the new meta.json of key (at most MetaLogMax bytes)
 // before it is written. With the meta log, the writer then writes
-// meta.json without its own fsync.
+// meta.json without its own fsync. A pack index takes it without the meta
+// log too: the writer then syncs meta.json itself before Put.
 func (x *Index) LogMeta(key string, raw []byte) (Ticket, error) {
-	if !x.o.MetaLog {
+	if !x.o.MetaLog && !x.pack {
 		return Ticket{}, errors.New("kindex: the meta log is off")
 	}
 	if len(raw) > MetaLogMax {
@@ -335,9 +346,10 @@ func (x *Index) LogMeta(key string, raw []byte) (Ticket, error) {
 	return x.log(recBody(recMeta, key, raw))
 }
 
-// LogGone records that key's meta.json is about to be removed.
+// LogGone records that key's meta.json is about to be removed (in a pack
+// index, also that a pack key is deleted).
 func (x *Index) LogGone(key string) (Ticket, error) {
-	if !x.o.MetaLog {
+	if !x.o.MetaLog && !x.pack {
 		return Ticket{}, errors.New("kindex: the meta log is off")
 	}
 	return x.log(recBody(recGone, key, nil))
@@ -346,7 +358,7 @@ func (x *Index) LogGone(key string) (Ticket, error) {
 // LogSum records the checksum of a meta.json the writer writes and syncs
 // on its own (too large for the log).
 func (x *Index) LogSum(key string, raw []byte) (Ticket, error) {
-	if !x.o.MetaLog {
+	if !x.o.MetaLog && !x.pack {
 		return Ticket{}, errors.New("kindex: the meta log is off")
 	}
 	return x.log(recBody(recSum, key, sumPayload(raw)))
@@ -358,11 +370,18 @@ func (x *Index) Abort(t Ticket) error {
 	x.walMu.Lock()
 	defer x.walMu.Unlock()
 	defer x.releaseLocked(t)
-	if !x.o.MetaLog || t.body == nil {
-		return nil // a key record: recovery reads the disk anyway
+	if !t.open || t.body == nil {
+		return nil // a key or pack record: nothing on disk to undo
 	}
-	_, key, _, _ := parseBody(t.body)
-	_, err := x.appendLocked(recBody(recAbort, key, nil), true)
+	kind, key, _, _ := parseBody(t.body)
+	if kind == recKey {
+		return nil // recovery reads the disk anyway
+	}
+	var payload []byte
+	if x.pack {
+		payload = binary.AppendUvarint(nil, t.lsn) // the record it cancels
+	}
+	_, _, err := x.appendLocked(recBody(recAbort, key, payload), true)
 	return err
 }
 
@@ -371,16 +390,30 @@ func (x *Index) releaseLocked(t Ticket) {
 	if !t.open {
 		return
 	}
-	if x.open[t.seg]--; x.open[t.seg] <= 0 {
-		delete(x.open, t.seg)
+	if x.open[t.openKey]--; x.open[t.openKey] <= 0 {
+		delete(x.open, t.openKey)
 		x.walCond.Broadcast()
 	}
 }
 
+// ErrNotCheckpointed is returned by Close when the last checkpoint did not
+// finish within CloseWait (the file system sync can take minutes on a busy
+// volume): the log stays as it is and the next Open replays it.
+var ErrNotCheckpointed = errors.New("kindex: the meta log was not checkpointed in time; the next open replays it")
+
+// CloseWait bounds the file system sync of the checkpoint that Close runs.
+var CloseWait = 5 * time.Second
+
+// slowSync is the file system sync time from which a checkpoint logs it.
+const slowSync = 10 * time.Second
+
 // makeDurable returns once the changes logged in the segments before upto
 // are on disk: it waits for the writers of those segments, then makes the
-// file system durable if any of them carried metadata.
-func (x *Index) makeDurable(upto uint64) error {
+// file system durable if any of them carried metadata. It gives up on the
+// sync and returns ErrNotCheckpointed when cancel is closed or, with
+// wait > 0, after wait (the sync itself goes on in the background; it
+// changes no file).
+func (x *Index) makeDurable(upto uint64, cancel <-chan struct{}, wait time.Duration) error {
 	x.walMu.Lock()
 	for {
 		busy := false
@@ -405,10 +438,7 @@ func (x *Index) makeDurable(upto uint64) error {
 	if !need {
 		return nil
 	}
-	if x.o.Durable == nil {
-		return errors.New("kindex: the meta log needs Options.Durable")
-	}
-	if err := x.o.Durable(); err != nil {
+	if err := x.syncFS(cancel, wait); err != nil {
 		return err
 	}
 	x.walMu.Lock()
@@ -422,10 +452,49 @@ func (x *Index) makeDurable(upto uint64) error {
 	return nil
 }
 
+// syncFS makes the file system durable (Options.Durable). It gives up and
+// returns ErrNotCheckpointed when cancel is closed or, with wait > 0, after
+// wait (the sync goes on in the background; it changes no file).
+func (x *Index) syncFS(cancel <-chan struct{}, wait time.Duration) error {
+	if x.o.Durable == nil {
+		return errors.New("kindex: the meta log needs Options.Durable")
+	}
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- x.o.Durable() }()
+	var timeout <-chan time.Time
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	case <-cancel:
+		return ErrNotCheckpointed
+	case <-timeout:
+		return ErrNotCheckpointed
+	}
+	if took := time.Since(start); took >= slowSync {
+		x.o.Log.Info("meta log checkpoint: the file system sync was slow", "dir", x.dir, "took", took.Round(time.Second))
+	}
+	return nil
+}
+
 // Checkpoint makes the metadata changes logged so far durable and rewrites
 // their segments as key records, so the log stays short. It runs in the
 // background every few seconds and when a segment grows large.
-func (x *Index) Checkpoint() error {
+func (x *Index) Checkpoint() error { return x.checkpoint(nil, 0) }
+
+// checkpoint is Checkpoint with a bound on the file system sync (see
+// makeDurable).
+func (x *Index) checkpoint(cancel <-chan struct{}, wait time.Duration) error {
+	if x.pack {
+		return x.checkpointPack(cancel, wait)
+	}
 	if !x.o.MetaLog {
 		return nil
 	}
@@ -443,7 +512,7 @@ func (x *Index) Checkpoint() error {
 	upto := x.walSeq
 	x.mu.Unlock()
 	x.walMu.Unlock()
-	if err := x.makeDurable(upto); err != nil {
+	if err := x.makeDurable(upto, cancel, wait); err != nil {
 		return err
 	}
 	x.walMu.Lock()
@@ -474,7 +543,9 @@ func (x *Index) checkpointer() {
 		case <-t.C:
 		case <-x.kick:
 		}
-		if err := x.Checkpoint(); err != nil {
+		// Close stops a checkpoint that waits for the file system sync and
+		// runs its own, bounded one.
+		if err := x.checkpoint(x.stop, 0); err != nil && !errors.Is(err, ErrNotCheckpointed) {
 			x.o.Log.Error("meta log checkpoint failed", "dir", x.dir, "err", err)
 		}
 	}

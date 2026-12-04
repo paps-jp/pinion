@@ -13,15 +13,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/drive"
 )
 
-// flaky wraps a drive and fails every call while off is set.
+// flaky wraps a drive and fails every call while off is set; ReadFile
+// waits slow nanoseconds first.
 type flaky struct {
 	drive.Drive
-	off atomic.Bool
+	off  atomic.Bool
+	slow atomic.Int64
 }
 
 func (f *flaky) check() error {
@@ -32,6 +35,9 @@ func (f *flaky) check() error {
 }
 
 func (f *flaky) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	if d := f.slow.Load(); d > 0 {
+		time.Sleep(time.Duration(d))
+	}
 	if err := f.check(); err != nil {
 		return nil, err
 	}
@@ -90,6 +96,8 @@ type rig struct {
 	// default so that small test objects exercise the erasure-coded data
 	// files; inline_test.go turns it on.
 	inlineMax int64
+	// sha256 is Options.SHA256 (new shard files hashed with SHA-256).
+	sha256 bool
 }
 
 func newRig(t *testing.T, n, parity int) *rig {
@@ -120,7 +128,7 @@ func (r *rig) open() {
 	if _, err := LoadPool(ctx, ds, len(ds), r.parity); err != nil {
 		r.t.Fatal(err)
 	}
-	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax})
+	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax, SHA256: r.sha256})
 	if err != nil {
 		r.t.Fatal(err)
 	}

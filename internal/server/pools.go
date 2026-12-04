@@ -247,7 +247,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 			log.Warn("drive offline at startup", "pool", e.Index, "drive", lay.endpoints[r.start+i])
 		}
 		for s := 0; s < r.n/e.SetSize; s++ {
-			set, err := erasure.Open(ctx, si, pd[s*e.SetSize:(s+1)*e.SetSize], erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax})
+			set, err := erasure.Open(ctx, si, pd[s*e.SetSize:(s+1)*e.SetSize], erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax, SHA256: cfg.BitrotSHA256})
 			if err != nil {
 				return fmt.Errorf("open pool %d set %d: %w", e.Index, s+1, err)
 			}

@@ -4,6 +4,7 @@ package kindex
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage/objmeta"
 )
@@ -21,6 +23,10 @@ type metaStore struct {
 	mu           sync.Mutex
 	cur, durable map[string][]byte
 	syncs        int
+	// hang, when set, makes sync wait until it is closed (a file system
+	// sync that takes minutes); entered receives a value on each such wait.
+	hang    chan struct{}
+	entered chan struct{}
 }
 
 func newMetaStore() *metaStore {
@@ -61,10 +67,29 @@ func (s *metaStore) writeDurable(k string, raw []byte) {
 
 func (s *metaStore) sync() error {
 	s.mu.Lock()
+	hang := s.hang
+	s.mu.Unlock()
+	if hang != nil {
+		select {
+		case s.entered <- struct{}{}:
+		default:
+		}
+		<-hang
+		return nil // a sync that never finished in time made nothing durable
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.durable = clone(s.cur)
 	s.syncs++
 	return nil
+}
+
+// syncCount returns the number of syncs (a sync cut off by Close may still
+// finish in the background).
+func (s *metaStore) syncCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.syncs
 }
 
 func (s *metaStore) crash() {
@@ -207,21 +232,42 @@ func TestMetaLogReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkStore(t, y, s, want, "replayed")
-	if s.syncs == 0 {
-		t.Fatal("the replay did not make its changes durable")
+	// Opening does not wait for a sync: the replayed segments stay until
+	// the checkpoint has made them durable.
+	if s.syncCount() != 0 {
+		t.Fatalf("opening synced %d times", s.syncCount())
 	}
-	if logs, _ := segmentsWithLog(t, dir); logs != 0 {
-		t.Fatalf("%d meta log segments left after the replay", logs)
+	if logs, _ := segmentsWithLog(t, dir); logs == 0 {
+		t.Fatal("the replayed segments are gone before a sync")
 	}
-	// Replaying is idempotent: a second crash right after loses nothing.
+	// Replaying is idempotent: a second crash right after (the replayed
+	// files lost again) loses nothing.
 	y.closeWALForTest()
 	s.crash()
 	z, err := Open(dir, o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer z.Close()
 	checkStore(t, z, s, want, "replayed twice")
+	// The checkpoint makes the replay durable and leaves key records only;
+	// a crash then loses nothing and replays nothing.
+	if err := z.Checkpoint(); err != nil {
+		t.Fatal(err)
+	}
+	if s.syncCount() == 0 {
+		t.Fatal("the checkpoint did not sync the replayed changes")
+	}
+	if logs, _ := segmentsWithLog(t, dir); logs != 0 {
+		t.Fatalf("%d meta log segments left after the checkpoint", logs)
+	}
+	z.closeWALForTest()
+	s.crash()
+	w, err := Open(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	checkStore(t, w, s, want, "after the checkpoint")
 }
 
 // TestMetaLogCheckpoint: a checkpoint syncs once and rewrites the older
@@ -248,18 +294,18 @@ func TestMetaLogCheckpoint(t *testing.T) {
 	if logs, _ := segmentsWithLog(t, dir); logs != 1 {
 		t.Fatalf("%d meta log segments before the checkpoint", logs)
 	}
-	syncs := s.syncs
+	syncs := s.syncCount()
 	if err := x.Checkpoint(); err != nil {
 		t.Fatal(err)
 	}
-	if s.syncs != syncs+1 {
-		t.Fatalf("%d syncs for one checkpoint", s.syncs-syncs)
+	if s.syncCount() != syncs+1 {
+		t.Fatalf("%d syncs for one checkpoint", s.syncCount()-syncs)
 	}
 	if logs, plain := segmentsWithLog(t, dir); logs != 0 || plain != 1 {
 		t.Fatalf("after the checkpoint: %d meta log, %d plain segments", logs, plain)
 	}
-	if err := x.Checkpoint(); err != nil || s.syncs != syncs+1 {
-		t.Fatalf("an idle checkpoint synced again: %v, %d", err, s.syncs-syncs)
+	if err := x.Checkpoint(); err != nil || s.syncCount() != syncs+1 {
+		t.Fatalf("an idle checkpoint synced again: %v, %d", err, s.syncCount()-syncs)
 	}
 	// A crash now loses nothing (the files are durable).
 	x.closeWALForTest()
@@ -356,7 +402,9 @@ func TestMetaLogConcurrent(t *testing.T) {
 	want := map[string][]byte{}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
+	ckDone := make(chan struct{})
 	go func() {
+		defer close(ckDone)
 		for {
 			select {
 			case <-stop:
@@ -408,6 +456,7 @@ func TestMetaLogConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	close(stop)
+	<-ckDone // no checkpoint of x may run while y replays the same files
 	checkStore(t, x, s, want, "live")
 	x.closeWALForTest()
 	s.crash()
@@ -417,6 +466,116 @@ func TestMetaLogConcurrent(t *testing.T) {
 	}
 	defer y.Close()
 	checkStore(t, y, s, want, "after crash")
+}
+
+// TestMetaLogReplayThenFlush: after an open that replayed the log (and did
+// not sync), memtable flushes delete the replayed segments only once the
+// file system is synced; crashes at any point lose nothing.
+func TestMetaLogReplayThenFlush(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "index")
+	s := newMetaStore()
+	o := s.options()
+	o.FlushEntries = 10
+	x, err := Build(dir, nil, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]byte{}
+	put := func(x *Index, k, v string) {
+		t.Helper()
+		tk, err := x.LogMeta(k, []byte(v))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.apply(k, []byte(v))
+		if err := x.Put(tk, entryOf(k, []byte(v))); err != nil {
+			t.Fatal(err)
+		}
+		want[k] = []byte(v)
+	}
+	for i := 0; i < 5; i++ {
+		put(x, fmt.Sprintf("a%d", i), "1")
+	}
+	x.closeWALForTest()
+	s.crash()
+	y, err := Open(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Enough writes for several flushes.
+	for i := 0; i < 35; i++ {
+		put(y, fmt.Sprintf("b%02d", i), "2")
+	}
+	y.closeWALForTest() // waits for the flushes
+	if s.syncCount() == 0 {
+		t.Fatal("the flushes deleted replayed segments without a sync")
+	}
+	s.crash()
+	z, err := Open(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	checkStore(t, z, s, want, "after replay, flushes and a crash")
+}
+
+// TestMetaLogCloseWait: when the file system sync hangs (minutes on a busy
+// volume), the background checkpoint is stopped and Close gives up after
+// CloseWait with ErrNotCheckpointed; the log replays every change.
+func TestMetaLogCloseWait(t *testing.T) {
+	defer func(e time.Duration, w time.Duration) { checkpointEvery, CloseWait = e, w }(checkpointEvery, CloseWait)
+	checkpointEvery, CloseWait = 10*time.Millisecond, 100*time.Millisecond
+	dir := filepath.Join(t.TempDir(), "index")
+	s := newMetaStore()
+	o := s.options()
+	x, err := Build(dir, nil, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hang := make(chan struct{})
+	defer close(hang)
+	s.hang, s.entered = hang, make(chan struct{}, 1)
+	want := map[string][]byte{}
+	for i := 0; i < 20; i++ {
+		k, raw := fmt.Sprintf("k%02d", i), []byte(fmt.Sprintf("v%d", i))
+		tk, err := x.LogMeta(k, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.apply(k, raw)
+		if err := x.Put(tk, entryOf(k, raw)); err != nil {
+			t.Fatal(err)
+		}
+		want[k] = raw
+	}
+	// The background checkpoint is waiting for the sync.
+	select {
+	case <-s.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no background checkpoint started")
+	}
+	start := time.Now()
+	if err := x.Close(); !errors.Is(err, ErrNotCheckpointed) {
+		t.Fatalf("Close with a hanging sync: %v", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("Close waited %v", took)
+	}
+	if logs, _ := segmentsWithLog(t, dir); logs == 0 {
+		t.Fatal("the meta log was rewritten without a sync")
+	}
+	// Nothing became durable: a crash loses every meta.json, the log has
+	// them all.
+	s.mu.Lock()
+	s.hang = nil
+	s.mu.Unlock()
+	s.crash()
+	y, err := Open(dir, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer y.Close()
+	checkStore(t, y, s, want, "after a close that did not checkpoint")
 }
 
 // TestMetaLogTornTail: a meta log segment cut by a crash replays up to the

@@ -409,7 +409,10 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 			continue
 		}
 		e := *ver.EC
-		lay := ec.Layout{K: e.K, BlockSize: e.BlockSize}
+		lay, err := layoutOf(e, 0)
+		if err != nil {
+			continue // a hash this build does not know: leave the files alone
+		}
 		for _, part := range ver.Parts {
 			lay.Size = part.Size
 			path := dir + "/" + part.File
@@ -527,6 +530,10 @@ func (s *Set) rebuildPart(ctx context.Context, dir string, part objmeta.PartRef,
 	if err != nil {
 		return err
 	}
+	lay, err := layoutOf(e, part.Size)
+	if err != nil {
+		return err
+	}
 	pos := make([]int, len(e.Dist)) // shard -> drive position
 	for p, sh := range e.Dist {
 		pos[sh] = p
@@ -547,7 +554,7 @@ func (s *Set) rebuildPart(ctx context.Context, dir string, part objmeta.PartRef,
 		return fmt.Errorf("cannot write to the drives to heal")
 	}
 	err = c.RebuildShards(ec.RebuildOptions{
-		Layout: ec.Layout{Size: part.Size, K: e.K, BlockSize: e.BlockSize},
+		Layout: lay,
 		Open: func(shard int, off, n int64) (io.ReadCloser, error) {
 			return s.drives[pos[shard]].Open(ctx, path, off, n)
 		},
@@ -604,7 +611,7 @@ func (s *Set) CorruptDrive(ctx context.Context, p, count int) (int, error) {
 					continue
 				}
 				raw, err := d.ReadFile(ctx, dir+"/"+e.Name)
-				if err != nil || len(raw) <= ec.HashSize {
+				if err != nil || len(raw) <= ec.MaxHashSize {
 					continue
 				}
 				raw[len(raw)-1] ^= 0x5a

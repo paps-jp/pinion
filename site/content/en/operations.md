@@ -422,6 +422,7 @@ A Pinion deployment consists of the following parts; protect each one in its own
 
 - The on-disk format is versioned. A newer Pinion reads older formats; an older Pinion refuses drives written in a newer format ("written by a newer Pinion ... upgrade Pinion").
 - When the format version goes up (for example single drives from v2 to v3), the drive is converted once and cannot go back. If you might downgrade, copy the data before upgrading.
+- A single drive also goes to format v5 for good the first time it starts with `PINION_PACK=on`, even with the same build. Try the setting on a copy if you may need older builds.
 - On a cluster, run the same version on every node. Replacing nodes one at a time (a rolling upgrade) is not a documented procedure in this release.
 
 ## Bucket quotas
@@ -486,7 +487,9 @@ Every command also accepts `--output json` (one JSON document per line) and `--i
 | `PINION_KMS_SECRET_KEY` | none | SSE master key (`name:base64 of 32 bytes`), the same on every node ([Encryption](/encryption/)) |
 | `PINION_FSYNC` | on outside dev mode | `1` / `0` forces fsync on or off |
 | `PINION_INLINE_MAX` | 128 KiB ÷ drives of a set, 4–32 KiB | largest object stored inside `meta.json` instead of a data file (a size such as `16KiB`, up to `1MiB`); `0` stores every object in data files |
+| `PINION_BITROT_HASH` | `crc32c` | block hash of new shard files on erasure sets; `sha256` keeps them readable by builds before CRC-32C (set it on every node until all run the new version). Existing objects keep their hash |
 | `PINION_META_LOG` | on | single drive on Linux with fsync: the key index's WAL carries each new `meta.json`, so a write needs one shared fsync; `off` syncs each `meta.json` on its own. While it is on, the drive's format is v4 (v3 again after a clean stop) |
+| `PINION_PACK` | off | single drive: `on` keeps the metadata of new small keys (all versions inline) in the key index's log instead of a directory and `meta.json` each, so a write creates no file. The first start with `on` makes the drive format v5 for good (older builds refuse it); existing keys are not rewritten |
 | `PINION_SCANNER_INTERVAL` | `1h` | lifecycle scan period |
 | `PINION_REPLICATION_WORKERS` | `16` | senders per replication target (1 to 256); versions of one key always use the same sender |
 | `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | most replications kept queued per target; beyond it new versions stay `PENDING` until `pinion replicate resync` |
