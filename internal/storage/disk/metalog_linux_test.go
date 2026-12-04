@@ -139,8 +139,10 @@ func TestMetaLogCrash(t *testing.T) {
 	if err != nil || len(keys) != 2 {
 		t.Fatalf("listing after the crash: %v %v", keys, err)
 	}
-	if walHasLog(t, s, "b") {
-		t.Fatal("the replay left meta log records")
+	// Opening did not wait for a file system sync: the replayed records
+	// stay until a checkpoint (here Close) has synced.
+	if !walHasLog(t, s, "b") {
+		t.Fatal("the replay dropped the log before a sync")
 	}
 
 	// A clean stop leaves a drive an older build opens (v3, key records).

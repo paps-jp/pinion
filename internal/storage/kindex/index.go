@@ -206,8 +206,12 @@ func writeManifest(dir string, m manifest, fsync bool) error {
 func Open(dir string, o Options) (*Index, error) {
 	o.defaults()
 	// The meta log first: what it holds may be missing from meta.json,
-	// and everything below (and a rebuild) reads meta.json.
-	n, err := replay(dir, o)
+	// and everything below (and a rebuild) reads meta.json. An index that
+	// runs the meta log keeps the replayed segments until its checkpoint
+	// has synced the file system (pending), so opening does not wait for a
+	// sync.
+	deferSync := o.MetaLog && o.Durable != nil
+	n, pending, err := replay(dir, o, deferSync)
 	if err != nil {
 		return nil, err
 	}
@@ -301,17 +305,27 @@ func Open(dir string, o Options) (*Index, error) {
 		x.closeRuns()
 		return nil, err
 	}
-	if x.active.len() > 0 {
-		// Persist the recovered changes; the old WAL segments go with it.
-		x.freezeLocked()
-		if err := x.flushFrozen(); err != nil {
-			x.Close()
-			return nil, err
+	if len(pending) > 0 {
+		// Replayed metadata is not synced yet: its segments stay, marked
+		// for the checkpoint, and the recovered changes stay in the active
+		// memtable; the flush that freezes it deletes the segments once
+		// the sync is done (flushFrozen, makeDurable).
+		for _, seq := range pending {
+			x.payload[seq] = true
 		}
-	}
-	for _, seq := range wals {
-		if seq < x.walSeq {
-			os.Remove(walPath(dir, seq))
+	} else {
+		if x.active.len() > 0 {
+			// Persist the recovered changes; the old WAL segments go with it.
+			x.freezeLocked()
+			if err := x.flushFrozen(); err != nil {
+				x.Close()
+				return nil, err
+			}
+		}
+		for _, seq := range wals {
+			if seq < x.walSeq {
+				os.Remove(walPath(dir, seq))
+			}
 		}
 	}
 	if o.MetaLog {
@@ -763,7 +777,10 @@ func (x *Index) flushFrozen() error {
 	// The segments the run covers go, once the metadata they may carry
 	// (meta log) is durable. Newer segments (a checkpoint rotates them
 	// too) hold changes of the active memtable and stay.
-	if err := x.makeDurable(upto); err != nil {
+	if err := x.makeDurable(upto, x.stop, 0); errors.Is(err, ErrNotCheckpointed) {
+		// Closing: the segments stay, and the next Open replays them.
+		return nil
+	} else if err != nil {
 		return err
 	}
 	x.ckMu.Lock()
@@ -928,8 +945,9 @@ func (x *Index) closeRuns() {
 }
 
 // Abandon stops the index as if the process died: background work ends,
-// files are released, and no checkpoint runs (crash tests of the backends;
-// the next Open recovers).
+// files are released, and no checkpoint runs. It serves an index whose
+// files are about to be deleted (a bucket) and crash tests; the next Open
+// recovers.
 func (x *Index) Abandon() {
 	x.mu.Lock()
 	if x.closed {
@@ -951,7 +969,9 @@ func (x *Index) Abandon() {
 // Close waits for background work and closes the files. Unflushed changes
 // stay in the WAL and are recovered by the next Open. With the meta log, a
 // last checkpoint leaves only key records (readable by older builds); its
-// error is returned.
+// error is returned. When its file system sync takes longer than CloseWait,
+// Close returns ErrNotCheckpointed and leaves the log for the next Open to
+// replay.
 func (x *Index) Close() error {
 	x.mu.Lock()
 	if x.closed {
@@ -962,7 +982,7 @@ func (x *Index) Close() error {
 	x.mu.Unlock()
 	close(x.stop)
 	x.bg.Wait()
-	err := x.Checkpoint()
+	err := x.checkpoint(nil, CloseWait)
 	x.walMu.Lock()
 	x.walOpen = false
 	x.walMu.Unlock()

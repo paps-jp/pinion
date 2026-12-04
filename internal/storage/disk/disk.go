@@ -342,7 +342,9 @@ func (s *Set) DeleteBucket(_ context.Context, name string) error {
 	} else if len(es) > 0 { // whiteouts do not count
 		return storage.ErrBucketNotEmpty
 	}
-	b.idx.Close()
+	// The index goes with the bucket: no checkpoint (its file system sync
+	// can take minutes on a busy volume, with the set locked).
+	b.idx.Abandon()
 	s.upMu.Lock()
 	for id, u := range s.uploads {
 		if u.Bucket == name {
@@ -1216,19 +1218,42 @@ func (s *Set) openIndex(bucket string) (*kindex.Index, error) {
 func (s *Set) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var first error
+	// With the meta log, closing an index checkpoints it: its WAL then
+	// holds key records only. The indexes close in parallel, so their
+	// checkpoints share one file system sync (fsSync), which Close waits for
+	// at most kindex.CloseWait.
+	var (
+		mu      sync.Mutex
+		first   error
+		pending bool
+		wg      sync.WaitGroup
+	)
 	for _, b := range s.buckets {
 		if b.idx == nil {
 			continue
 		}
-		// With the meta log, Close checkpoints: the WALs then hold key
-		// records only.
-		if err := b.idx.Close(); err != nil && first == nil {
-			first = fmt.Errorf("close the key index of bucket %s: %w", b.info.Name, err)
-		}
+		wg.Add(1)
+		go func(b *bucket) {
+			defer wg.Done()
+			err := b.idx.Close()
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case errors.Is(err, kindex.ErrNotCheckpointed):
+				pending = true
+			case err != nil && first == nil:
+				first = fmt.Errorf("close the key index of bucket %s: %w", b.info.Name, err)
+			}
+		}(b)
 	}
+	wg.Wait()
 	if first != nil {
 		return first // the drive stays v4: the next start replays the log
+	}
+	if pending {
+		// The file system sync did not finish in time: the drive stays v4
+		// and the next start replays the log (nothing is lost).
+		return nil
 	}
 	if s.mlog {
 		return s.setFormatVersion(formatVersion)

@@ -57,9 +57,10 @@ On Linux with fsync on, the WAL record carries the change itself, so a small wri
 | `K` | The key changed and its `meta.json` on disk is current |
 
 - **Writes**: the record is appended and the group commit returns; then `meta.json` is written without its own fsync, and the write is acknowledged. Data files moved into the key's directory (larger objects) are made durable first by syncing the directory.
-- **Checkpoint**: every 30 seconds or 256 MiB of records, the current segment is closed. Once the writers of the older segments are done, the file system is synced (`syncfs`) and those segments are rewritten as plain key segments. A clean stop runs a last checkpoint.
-- **Replay**: when a bucket's index opens, before anything reads `meta.json` (and before a rebuild), the meta log is replayed. For each key the last record that was not aborted decides: `F` rewrites `meta.json` if it differs (and removes data files it does not reference), `G` removes the key, `R` is checked against the file (if it did not land, the record before it decides). Then the file system is synced and the segments are rewritten as plain ones.
-- **Format v4**: while a server uses the meta log, `format.json` says version 4, and it goes back to 3 after a clean stop. Builds without the replay refuse a v4 drive, so after a crash only a build that replays the log opens it.
+- **Checkpoint**: every 30 seconds or 256 MiB of records, the current segment is closed. Once the writers of the older segments are done, the file system is synced (`syncfs`) and those segments are rewritten as plain key segments. The sync can take minutes on a busy volume (it writes back every dirty page of the file system); writers do not wait for it, and a sync of 10 seconds or more is logged.
+- **Stop**: a stop runs a last checkpoint, but waits at most 5 seconds for its sync (a background checkpoint still waiting is abandoned). If the sync does not finish in time, the segments stay as they are and the next start replays them: nothing is lost.
+- **Replay**: when a bucket's index opens, before anything reads `meta.json` (and before a rebuild), the meta log is replayed. For each key the last record that was not aborted decides: `F` rewrites `meta.json` if it differs (and removes data files it does not reference), `G` removes the key, `R` is checked against the file (if it did not land, the record before it decides). The opening does not wait for a sync: the replayed segments stay, and the next checkpoint syncs and rewrites them. (A server without the meta log syncs and rewrites them at once.)
+- **Format v4**: while a server uses the meta log, `format.json` says version 4, and it goes back to 3 after a stop whose last checkpoint finished. Builds without the replay refuse a v4 drive, so after a crash only a build that replays the log opens it.
 
 ### Merges
 
@@ -86,4 +87,4 @@ Run files and WALs are open only while they are read or written. Because they ar
 
 - Format v3 is upgraded from v2 once, when the drive is opened. The upgrade cannot be undone.
 - Older Pinion builds that only know v2 refuse to open a v3 drive. This prevents them from writing without updating the index and getting out of sync.
-- Format v4 marks a drive whose WAL may hold meta log records (a server with the meta log is running, or stopped without a clean shutdown). It goes back to v3 after a clean stop, so earlier v3 builds still open the drive then.
+- Format v4 marks a drive whose WAL may hold meta log records (a server with the meta log is running, or stopped before its last checkpoint finished). It goes back to v3 after a stop whose last checkpoint finished, so earlier v3 builds still open the drive then. On a busy volume where the sync does not finish in 5 seconds, a start with `PINION_META_LOG=off` replays the log, waits for the sync and sets v3.

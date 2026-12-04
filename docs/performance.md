@@ -268,3 +268,19 @@ A throwaway program compared, on the production host (btrfs on SSD, 22 TB, 65% f
 - The only `syncfs` of the file run took **4 minutes 30 seconds**: it commits every dirty page of the file system, the live server's included. The meta log's checkpoint has the same cost on a busy volume (it runs in the background, but writes slowed to 0–213 per second at times in this run).
 - Reading 2,000 random `meta.json` files of the live bucket (236 million keys): p50 56–67 µs, p99 0.6–3.3 ms. Directory lookups stay cached (27 GB of page cache), so reads are no reason for packs.
 - The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) is kept for later; the takeover's conversion was changed first to store small versions inline (one file per key instead of two).
+
+### 2026-12-04: the meta log on the production host, and its stop and start
+
+The disk backend itself (`PutObject` of 4 KiB, 64 writers, 150 seconds, a fresh bucket on the production volume with the live server writing):
+
+| | Meta log on | Meta log off |
+|---|---|---|
+| Puts per second | 1,056 | 685 |
+| Latency p50 / p99 / p99.9 | 45 / 112 / 5,246 ms | 74 / 193 / 5,413 ms |
+
+Both runs fell close to 0 writes per second in the same 10-second windows (around 35, 75 and 115 seconds): btrfs's own periodic commits or the live load, not the checkpoint. Each checkpoint's `syncfs` took about 2 minutes; writers did not wait for it, but a stop did (`Close` ran a last checkpoint) and took 2 minutes 15 seconds, more than `docker stop` waits. After the changes (the stop waits at most 5 seconds for the sync, the start replays without one):
+
+| | Before | After |
+|---|---|---|
+| Stop | 2 min 15 s | 5.0 s |
+| The start after it (replaying 72,000 records) | 38 s | 7.5 s |
