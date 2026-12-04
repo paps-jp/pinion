@@ -4,6 +4,10 @@
 // site/: Markdown pages in English (site root) and Japanese (/ja/), the
 // generated references in docs/reference, a search index per language, a
 // sitemap, a 404 page and redirects from the old English URLs (/en/...).
+// For AI agents it also writes a Markdown copy of each page (index.md next
+// to index.html) and llms.txt / llms-full.txt per language. Files in
+// site/static (for example a search engine's site verification file) are
+// copied to the site root as they are.
 //
 //	go run ./scripts/sitegen -out _site
 package main
@@ -58,6 +62,8 @@ type page struct {
 	Lang, Slug, Title, Description, Section string
 	Source                                  string // repository path, for "edit this page"
 	Body                                    string
+	Markdown                                string // body for index.md; "" for pages written in HTML
+	Modified                                string // last commit date of the source (sitemap lastmod)
 	Headings                                []heading
 	Home                                    bool
 }
@@ -141,6 +147,11 @@ func (s *site) build() error {
 	if err := copyDir(filepath.Join(s.src, "assets"), filepath.Join(s.out, "assets")); err != nil {
 		return err
 	}
+	if _, err := os.Stat(filepath.Join(s.src, "static")); err == nil {
+		if err := copyDir(filepath.Join(s.src, "static"), s.out); err != nil {
+			return err
+		}
+	}
 	for _, lang := range langs {
 		var index []map[string]any
 		for k, slug := range s.order {
@@ -162,6 +173,9 @@ func (s *site) build() error {
 		if err := writeFile(filepath.Join(s.out, prefix(lang), "search.json"), raw); err != nil {
 			return err
 		}
+		if err := s.writeLLMs(lang); err != nil {
+			return err
+		}
 	}
 	if err := s.writeNotFound(); err != nil {
 		return err
@@ -173,7 +187,11 @@ func (s *site) build() error {
 	sm.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
 	for _, lang := range langs {
 		for _, slug := range s.order {
-			fmt.Fprintf(&sm, "<url><loc>%s%s</loc></url>\n", s.origin, s.url(lang, slug))
+			lastmod := ""
+			if d := s.pages[lang][slug].Modified; d != "" {
+				lastmod = "<lastmod>" + d + "</lastmod>"
+			}
+			fmt.Fprintf(&sm, "<url><loc>%s%s</loc>%s</url>\n", s.origin, s.url(lang, slug), lastmod)
 		}
 	}
 	sm.WriteString("</urlset>\n")
@@ -264,6 +282,8 @@ func (s *site) load(lang, slug string) (*page, error) {
 			return nil, fmt.Errorf("page %s/%s: no source", lang, slug)
 		}
 		raw, p.Source = []byte("# "+slug+"\n\n(draft)\n"), "site/nav.json"
+	} else {
+		p.Modified = lastChange(p.Source)
 	}
 	fm, body := frontMatter(strings.ReplaceAll(string(raw), "{{version}}", s.version))
 	p.Title, p.Description = fm["title"], fm["description"]
@@ -288,6 +308,7 @@ func (s *site) load(lang, slug string) (*page, error) {
 		r := newRenderer(link)
 		p.Body = r.render(body)
 		p.Headings = r.headings
+		p.Markdown = plainMarkdown(body, s.origin, link)
 	}
 	if p.Title == "" {
 		return nil, fmt.Errorf("page %s/%s: no title", lang, slug)
@@ -338,6 +359,10 @@ func (s *site) write(p *page, k int) error {
 		"JaURL": s.url("ja", p.Slug), "EnURL": s.url("en", p.Slug),
 		"Home": s.base + prefix(lang), "SearchIndex": s.base + prefix(lang) + "search.json",
 		"Edit": s.repo + "/edit/main/" + p.Source, "Year": "2026",
+		"MarkdownURL": s.mdURL(p), "LLMs": s.base + prefix(lang) + "llms.txt",
+	}
+	if p.Home {
+		data["LD"] = s.jsonLD(p)
 	}
 	var buf bytes.Buffer
 	if err := s.tmpl.Execute(&buf, data); err != nil {
