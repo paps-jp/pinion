@@ -322,10 +322,12 @@ func (b *Bucket) addLive(s *segment) {
 	objects(s, func(key string, first, n uint32) {
 		if old, ok := b.live[key]; ok {
 			b.count(old, -1)
+			old.seg.liveDocs -= int64(old.n)
 		}
 		l := loc{s, first, n}
 		b.live[key] = l
 		b.count(l, +1)
+		s.liveDocs += int64(n)
 	})
 }
 
@@ -1295,7 +1297,7 @@ func (b *Bucket) mergeRun() []int {
 // nextRun returns the next run to merge and the Day of its result: the
 // segments of a day that is over, or mergeAt segments of about the same
 // size of the current day (level 1); or the day segments of a month that
-// is over (level 2, Day "YYYY-MM").
+// is over (level 2, Day "YYYY-MM"); or a merged segment mostly gone.
 func (b *Bucket) nextRun() ([]int, string) {
 	today := b.day()
 	ss := b.man.Segments
@@ -1325,6 +1327,16 @@ func (b *Bucket) nextRun() ([]int, string) {
 			return []int{i, j}, m
 		}
 		i = j
+	}
+	// A merged segment more than half of whose entries are gone (expired,
+	// say) is rewritten alone: it would otherwise keep them until its month
+	// is merged, or for good once that is done.
+	if len(b.segs) == len(ss) {
+		for i, s := range b.segs {
+			if ss[i].Level >= 1 && ss[i].Day < today && 2*s.liveDocs < int64(s.ndocs) {
+				return []int{i, i + 1}, ss[i].Day
+			}
+		}
 	}
 	return nil, ""
 }
@@ -1446,6 +1458,9 @@ func (b *Bucket) mergeOnce() (bool, error) {
 		}
 	}
 	b.mu.Unlock()
+	if ndocs == 0 {
+		return b.dropRun(ins, gone) // nothing to keep: no new segment
+	}
 	// The kept entries are read outside the lock (the run stays open until
 	// the merge swaps it in or gives up).
 
@@ -1495,6 +1510,7 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	objects(out, func(k string, first, n uint32) {
 		if l, ok := b.live[k]; ok && in[l.seg] {
 			b.live[k] = loc{out, first, n}
+			out.liveDocs += int64(n)
 		}
 	})
 	for _, k := range gone {
@@ -1506,6 +1522,36 @@ func (b *Bucket) mergeOnce() (bool, error) {
 	b.changed()
 	for _, s := range ins {
 		s.retire() // now, or when the searches reading it are done
+	}
+	return true, nil
+}
+
+// dropRun removes a run of segments none of whose entries are kept.
+func (b *Bucket) dropRun(ins []*segment, gone []string) (bool, error) {
+	b.write.Lock()
+	defer b.write.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	at := indexOf(b.segs, ins[0])
+	if b.closed || at < 0 || !sameRun(b.segs[at:], ins) {
+		return false, nil
+	}
+	m := b.man
+	m.Segments = append(append([]segMeta(nil), m.Segments[:at]...), m.Segments[at+len(ins):]...)
+	m.NextSeq = b.seq
+	if err := b.writeManifest(m); err != nil {
+		return false, err
+	}
+	b.man = m
+	for _, k := range gone {
+		if l, ok := b.live[k]; ok && l.seg != nil && indexOf(ins, l.seg) >= 0 {
+			delete(b.live, k)
+		}
+	}
+	b.segs = append(append([]*segment(nil), b.segs[:at]...), b.segs[at+len(ins):]...)
+	b.changed()
+	for _, s := range ins {
+		s.retire()
 	}
 	return true, nil
 }

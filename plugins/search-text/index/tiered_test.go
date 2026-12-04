@@ -4,6 +4,7 @@ package index
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -125,5 +126,113 @@ func TestTieredMergeKeepsLarge(t *testing.T) {
 	}
 	if st := b.Status(); st.Segments != 1 || st.Objects != 409 {
 		t.Fatalf("the day over: %+v", st)
+	}
+}
+
+// A merged segment more than half of whose entries are gone (objects
+// expired days later) is rewritten alone, and dropped once none is left;
+// searches find the same, after a restart too.
+func TestRewriteMostlyGone(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	s := newStore(t, dir, c)
+	defer func() { s.Close() }()
+	b, _ := s.Bucket("bk", true)
+	put := func(keys ...string) {
+		t.Helper()
+		var items []Item
+		for _, k := range keys {
+			items = append(items, Item{Key: k, ContentType: "text/plain", Body: []byte("請求書 " + k)})
+		}
+		if err := b.Apply(items, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(keys ...string) {
+		t.Helper()
+		var items []Item
+		for _, k := range keys {
+			items = append(items, Item{Key: k, Removed: true})
+		}
+		if err := b.Apply(items, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := func(from, to int) []string {
+		var ks []string
+		for i := from; i < to; i++ {
+			ks = append(ks, fmt.Sprintf("k%02d", i))
+		}
+		return ks
+	}
+	segs := func() string {
+		t.Helper()
+		if err := b.MergeNow(); err != nil {
+			t.Fatal(err)
+		}
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		var out []string
+		for _, m := range b.man.Segments {
+			out = append(out, fmt.Sprintf("%s/%d:%d", m.Day, m.Level, m.Docs))
+		}
+		return fmt.Sprint(out)
+	}
+	found := func() string {
+		t.Helper()
+		ms, err := b.SearchWith("請求書", SearchOptions{Verify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ks []string
+		for _, m := range ms {
+			ks = append(ks, m.Key)
+		}
+		return fmt.Sprint(ks)
+	}
+	put(keys(0, 5)...)
+	put(keys(5, 10)...)
+	c.add(24 * time.Hour)
+	put("z")
+	if got := segs(); got != "[2026-12-01/1:10 2026-12-02/0:1]" {
+		t.Fatalf("the day merged: %s", got)
+	}
+	// Half gone is not enough.
+	remove(keys(0, 5)...)
+	if got := segs(); got != "[2026-12-01/1:10 2026-12-02/0:1 2026-12-02/0:5]" {
+		t.Fatalf("half gone: %s", got)
+	}
+	remove("k05")
+	if got := segs(); got != "[2026-12-01/1:4 2026-12-02/0:1 2026-12-02/0:5 2026-12-02/0:1]" {
+		t.Fatalf("more than half gone: %s", got)
+	}
+	if got := found(); got != "[k06 k07 k08 k09 z]" {
+		t.Fatalf("found %s", got)
+	}
+	remove(keys(6, 10)...)
+	if got := segs(); got != "[2026-12-02/0:1 2026-12-02/0:5 2026-12-02/0:1 2026-12-02/0:4]" {
+		t.Fatalf("all gone: %s", got)
+	}
+	if got := found(); got != "[z]" {
+		t.Fatalf("found %s", got)
+	}
+	ents, _ := os.ReadDir(b.dir)
+	if len(ents) != 5 { // the manifest and the 4 segments
+		t.Fatalf("%d files", len(ents))
+	}
+	// After a restart the live entries are counted again.
+	put(keys(20, 24)...)
+	c.add(24 * time.Hour)
+	put("y")
+	segs()
+	s.Close()
+	s = newStore(t, dir, c)
+	b, _ = s.Bucket("bk", true)
+	remove(keys(20, 23)...)
+	if got := segs(); got != "[2026-12-02/1:2 2026-12-03/0:1 2026-12-03/0:3]" { // z, k23 of z, k20-k23
+		t.Fatalf("after a restart: %s", got)
+	}
+	if got := found(); got != "[k23 y z]" {
+		t.Fatalf("found %s", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/ext"
+	"github.com/paps-jp/pinion/internal/replication"
 	"github.com/paps-jp/pinion/internal/storage"
 )
 
@@ -49,6 +50,9 @@ type Stats struct {
 	Errors               int `json:"errors"`
 	// Locked counts versions kept because Object Lock protects them.
 	Locked int `json:"locked"`
+	// Unreplicated counts versions kept because a replication rule wants
+	// them copied and they are not yet (PENDING or FAILED).
+	Unreplicated int `json:"unreplicated"`
 }
 
 // Run scans every Interval until ctx is done.
@@ -65,10 +69,10 @@ func (s *Scanner) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			st := s.ScanOnce(ctx, time.Time{})
-			if st.ExpiredObjects+st.ExpiredNoncurrent+st.RemovedDeleteMarkers+st.AbortedUploads+st.Errors > 0 {
+			if st.ExpiredObjects+st.ExpiredNoncurrent+st.RemovedDeleteMarkers+st.AbortedUploads+st.Errors+st.Unreplicated > 0 {
 				s.Log.Info("lifecycle scan", "buckets", st.Buckets, "expired", st.ExpiredObjects,
 					"noncurrent", st.ExpiredNoncurrent, "deleteMarkers", st.RemovedDeleteMarkers,
-					"abortedUploads", st.AbortedUploads, "errors", st.Errors)
+					"abortedUploads", st.AbortedUploads, "unreplicated", st.Unreplicated, "errors", st.Errors)
 			}
 		}
 	}
@@ -108,7 +112,14 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 			continue
 		}
 		st.Buckets++
-		s.scanBucket(ctx, b.Name, cfg.Versioning, lc, at, &st)
+		var repl *replication.Config
+		if len(cfg.Replication) > 0 {
+			if repl, err = replication.Parse(cfg.Replication, nil); err != nil {
+				st.Errors++
+				continue // keep everything rather than lose what may not be copied
+			}
+		}
+		s.scanBucket(ctx, b.Name, cfg.Versioning, lc, repl, at, &st)
 	}
 	s.totalsMu.Lock()
 	s.totals.Buckets = st.Buckets
@@ -118,11 +129,12 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 	s.totals.AbortedUploads += st.AbortedUploads
 	s.totals.Errors += st.Errors
 	s.totals.Locked += st.Locked
+	s.totals.Unreplicated += st.Unreplicated
 	s.totalsMu.Unlock()
 	return st
 }
 
-func (s *Scanner) scanBucket(ctx context.Context, bucket, versioning string, lc *Configuration, at time.Time, st *Stats) {
+func (s *Scanner) scanBucket(ctx context.Context, bucket, versioning string, lc *Configuration, repl *replication.Config, at time.Time, st *Stats) {
 	// Incomplete multipart uploads.
 	for _, r := range lc.Rules {
 		a := r.AbortIncompleteMultipartUpload
@@ -148,7 +160,7 @@ func (s *Scanner) scanBucket(ctx context.Context, bucket, versioning string, lc 
 	var group []storage.ObjectInfo
 	flush := func() {
 		if len(group) > 0 {
-			s.applyKey(ctx, bucket, versioning, lc, group, at, st)
+			s.applyKey(ctx, bucket, versioning, lc, repl, group, at, st)
 		}
 		group = nil
 	}
@@ -174,7 +186,8 @@ func (s *Scanner) scanBucket(ctx context.Context, bucket, versioning string, lc 
 }
 
 // applyKey evaluates the rules for all versions of one key (newest first).
-func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *Configuration, vs []storage.ObjectInfo, at time.Time, st *Stats) {
+// A version a replication rule (repl) wants copied is kept until it is.
+func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *Configuration, repl *replication.Config, vs []storage.ObjectInfo, at time.Time, st *Stats) {
 	key := vs[0].Key
 	latest := vs[0]
 	tags := latest.Tags
@@ -195,6 +208,27 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 		}
 		return true
 	}
+	// unreplicated reports a version a replication rule wants copied that
+	// is not copied yet: it stays until it is (counted once).
+	kept := map[string]bool{}
+	unreplicated := func(v storage.ObjectInfo) bool {
+		if repl == nil || v.DeleteMarker {
+			return false
+		}
+		if k, ok := kept[v.VersionID]; ok {
+			return k
+		}
+		info, err := s.Layer.StatObject(ctx, bucket, key, v.VersionID)
+		k := err != nil || repl.Match(key, info.Tags) != nil &&
+			(info.ReplicationStatus == replication.StatusPending || info.ReplicationStatus == replication.StatusFailed)
+		if err != nil {
+			st.Errors++
+		} else if k {
+			st.Unreplicated++
+		}
+		kept[v.VersionID] = k
+		return k
+	}
 	for _, r := range lc.Rules {
 		obj := Object{Key: key, Size: latest.Size, Tags: tags}
 		if !r.Matches(obj) {
@@ -213,7 +247,7 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 			for i := 1; i < len(vs); i++ {
 				nonCurrentSeen++
 				since := vs[i-1].ModTime
-				if nonCurrentSeen > keep && !at.Before(Due(since, nv.NoncurrentDays)) {
+				if nonCurrentSeen > keep && !at.Before(Due(since, nv.NoncurrentDays)) && !unreplicated(vs[i]) {
 					if del(vs[i].VersionID) {
 						st.ExpiredNoncurrent++
 						continue
@@ -237,7 +271,7 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 				} else if d, err := time.Parse(time.RFC3339, e.Date); err == nil {
 					due = d
 				}
-				if !due.IsZero() && !at.Before(due) {
+				if !due.IsZero() && !at.Before(due) && !unreplicated(vs[0]) {
 					vid := vs[0].VersionID
 					if versioning != "" {
 						vid = "" // versioned buckets get a delete marker

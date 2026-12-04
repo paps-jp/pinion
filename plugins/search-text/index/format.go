@@ -518,8 +518,10 @@ type segment struct {
 	size     int64
 	// The document table stays on disk (chunks, read through docCache);
 	// memory holds its objects and a few columns per document.
-	ndocs    uint32
-	chunks   []chunkMeta
+	ndocs  uint32
+	chunks []chunkMeta
+	// liveDocs counts the entries the bucket's live map points at (b.mu).
+	liveDocs int64
 	objs     []docObject
 	docObj   []uint32 // the object of each document
 	when     []int64  // a document's time, else its object's modification time

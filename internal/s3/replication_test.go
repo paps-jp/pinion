@@ -208,3 +208,101 @@ func lifecycleXMLToAWS(rules []lifecycle.Rule) *types.BucketLifecycleConfigurati
 	}
 	return out
 }
+
+// Lifecycle keeps a version that replication has not copied yet (a hot
+// bucket expiring what a cold one keeps must not lose what the cold one
+// lacks), and expires it once it is copied.
+func TestLifecycleWaitsForReplication(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dstInst, err := server.New(ctx, server.Config{Drives: []string{t.TempDir()}, RootUser: "dstadmin", RootPassword: "dstpassword1",
+		Region: "us-east-1", Log: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fh := &flakyHandler{h: dstInst.Handler}
+	dst := httptest.NewServer(fh)
+	defer dst.Close()
+	dc := userClient(dst.URL, "dstadmin", "dstpassword1")
+	if _, err := dc.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("cold")}); err != nil {
+		t.Fatal(err)
+	}
+	src, err := server.New(ctx, server.Config{Drives: []string{t.TempDir()}, RootUser: testAK, RootPassword: testSK, Region: "us-east-1",
+		ReplicationBackoff: 50 * time.Millisecond, Log: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Start(ctx)
+	ts := httptest.NewServer(src.Handler)
+	defer ts.Close()
+	c := awsClient(t, ts.URL)
+	hot := aws.String("hot")
+	c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: hot})
+	c.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: hot,
+		VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}})
+	if err := rootAdmin(t, ts.URL).Admin(ctx, http.MethodPost, "/replication/targets", nil, map[string]any{
+		"id": "cold", "endpoint": dst.URL, "bucket": "cold", "accessKey": "dstadmin", "secretKey": "dstpassword1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.PutBucketReplication(ctx, &s3.PutBucketReplicationInput{Bucket: hot, ReplicationConfiguration: &types.ReplicationConfiguration{
+		Role: aws.String(""), Rules: []types.ReplicationRule{{ID: aws.String("all"), Status: types.ReplicationRuleStatusEnabled, Priority: aws.Int32(1),
+			Filter:                  &types.ReplicationRuleFilter{Prefix: aws.String("pages/")},
+			DeleteMarkerReplication: &types.DeleteMarkerReplication{Status: types.DeleteMarkerReplicationStatusDisabled},
+			Destination:             &types.Destination{Bucket: aws.String("arn:pinion:replication::cold:cold")}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{Bucket: hot,
+		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: []types.LifecycleRule{
+			{ID: aws.String("age"), Status: types.ExpirationStatusEnabled, Filter: &types.LifecycleRuleFilter{Prefix: aws.String("")},
+				Expiration:                  &types.LifecycleExpiration{Days: aws.Int32(1)},
+				NoncurrentVersionExpiration: &types.NoncurrentVersionExpiration{NoncurrentDays: aws.Int32(1)}},
+		}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(key, body string) {
+		if _, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: hot, Key: aws.String(key), Body: strings.NewReader(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("pages/a.jsonl", "v1")
+	waitStatus(t, c, "hot", "pages/a.jsonl", "COMPLETED")
+	fh.down.Store(true)
+	put("pages/a.jsonl", "v2") // the current version, not copied; v1 is non-current and copied
+	put("pages/b.jsonl", "b")
+	put("local/c.txt", "c") // no replication rule: expires as before
+	waitStatus(t, c, "hot", "pages/a.jsonl", "FAILED")
+	waitStatus(t, c, "hot", "pages/b.jsonl", "FAILED")
+
+	versions := func(key string) int {
+		out, err := c.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: hot, Prefix: aws.String(key)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(out.Versions)
+	}
+	st := runLifecycle(t, ts.URL, 72*time.Hour)
+	if st["unreplicated"].(float64) != 2 || st["expiredObjects"].(float64) != 1 || st["expiredNoncurrent"].(float64) != 1 {
+		t.Fatalf("while the cold side is down: %v", st)
+	}
+	if !exists(c, "hot", "pages/a.jsonl") || !exists(c, "hot", "pages/b.jsonl") || exists(c, "hot", "local/c.txt") || versions("pages/a.jsonl") != 1 {
+		t.Fatal("lifecycle expired a version not copied yet, or kept one it should not")
+	}
+	fh.down.Store(false)
+	waitStatus(t, c, "hot", "pages/a.jsonl", "COMPLETED")
+	waitStatus(t, c, "hot", "pages/b.jsonl", "COMPLETED")
+	st = runLifecycle(t, ts.URL, 72*time.Hour)
+	if st["unreplicated"].(float64) != 0 || st["expiredObjects"].(float64) != 2 {
+		t.Fatalf("once copied: %v", st)
+	}
+	if exists(c, "hot", "pages/a.jsonl") || exists(c, "hot", "pages/b.jsonl") {
+		t.Fatal("copied versions were not expired")
+	}
+	// The lifecycle's delete markers are not replicated: the cold side keeps all.
+	for _, k := range []string{"pages/a.jsonl", "pages/b.jsonl"} {
+		if !exists(dc, "cold", k) {
+			t.Fatalf("%s is gone from the cold side", k)
+		}
+	}
+}
