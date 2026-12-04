@@ -426,6 +426,21 @@ func TestAdminForwarding(t *testing.T) {
 	if list := b.ok("GET", "/admin/service-accounts?parent=dev", nil)["serviceAccounts"].([]any); len(list) != 1 {
 		t.Fatalf("service accounts: %v", list)
 	}
+	// The cluster page: a verify job, and the answers of a single node
+	// with one pool.
+	if j := b.ok("POST", "/admin/verify", nil); j["kind"] != "verify" {
+		t.Fatalf("verify: %v", j)
+	}
+	if j := b.ok("GET", "/admin/heal", nil); j["kind"] != "verify" {
+		t.Fatalf("heal status: %v", j)
+	}
+	if st, out := b.call("GET", "/admin/cluster", nil, true); st != 404 || errCode(out) != "NotClustered" {
+		t.Fatalf("cluster on one node: %d %v", st, out)
+	}
+	if st, out := b.call("GET", "/admin/pools", nil, true); st != 404 || errCode(out) != "OnePool" {
+		t.Fatalf("pools with one pool: %d %v", st, out)
+	}
+
 	// Resources outside the list, and paths that climb, are not forwarded.
 	for _, p := range []string{"/admin/chaos", "/admin/kms", "/admin/../users", "/admin/users/../chaos"} {
 		if st, _ := b.call("GET", p, nil, true); st != 404 {

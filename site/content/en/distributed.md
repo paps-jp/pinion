@@ -3,7 +3,7 @@ title: Distributed deployments
 description: Spread data over several drives and nodes with erasure coding, and keep reading and writing when disks or nodes fail.
 ---
 
-With a single drive, losing that disk loses the data. Give Pinion two or more drives and it stores objects with erasure coding (data is split into fragments, parity fragments are added, and each fragment goes to a different drive), so reads and writes continue while up to a chosen number of drives are down. The drives can sit in one server or be spread over several nodes. This page explains how to choose a layout, how to start it, how much capacity you get, how healing works, how to replace a drive, and how to rehearse failures.
+With a single drive, losing that disk loses the data. Give Pinion two or more drives and it stores objects with erasure coding (data is split into fragments, parity fragments are added, and each fragment goes to a different drive), so reads and writes continue while up to a chosen number of drives are down. The drives can sit in one server or be spread over several nodes. This page explains how to choose a layout, how to start it, how much capacity you get, how healing works, how to replace a drive, and how to rehearse failures. The Console's Cluster page shows the nodes, drives and pools and runs heal, verify and decommission ([Console](/console/#cluster)).
 
 ## How it works
 

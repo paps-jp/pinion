@@ -140,6 +140,28 @@ const I18N = {
     "bak.restoreBtn": "復元する", "bak.noFile": "バックアップのファイルを選んでください",
     "bak.confirm": "IAM とバケットの設定を、このバックアップの内容に戻しますか？今のユーザーとポリシーは置き換わります。",
     "bak.restored": "復元しました（バケット {b} 個、ユーザー {u} 人）",
+    "nav.cluster": "分散構成", "cl.nodes": "ノード", "cl.count": "{n} 台", "cl.node": "ノード", "cl.role": "メタデータでの役割", "cl.self": "このノード",
+    "cl.role.leader": "リーダー", "cl.role.voter": "投票メンバー", "cl.role.learner": "追従メンバー",
+    "cl.meta": "メタデータ（Raft）：{state}・リーダー {leader}・任期 {term}",
+    "cl.remove": "メンバーから外す", "cl.removed": "メンバーから外しました",
+    "cl.confirmRemove": "ノード {node} を、メタデータのメンバーから外します。戻らなくなったノードを外すときだけ使ってください。続けるなら、ノードの URL をそのまま入力してください。",
+    "cl.removeHint": "「メンバーから外す」は、壊れて戻らないノードをメタデータのグループから外す操作です（pinion cluster remove）。ドライブの構成は変わりません。",
+    "cl.single": "このサーバーは 1 ノードで動いています。複数のノードに広げるには、すべてのノードを同じ構成で起動します。",
+    "cl.sets": "{sets} 組の Erasure Set（1 組 {size} ドライブ、パリティ {parity}）", "cl.oneDrive": "1 ドライブの構成です。ドライブを増やすと、イレイジャーコーディングで守れます。",
+    "cl.heal": "修復と検査", "cl.running": "実行中",
+    "cl.healDesc": "すべてのオブジェクトを確かめ、壊れたり足りなかったりする断片を、ほかのドライブから作り直します。「検査」は確かめるだけで、直しません。",
+    "cl.lastHeal": "最後の修復：{t} に開始", "cl.lastVerify": "最後の検査：{t} に開始", "cl.checking": "{n} 個を確認中…", "cl.checked": "{n} 個を確認（{t} に終了）",
+    "cl.noJob": "このサーバーが起動してから、修復も検査もまだ行っていません。", "cl.allBuckets": "すべてのバケット", "cl.deep": "中身まで読んで確かめる（時間がかかります）",
+    "cl.startHeal": "修復を始める", "cl.startVerify": "検査する", "cl.stop": "止める",
+    "cl.healHint": "読み出しで見つかった傷みは、自動でも直します。ここでの修復は、全体をまとめて確かめるときに使います。",
+    "cl.pools": "プール", "cl.poolsDesc": "ドライブの組（プール）ごとの状態です。撤去（decommission）すると、そのプールのデータをほかのプールへ移します。",
+    "cl.pool": "プール（最初のドライブ）", "cl.shape": "構成", "cl.data": "データ", "cl.decom": "撤去の進み具合",
+    "cl.pool.active": "使用中", "cl.pool.decommissioning": "撤去中", "cl.pool.decommissioned": "撤去済み", "cl.absent": "ドライブなし",
+    "cl.poolShape": "{d} 台・{s} 台ずつ・パリティ {p}", "cl.decomProgress": "{moved} 個（{size}）を移動・失敗 {failed}",
+    "cl.st.ok": "正常", "cl.st.healed": "修復した", "cl.st.damaged": "傷みあり", "cl.st.failed": "直せない", "cl.st.removed": "書きかけを片付けた", "cl.decommission": "撤去する", "cl.decomStarted": "撤去を始めました。終わるまで S3 はそのまま使えます。",
+    "cl.confirmDecom": "プール {n} を撤去し、データをほかのプールへ移します。終わるまで時間がかかります。続けるなら、プールの番号 {n} を入力してください。",
+    "cl.grow": "構成を変える", "cl.growDesc": "ドライブ、ノード、プールの構成は、起動するときのコマンドラインで決まります。変えるときは、サーバーを止めて新しい構成で起動します。",
+    "cl.growPool": "1 台のサーバーにドライブを足すときは、今のドライブの後ろに新しいプールとして並べます。", "cl.growDocs": "手順の詳細：", "cl.docs": "分散構成のドキュメント",
   },
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users & access", "nav.approvals": "Approvals",
@@ -277,6 +299,28 @@ const I18N = {
     "bak.restoreBtn": "Restore", "bak.noFile": "Choose a backup file",
     "bak.confirm": "Restore IAM and the bucket settings from this backup? The current users and policies are replaced.",
     "bak.restored": "Restored ({b} bucket(s), {u} user(s))",
+    "nav.cluster": "Cluster", "cl.nodes": "Nodes", "cl.count": "{n} node(s)", "cl.node": "Node", "cl.role": "Metadata role", "cl.self": "this node",
+    "cl.role.leader": "leader", "cl.role.voter": "voter", "cl.role.learner": "learner",
+    "cl.meta": "Metadata (Raft): {state}, leader {leader}, term {term}",
+    "cl.remove": "Remove member", "cl.removed": "Member removed",
+    "cl.confirmRemove": "Remove node {node} from the metadata membership? Use this only for a node that will not come back. Type the node URL to continue.",
+    "cl.removeHint": "Remove member takes a node that is gone for good out of the metadata group (pinion cluster remove). It does not change the drive layout.",
+    "cl.single": "This server runs as a single node. To spread it over several nodes, start every node with the same layout.",
+    "cl.sets": "{sets} erasure set(s) of {size} drives, parity {parity}", "cl.oneDrive": "A single drive. With more drives, erasure coding protects the data.",
+    "cl.heal": "Heal and verify", "cl.running": "running",
+    "cl.healDesc": "Checks every object and rebuilds damaged or missing fragments from the other drives. Verify only checks and repairs nothing.",
+    "cl.lastHeal": "Last heal: started {t}", "cl.lastVerify": "Last verify: started {t}", "cl.checking": "{n} checked so far…", "cl.checked": "{n} checked (finished {t})",
+    "cl.noJob": "No heal or verify has run since the server started.", "cl.allBuckets": "All buckets", "cl.deep": "Read the contents too (slower)",
+    "cl.startHeal": "Start heal", "cl.startVerify": "Verify", "cl.stop": "Stop",
+    "cl.healHint": "Damage found by reads is repaired automatically too; run a heal here to check everything at once.",
+    "cl.pools": "Pools", "cl.poolsDesc": "The state of every pool (group of drives). Decommissioning a pool moves its data to the other pools.",
+    "cl.pool": "Pool (first drive)", "cl.shape": "Layout", "cl.data": "Data", "cl.decom": "Decommission",
+    "cl.pool.active": "active", "cl.pool.decommissioning": "decommissioning", "cl.pool.decommissioned": "decommissioned", "cl.absent": "drives absent",
+    "cl.poolShape": "{d} drives, sets of {s}, parity {p}", "cl.decomProgress": "{moved} moved ({size}), {failed} failed",
+    "cl.st.ok": "ok", "cl.st.healed": "healed", "cl.st.damaged": "damaged", "cl.st.failed": "cannot repair", "cl.st.removed": "leftover removed", "cl.decommission": "Decommission", "cl.decomStarted": "Decommission started. S3 keeps working until it ends.",
+    "cl.confirmDecom": "Decommission pool {n} and move its data to the other pools? This takes a while. Type the pool number {n} to continue.",
+    "cl.grow": "Change the layout", "cl.growDesc": "Drives, nodes and pools are set by the command line the server starts with. To change them, stop the server and start it with the new layout.",
+    "cl.growPool": "To add drives to a single server, list them as a new pool after the existing drives.", "cl.growDocs": "Details:", "cl.docs": "distributed setup documentation",
   },
 };
 
@@ -367,6 +411,7 @@ const ICONS = {
   wand: ["M15 4V2M15 10V8M12 6h-2M20 6h-2M17.8 8.8 19 10M17.8 3.2 19 2M3 21l9-9M12.2 3.2 11 2"],
   shield: ["M12 3 4 6v6c0 4.4 3.4 8.4 8 9 4.6-.6 8-4.6 8-9V6l-8-3Z", "m9 12 2 2 4-4"],
   users: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"],
+  server: ["M4 4h16v6H4z", "M4 14h16v6H4z", "M8 7h.01M8 17h.01"],
   check: ["M9 11l3 3L22 4", "M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"],
   info: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z", "M12 16v-4M12 8h.01"],
   help: ["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z", "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"],
@@ -904,6 +949,121 @@ async function viewProtection(main) {
     await replicationTargets(main);
     main.append(backupPanel());
   }
+}
+
+// ---------------------------------------------------------------- distributed setup
+
+// driveTable lists the drives of an erasure-coded server.
+function driveTable(srv) {
+  return h("table", { class: "drives" }, h("tbody", {}, srv.driveStatus.map((d) => h("tr", {},
+    h("td", { class: "nowrap" }, "d" + String(d.set * srv.erasure.setSize + d.index + 1)),
+    h("td", { class: "mono path" }, d.endpoint),
+    h("td", { class: "nowrap" }, d.online ? h("span", { class: "badge on" }, t("drives.online"))
+      : h("span", { class: "badge danger", title: d.error || "" }, t("drives.offline"))),
+    h("td", { class: "num nowrap" }, d.online ? fmtSize(d.free) + " " + t("drives.free") : "")))));
+}
+
+// soft calls the admin API and returns null instead of failing when the
+// feature does not apply to this server (one node, one pool, no job yet).
+async function soft(path, codes) {
+  try { return await adm("GET", path); } catch (e) { if (codes.includes(e.code)) return null; throw e; }
+}
+
+async function viewCluster(main) {
+  if (!me || !me.admin) { main.append(h("section", { class: "panel" }, h("p", {}, t("users.noadmin")))); return; }
+  const [info, cl, pools, buckets] = await Promise.all([api("GET", "/info"), soft("/cluster", ["NotClustered"]),
+    soft("/pools", ["OnePool"]), api("GET", "/buckets")]);
+  const srv = info.server || {};
+  const level = srv.protectionLevel || 0;
+  main.append(pageHead(t("nav.cluster"), t("prot.current", { n: level }) + " — " + t("prot.l" + level)));
+
+  // Nodes.
+  if (cl) {
+    const md = cl.metadata || {};
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes"), " ", h("span", { class: "badge" }, t("cl.count", { n: (cl.nodes || []).length }))),
+      h("p", { class: "muted" }, t("cl.meta", { state: md.state || "?", leader: md.leader || "—", term: md.term || 0 })),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("cl.node")), h("th", {}, t("col.status")), h("th", {}, t("cl.role")), h("th", {}))),
+        h("tbody", {}, (cl.nodes || []).map((n) => h("tr", {},
+          h("td", { class: "mono" }, n.url, n.self ? h("span", { class: "badge" }, t("cl.self")) : ""),
+          h("td", {}, n.online ? h("span", { class: "badge on" }, t("online")) : h("span", { class: "badge danger" }, t("drives.offline"))),
+          h("td", {}, n.raft ? t("cl.role." + n.raft) : "—"),
+          h("td", { class: "num" }, n.self ? "" : h("button", { class: "danger", onclick: () => {
+            if (prompt(t("cl.confirmRemove", { node: n.url })) !== n.url) return;
+            act(() => adm("POST", "/cluster/remove?node=" + enc(n.url)), t("cl.removed"));
+          } }, t("cl.remove"))))))),
+      h("p", { class: "hint" }, t("cl.removeHint"))));
+  } else {
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes")), h("p", { class: "muted" }, t("cl.single")),
+      h("p", { class: "mono small" }, "pinion server http://node{1...4}:9000/data{1...4}")));
+  }
+
+  // Drives.
+  if (srv.driveStatus && srv.driveStatus.length) {
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("drives.title")),
+      srv.erasure && !pools ? h("p", { class: "muted" }, t("cl.sets", { sets: srv.erasure.sets || 1, size: srv.erasure.setSize, parity: srv.erasure.parity })) : "",
+      driveTable(srv)));
+  } else {
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("drives.title")), h("p", { class: "muted" }, (srv.drives || []).join(", ")),
+      h("p", { class: "hint" }, t("cl.oneDrive"))));
+  }
+
+  // Healing and verification.
+  const healPanel = h("section", { class: "panel" });
+  main.append(healPanel);
+  const bucketSel = h("select", { "aria-label": t("col.bucket") }, h("option", { value: "" }, t("cl.allBuckets")), buckets.buckets.map((b) => h("option", { value: b.name }, b.name)));
+  const deep = h("input", { type: "checkbox" });
+  const opts = () => "?bucket=" + enc(bucketSel.value) + (deep.checked ? "&deep=1" : "");
+  const start = async (kind) => {
+    try { await adm("POST", "/" + kind + opts() + (kind === "verify" && !deep.checked ? "&deep=0" : "")); drawHeal(); } catch (e) { showErr(e); }
+  };
+  async function drawHeal() {
+    let j = null;
+    try { j = await soft("/heal", ["NoJob"]); } catch (e) { healPanel.replaceChildren(h("h2", {}, t("cl.heal")), h("p", { class: "error" }, e.message)); return; }
+    const counts = j ? Object.entries(j.counts || {}).map(([k, v]) => h("span", { class: "badge" + (k === "ok" || k === "healed" ? " on" : k === "failed" || k === "damaged" ? " warn" : "") }, (I18N.en["cl.st." + k] ? t("cl.st." + k) : k) + " " + v)) : [];
+    healPanel.replaceChildren(h("h2", {}, t("cl.heal"), " ", j && j.running ? h("span", { class: "badge warn" }, t("cl.running")) : ""),
+      h("p", { class: "muted" }, t("cl.healDesc")),
+      j ? h("div", { class: "job" },
+        h("p", {}, t(j.kind === "verify" ? "cl.lastVerify" : "cl.lastHeal", { t: fmtDate(j.started) }), " · ",
+          j.running ? t("cl.checking", { n: (j.checked || 0).toLocaleString() }) : t("cl.checked", { n: (j.checked || 0).toLocaleString(), t: fmtDate(j.finished) })),
+        h("div", {}, counts), j.error ? h("p", { class: "error" }, j.error) : "",
+        (j.items || []).length ? h("table", { class: "small" }, h("tbody", {}, j.items.slice(0, 50).map((it) => h("tr", {},
+          h("td", { class: "mono" }, it.bucket + "/" + (it.key || "")), h("td", {}, h("span", { class: "badge" + (it.state === "healed" || it.state === "removed" ? " on" : " warn") }, I18N.en["cl.st." + it.state] ? t("cl.st." + it.state) : it.state)),
+          h("td", { class: "muted" }, (it.drives || []).join(", "), it.detail ? " " + it.detail : ""))))) : "")
+        : h("p", { class: "muted" }, t("cl.noJob")),
+      h("div", { class: "row" }, bucketSel, h("label", { class: "check" }, deep, h("span", {}, t("cl.deep"))),
+        j && j.running ? h("button", { class: "danger", onclick: async () => { try { await adm("DELETE", "/heal"); drawHeal(); } catch (e) { showErr(e); } } }, t("cl.stop"))
+          : [h("button", { onclick: () => start("heal") }, t("cl.startHeal")), h("button", { class: "ghost", onclick: () => start("verify") }, t("cl.startVerify"))]),
+      h("p", { class: "hint" }, t("cl.healHint")));
+    if (j && j.running) setTimeout(() => { if (healPanel.isConnected) drawHeal(); }, 2000);
+  }
+  await drawHeal();
+
+  // Pools.
+  if (pools) {
+    const tbody = h("tbody", {}, (pools.pools || []).map((p) => {
+      const d = p.decommission;
+      const progress = d ? t("cl.decomProgress", { moved: (d.moved || 0).toLocaleString(), size: fmtSize(d.bytes || 0), failed: d.failed || 0 }) : "";
+      return h("tr", {},
+        h("td", {}, h("strong", {}, "#" + p.index), h("div", { class: "mono small muted break" }, p.first || "")),
+        h("td", {}, h("span", { class: "badge" + (p.state === "active" ? " on" : " warn") }, t("cl.pool." + p.state)), p.present ? "" : h("span", { class: "badge" }, t("cl.absent"))),
+        h("td", { class: "nowrap" }, t("cl.poolShape", { d: p.drives, s: p.setSize, p: p.parity })),
+        h("td", { class: "num nowrap" }, (p.objects || 0).toLocaleString() + " · " + fmtSize(p.bytes || 0)),
+        h("td", {}, progress, d && d.lastError ? h("div", { class: "error small" }, d.lastError) : ""),
+        h("td", { class: "num" }, p.state === "active" && p.present ? h("button", { class: "danger", onclick: () => {
+          if (prompt(t("cl.confirmDecom", { n: p.index })) !== String(p.index)) return;
+          act(() => adm("POST", "/pools/" + p.index + "/decommission"), t("cl.decomStarted"));
+        } }, t("cl.decommission")) : p.state === "decommissioning" ? h("button", { class: "ghost", onclick: () =>
+          act(() => adm("POST", "/pools/" + p.index + "/cancel")) }, t("cancel")) : ""));
+    }));
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.pools")), h("p", { class: "muted" }, t("cl.poolsDesc")),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("cl.pool")), h("th", {}, t("col.status")), h("th", {}, t("cl.shape")),
+        h("th", { class: "num" }, t("cl.data")), h("th", {}, t("cl.decom")), h("th", {}))), tbody)));
+  }
+
+  // Changing the layout needs a restart with new drives.
+  main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.grow")), h("p", { class: "muted" }, t("cl.growDesc")),
+    h("ul", {}, h("li", {}, t("cl.growPool"), h("div", { class: "mono small" }, "pinion server /data{1...4} /data{5...8}")),
+      h("li", {}, t("cl.growDocs"), " ", h("a", { href: "https://paps-jp.github.io/pinion/" + (lang === "ja" ? "ja/" : "") + "distributed/", target: "_blank", rel: "noopener" }, t("cl.docs"))))));
 }
 
 // replicationTargets lists the replication destinations (absent when
@@ -1487,6 +1647,7 @@ async function render() {
     else if (hash === "#/about") await viewAbout(main);
     else if (hash === "#/setup") viewSetup(main);
     else if (hash === "#/protection") await viewProtection(main);
+    else if (hash === "#/cluster") await viewCluster(main);
     else if (hash === "#/users" || hash.startsWith("#/users/")) await viewIAM(main, hash.slice(8));
     else if (hash === "#/approvals" || hash === "#/approvals/all") await viewApprovals(main, hash === "#/approvals/all");
     else await viewBuckets(main);

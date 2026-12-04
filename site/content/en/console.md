@@ -84,7 +84,7 @@ The Console runs the authorization code flow (with PKCE, state and nonce), verif
 ## Layout
 
 - **App bar**: the logo, an object search box that covers every bucket, a help icon (a link to About this server) and the avatar menu. The menu shows the user name, the role (Admin or User), the language selector and Sign out.
-- **Sidebar**: Buckets, Search, Setup, Protection, Users & access, Approvals and About this server. Approvals is shown to administrators only and shows the number of pending requests. Users & access shows other users only to administrators; everyone else sees their own access keys there.
+- **Sidebar**: Buckets, Search, Setup, Protection, Cluster, Users & access, Approvals and About this server. Cluster and Approvals are shown to administrators only; Approvals shows the number of pending requests. Users & access shows other users only to administrators; everyone else sees their own access keys there.
 - **Language**: the first visit follows the browser language (Japanese for `ja`, English otherwise). Switch it in the avatar menu or at the top right of the sign-in page; the choice is saved in the browser.
 - **Dark mode**: follows the operating system (browser) setting automatically. There is no switch in the Console.
 - **Small screens**: on phones the sidebar folds away and opens from the menu button in the app bar.
@@ -185,6 +185,16 @@ Administrators also see two panels:
 - **Configuration backup**: download IAM and the settings of every bucket as a file encrypted with a passphrase of at least 12 characters (the same file as `pinion admin backup-config`), or restore one. A restore replaces the current users and policies and creates missing buckets; object data is not part of the backup.
 
 On multi-drive servers the page also shows each drive's state and free space, and the healing counters with the time of the last full check. `pinion status` in the CLI shows the same information.
+
+## Cluster
+
+Administrators only. The page shows how the server stores its data and runs the maintenance jobs:
+
+- **Nodes**: on a distributed deployment, every node with its state and its role in the metadata group (leader, voter, learner), and the metadata state. Remove member takes a node that will not come back out of the metadata membership (`pinion cluster remove`); the Console asks you to type the node URL first. On a single node, the page says so.
+- **Drives**: every drive with its state and free space.
+- **Heal and verify**: the last job (when it started and ended, how many objects it checked, the counts by result and the objects that were not fine). Start heal checks every object, or one bucket, and rebuilds damaged or missing fragments from the other drives; Verify only checks. Read the contents too also reads and checks the data (slower). A running job can be stopped, and the panel follows it until it ends. The same jobs run with `pinion admin heal` and `pinion verify`.
+- **Pools**: on a server with several pools, every pool with its state, layout, data and the progress of a decommission. Decommission moves the pool's keys to the other pools in the background (the Console asks you to type the pool number); Cancel stops it. See [Decommission a pool](/distributed/#decommission-a-pool).
+- **Change the layout**: drives, nodes and pools are set by the command line the server starts with, so the page shows how to add a pool instead of a button.
 
 ## Users and access
 
