@@ -150,9 +150,13 @@ func segmentBytes(t *testing.T, dir string) (n int, size int64) {
 }
 
 // rebuildPack stands for disk's rebuild of a damaged index: the runs and
-// the manifest go, and the index is built from the files and the log.
+// the manifest go, and the index is built from the files and the log. The
+// sort runs in tiny chunks, so the merge of chunks decides most keys.
 func rebuildPack(t *testing.T, dir string, s *metaStore, o Options) *Index {
 	t.Helper()
+	old := sortChunk
+	sortChunk = 3
+	defer func() { sortChunk = old }()
 	ents, _ := os.ReadDir(dir)
 	for _, e := range ents {
 		if _, ok := seqOf(e.Name(), "run-", ".idx"); ok || e.Name() == "manifest.json" {

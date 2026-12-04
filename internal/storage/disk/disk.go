@@ -268,16 +268,27 @@ func (s *Set) loadBuckets() error {
 	return nil
 }
 
-// scanObjects rebuilds the index of a bucket and removes leftovers of
-// interrupted writes (object dirs without meta, unreferenced data files).
+// scanObjects returns the index entries of a bucket's keys with a meta.json
+// file (walkObjects).
 func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 	var es []entry
+	err := s.walkObjects(objRoot, func(e entry) error {
+		es = append(es, e)
+		return nil
+	})
+	return es, err
+}
+
+// walkObjects calls fn with the index entry of every key with a meta.json
+// file and removes leftovers of interrupted writes (object dirs without
+// meta, unreferenced data files).
+func (s *Set) walkObjects(objRoot string, fn func(entry) error) error {
 	shards, err := os.ReadDir(objRoot)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil
 		}
-		return nil, err
+		return err
 	}
 	for _, sh := range shards {
 		if !sh.IsDir() {
@@ -286,7 +297,7 @@ func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 		shDir := filepath.Join(objRoot, sh.Name())
 		objs, err := os.ReadDir(shDir)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, o := range objs {
 			dir := filepath.Join(shDir, o.Name())
@@ -296,7 +307,7 @@ func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 					_ = os.RemoveAll(dir)
 					continue
 				}
-				return nil, err
+				return err
 			}
 			if len(m.Versions) == 0 && !m.LowerHidden {
 				_ = os.RemoveAll(dir)
@@ -315,10 +326,12 @@ func (s *Set) scanObjects(objRoot string) ([]entry, error) {
 					}
 				}
 			}
-			es = append(es, objmeta.EntryOf(m))
+			if err := fn(objmeta.EntryOf(m)); err != nil {
+				return err
+			}
 		}
 	}
-	return es, nil
+	return nil
 }
 
 func (s *Set) writeBucketFile(b *bucket) error {
@@ -1352,7 +1365,18 @@ func (s *Set) openIndex(bucket string) (*kindex.Index, error) {
 	if !errors.Is(err, kindex.ErrNoIndex) {
 		fmt.Fprintf(os.Stderr, "pinion: rebuilding the key index of bucket %s: %v\n", bucket, err)
 	}
-	es, err := s.scanObjects(filepath.Join(s.bucketDir(bucket), "objects"))
+	objRoot := filepath.Join(s.bucketDir(bucket), "objects")
+	if s.pack {
+		// Sorted on disk: the keys of a large bucket do not fit in memory.
+		idx, err = kindex.BuildPack(dir, s.indexOptions(bucket), func(add func(objmeta.Entry) error) error {
+			return s.walkObjects(objRoot, add)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("index bucket %s: %w", bucket, err)
+		}
+		return idx, nil
+	}
+	es, err := s.scanObjects(objRoot)
 	if err != nil {
 		return nil, err
 	}

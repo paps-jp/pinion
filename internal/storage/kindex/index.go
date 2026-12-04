@@ -192,11 +192,18 @@ func Exists(dir string) bool {
 //
 // With Options.Pack the log stays (it holds the metadata of the pack keys):
 // es are the keys whose meta.json is a file, and the pack keys come from
-// the log (buildPack).
+// the log (BuildPack).
 func Build(dir string, es []objmeta.Entry, o Options) (*Index, error) {
 	o.defaults()
 	if o.Pack {
-		return buildPack(dir, es, o)
+		return BuildPack(dir, o, func(add func(objmeta.Entry) error) error {
+			for _, e := range es {
+				if err := add(e); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, err
