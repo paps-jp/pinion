@@ -12,7 +12,7 @@ With a single drive, losing that disk loses the data. Give Pinion two or more dr
 - **Encoding**: data is Reed–Solomon encoded in 1 MiB blocks. With a set of N drives and parity P, each block becomes N − P data fragments and P parity fragments.
 - **Small objects**: an object of at most 128 KiB ÷ N (between 4 KiB and 32 KiB; 32 KiB on 4 drives) is not encoded. A full copy is stored inside `meta.json` on every drive of the set, so a write creates one file per drive instead of two and a read opens no data file. A CRC-32C and the comparison of the copies between drives detect damage, and healing copies `meta.json` to the drives that lack it. `PINION_INLINE_MAX` changes the limit, and `0` turns it off.
 - **Corruption detection**: every block of a fragment carries a SHA-256. When a read finds a corrupt block (bitrot), Pinion rebuilds the data from the other fragments, returns it, and queues the object for healing.
-- **Read quorum**: N − P drives of the set must be readable.
+- **Read quorum**: N − P drives of the set must be readable. A HEAD or GET reads `meta.json` from every drive but answers as soon as the answer is certain (enough drives agree that the rest cannot change it), so one slow drive does not delay it; the remaining copies are still compared in the background and a stale one is queued for healing.
 - **Write quorum**: N − P drives, or N − P + 1 when data and parity are equal (N = 2P).
 
 Below quorum the request fails with `ServiceUnavailable` ("Not enough drives are online to serve the request (quorum lost)").

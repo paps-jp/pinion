@@ -217,3 +217,17 @@ Meta log off → on, same host and benchmark (`PINION_BENCH_META_LOG=0` turns it
 The checkpoint's `syncfs` stalls writers while btrfs commits, so the sustained gain (1.6 times with 64 writers over 40 seconds) is lower than the short runs. Checkpoints every 5 seconds did worse than every 15 or 30 seconds; 30 seconds matches btrfs's own commit interval.
 
 What remains: erasure sets still fsync `meta.json` on each drive per request; the same log would need a per-drive WAL there.
+
+### 2026-12-04: erasure reads answer once the vote is decided
+
+A HEAD or GET on an erasure set read `meta.json` from every drive and waited for all of them before comparing the copies, so it was as slow as the slowest drive. It now answers as soon as enough drives agree that the others cannot change the outcome: a content held by at least the read quorum and by more drives than any other content could still reach. That is the full vote's answer in every case (a randomized test compares the two for 4, 5, 6 and 8 drives). The late copies are still compared in the background, and a stale one is queued for healing as before.
+
+Windows, NVMe, 4 drives (EC 2+2) on the same disk, 4 KiB objects, three interleaved runs each:
+
+| Benchmark | Wait for every drive | Answer when decided |
+|---|---|---|
+| HEAD, 24 in parallel (per operation) | 128–140 µs | 113–157 µs (within noise) |
+| HEAD, one at a time | 319–394 µs | 296–348 µs |
+| HEAD, one at a time, one drive 1 ms late (`BenchmarkStatSlowDrive`) | 1,560–1,584 µs | 363–385 µs |
+
+Throughput does not change: every drive is still read. The gain is in latency when the drives differ, such as a busy or failing disk, or remote drives in distributed mode.

@@ -302,18 +302,18 @@ func (s *Set) statVersion(ctx context.Context, bucketName, key, vid string) (*ob
 		}
 		return nil, nil, false, storage.ErrObjectNotFound
 	}
-	st, err := s.readMeta(ctx, bucketName, key)
+	m, err := s.readMetaEarly(ctx, bucketName, key)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	v, latest, err := objmeta.FindVersion(st.m, vid)
+	v, latest, err := objmeta.FindVersion(m, vid)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	if v.DeleteMarker {
-		return st.m, v, latest, &storage.DeleteMarkerError{VersionID: v.VersionID}
+		return m, v, latest, &storage.DeleteMarkerError{VersionID: v.VersionID}
 	}
-	return st.m, v, latest, nil
+	return m, v, latest, nil
 }
 
 func (s *Set) StatObject(ctx context.Context, bucketName, key, vid string) (storage.ObjectInfo, error) {
@@ -351,13 +351,13 @@ func (s *Set) ListVersions(ctx context.Context, bucketName, key string) ([]stora
 	if _, ok := b.idx.Get(key); !ok {
 		return nil, nil
 	}
-	st, err := s.readMeta(ctx, bucketName, key)
+	m, err := s.readMetaEarly(ctx, bucketName, key)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]storage.ObjectInfo, len(st.m.Versions))
-	for i := range st.m.Versions {
-		out[i] = st.m.Versions[i].Info(bucketName, key, i == 0)
+	out := make([]storage.ObjectInfo, len(m.Versions))
+	for i := range m.Versions {
+		out[i] = m.Versions[i].Info(bucketName, key, i == 0)
 	}
 	return out, nil
 }

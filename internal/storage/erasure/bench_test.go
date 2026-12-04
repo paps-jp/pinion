@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/drive"
@@ -64,6 +65,33 @@ func BenchmarkSet(b *testing.B) {
 			return s
 		})
 	})
+}
+
+// BenchmarkStatSlowDrive measures the latency of one HEAD at a time while
+// one drive answers 1 ms late: a read answers once the vote is decided, so
+// it does not wait for that drive.
+func BenchmarkStatSlowDrive(b *testing.B) {
+	s, fs := openBenchSet(b, false, benchDrives())
+	ctx := context.Background()
+	if err := s.MakeBucket(ctx, "bench"); err != nil {
+		b.Fatal(err)
+	}
+	const keys = 100
+	data := storagebench.Payload(4 << 10)
+	for i := 0; i < keys; i++ {
+		if _, err := s.PutObject(ctx, "bench", "k"+strconv.Itoa(i), bytes.NewReader(data), storage.PutOptions{}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	fs[0].slow.Store(int64(time.Millisecond))
+	defer fs[0].slow.Store(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := s.StatObject(ctx, "bench", "k"+strconv.Itoa(i%keys), ""); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 // BenchmarkGetDegraded reads whole objects with one drive offline, so the

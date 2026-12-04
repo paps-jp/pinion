@@ -349,14 +349,14 @@ func (s *Set) ReloadKey(ctx context.Context, bucketName, key string) {
 	if !ok {
 		return
 	}
-	st, err := s.readMeta(ctx, bucketName, key)
+	m, err := s.readMetaEarly(ctx, bucketName, key)
 	if err != nil {
 		return
 	}
-	if len(st.m.Versions) == 0 {
+	if len(m.Versions) == 0 {
 		b.idx.Del(key)
 	} else {
-		b.idx.Put(objmeta.EntryOf(st.m))
+		b.idx.Put(objmeta.EntryOf(m))
 	}
 }
 
@@ -488,6 +488,124 @@ func (s *Set) readMeta(ctx context.Context, bucketName, key string) (metaState, 
 		return metaState{m: &objmeta.Meta{V: objmeta.MetaVersion, Key: key}, vote: v}, nil
 	}
 	return metaState{}, storage.ErrReadQuorum
+}
+
+// readMetaEarly resolves the metadata of a key for a reader (no write
+// follows): it answers as soon as the full vote of readMeta is decided,
+// without waiting for the slowest drives, and returns the same result. The
+// remaining reads finish in the background and queue the key for healing
+// when the drives disagree, as readMeta does.
+func (s *Set) readMetaEarly(ctx context.Context, bucketName, key string) (*objmeta.Meta, error) {
+	dir := objDir(bucketName, key)
+	n := len(s.drives)
+	rq := s.readQuorum()
+	type answer struct {
+		p   int
+		raw []byte
+		err error
+	}
+	answers := make(chan answer, n)
+	// The reads outlive a cancelled request: their results still tell
+	// whether the key needs healing.
+	rctx := context.WithoutCancel(ctx)
+	for p, d := range s.drives {
+		go func(p int, d drive.Drive) {
+			raw, err := d.ReadFile(rctx, dir+"/"+metaFile)
+			answers <- answer{p, raw, err}
+		}(p, d)
+	}
+	type outcome struct {
+		raw []byte // the winning content; nil: no quorum holds the key
+		err error
+	}
+	decided := make(chan outcome, 1)
+	go func() {
+		var reps [][]byte // distinct contents
+		var count []int
+		missing, failed, answered := 0, 0, 0
+		sent := false
+		decide := func(o outcome) {
+			if !sent {
+				sent = true
+				decided <- o
+			}
+		}
+		for answered < n {
+			a := <-answers
+			answered++
+			switch {
+			case a.err == nil:
+				g := 0
+				for g < len(reps) && !bytes.Equal(reps[g], a.raw) {
+					g++
+				}
+				if g == len(reps) {
+					reps, count = append(reps, a.raw), append(count, 0)
+				}
+				count[g]++
+			case drive.IsNotFound(a.err):
+				missing++
+			default:
+				failed++
+			}
+			if sent {
+				continue
+			}
+			pending := n - answered
+			best, other := -1, 0
+			for g := range reps {
+				if best < 0 || count[g] > count[best] {
+					if best >= 0 {
+						other = max(other, count[best])
+					}
+					best = g
+				} else {
+					other = max(other, count[g])
+				}
+			}
+			switch {
+			case best >= 0 && count[best] >= rq && count[best] > other+pending:
+				// No other content can reach (or tie) it: the full vote
+				// picks it.
+				decide(outcome{raw: reps[best]})
+			case n-missing < rq:
+				// No content can reach a quorum any more.
+				decide(outcome{})
+			}
+		}
+		if !sent {
+			// A tie: the full vote's rule (the greater content wins).
+			best := -1
+			for g := range reps {
+				if best < 0 || count[g] > count[best] || count[g] == count[best] && bytes.Compare(reps[g], reps[best]) > 0 {
+					best = g
+				}
+			}
+			if best < 0 || count[best] < rq {
+				decide(outcome{err: storage.ErrReadQuorum})
+				return
+			}
+			decide(outcome{raw: reps[best]})
+		}
+		// Every drive answered: queue the key for healing when they do not
+		// all hold the same metadata (readMeta's rule).
+		agree := len(reps) == 1 && count[0] == n
+		if !agree && missing < n {
+			s.partial(bucketName, key)
+		}
+	}()
+	select {
+	case o := <-decided:
+		if o.err != nil {
+			return nil, o.err
+		}
+		if o.raw == nil {
+			return &objmeta.Meta{V: objmeta.MetaVersion, Key: key}, nil
+		}
+		return objmeta.Parse(o.raw, dir)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // writeMeta stores m on every drive (removing the object directory when no

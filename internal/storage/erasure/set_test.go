@@ -13,15 +13,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/drive"
 )
 
-// flaky wraps a drive and fails every call while off is set.
+// flaky wraps a drive and fails every call while off is set; ReadFile
+// waits slow nanoseconds first.
 type flaky struct {
 	drive.Drive
-	off atomic.Bool
+	off  atomic.Bool
+	slow atomic.Int64
 }
 
 func (f *flaky) check() error {
@@ -32,6 +35,9 @@ func (f *flaky) check() error {
 }
 
 func (f *flaky) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	if d := f.slow.Load(); d > 0 {
+		time.Sleep(time.Duration(d))
+	}
 	if err := f.check(); err != nil {
 		return nil, err
 	}
