@@ -267,7 +267,7 @@ A throwaway program compared, on the production host (btrfs on SSD, 22 TB, 65% f
 
 - The only `syncfs` of the file run took **4 minutes 30 seconds**: it commits every dirty page of the file system, the live server's included. The meta log's checkpoint has the same cost on a busy volume (it runs in the background, but writes slowed to 0–213 per second at times in this run).
 - Reading 2,000 random `meta.json` files of the live bucket (236 million keys): p50 56–67 µs, p99 0.6–3.3 ms. Directory lookups stay cached (27 GB of page cache), so reads are no reason for packs.
-- The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) is kept for later; the takeover's conversion was changed first to store small versions inline (one file per key instead of two).
+- The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) was then built as `PINION_PACK=on` (off by default; see `docs/disk-format.md`). Before that, the takeover's conversion was changed to store small versions inline (one file per key instead of two). The built store has not been measured on the production host yet: turning it on there makes the drive format v5 for good.
 
 ### 2026-12-04: the meta log on the production host, and its stop and start
 
