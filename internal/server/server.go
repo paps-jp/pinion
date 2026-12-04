@@ -172,6 +172,7 @@ type Instance struct {
 	heal     time.Duration
 	// Distributed pool state (nil on a single node).
 	cluster  *cluster
+	textDuty *textDuty // in a cluster with text search
 	dev      bool
 	iamRepl  *iamReplicator
 	chaosCtl *chaosControl
@@ -426,12 +427,17 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		h.Plugins = pm
 		h.Hooks = append(h.Hooks, pm.Hook())
 		notifyTargets = append(notifyTargets, pm.EventTargets()...)
-		in.Text = &textindex.Feeder{Layer: layer, Log: cfg.Log, Clustered: cl != nil, Plugin: func() textindex.Plugin {
+		local := func() textindex.Plugin {
 			if ts := pm.TextSearch(); ts != nil {
 				return ts
 			}
 			return nil
-		}}
+		}
+		in.Text = &textindex.Feeder{Layer: layer, Log: cfg.Log, Plugin: local}
+		if cl != nil { // one node, the metadata leader, holds the index
+			in.textDuty = &textDuty{c: cl, local: local}
+			in.Text.Plugin, in.Text.Duty, in.Text.DutyNode = in.textDuty.plugin, in.textDuty.holds, in.textDuty.node
+		}
 		if keys != nil {
 			in.Text.KMS = keys
 		}
@@ -920,6 +926,9 @@ func (in *Instance) Start(ctx context.Context) {
 	}
 	if in.Text != nil {
 		in.Text.Start(ctx, time.Minute)
+		if in.textDuty != nil {
+			go in.textDuty.watch(ctx, in.Text)
+		}
 	}
 	in.Replication.Start(ctx)
 	if in.Handler.Telemetry != nil {

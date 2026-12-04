@@ -324,6 +324,13 @@ func (c *cluster) registerPeer() {
 		}
 		return nil, nil
 	})
+	c.srv.Unary(mText, func(ctx context.Context, b []byte) ([]byte, error) {
+		in := c.inst.Load()
+		if in == nil || in.textDuty == nil {
+			return json.Marshal(textReply{Err: "no text search on this node", Kind: "noplugin"})
+		}
+		return in.textDuty.serve(ctx, b)
+	})
 	c.srv.Unary(mChaos, func(ctx context.Context, b []byte) ([]byte, error) {
 		in := c.inst.Load()
 		if in == nil || in.chaosCtl == nil {

@@ -92,8 +92,13 @@ type Feeder struct {
 	Log    *slog.Logger
 	// MaxObject is the largest object sent (default DefaultMaxObject).
 	MaxObject int64
-	// Clustered refuses Enable (a cluster needs a plugin on every node).
-	Clustered bool
+	// Duty, in a cluster, reports whether this node holds the index (the
+	// metadata leader): only it runs the backfills. Plugin then passes the
+	// calls of the other nodes to it. Nil on a single node.
+	Duty func() bool
+	// DutyNode, in a cluster, returns the URL of the node that holds the
+	// index ("" while none does).
+	DutyNode func() string
 	// KMS makes the keys of encrypted buckets' indexes and opens their
 	// objects (encrypt.go); without it, encrypted buckets are refused.
 	KMS KMS
@@ -114,7 +119,6 @@ type Feeder struct {
 // Errors returned to the admin API.
 var (
 	ErrNoPlugin  = errors.New("the text search plugin (pinion-search-text) is not loaded")
-	ErrClustered = errors.New("text search works on a single node for now; this server is part of a cluster")
 	ErrEncrypted = errors.New("the bucket encrypts its objects (default encryption), and its index cannot be encrypted")
 )
 
@@ -346,6 +350,9 @@ func (f *Feeder) Start(ctx context.Context, interval time.Duration) {
 // Resume starts a backfill for every enabled bucket whose backfill the
 // plugin does not report as done.
 func (f *Feeder) Resume(ctx context.Context) {
+	if f.Duty != nil && !f.Duty() {
+		return // the node holding the index runs them
+	}
 	p := f.plugin()
 	if p == nil {
 		return
@@ -780,11 +787,17 @@ func (f *Feeder) EstimateWith(ctx context.Context, bucket string, bundles []stor
 
 // Check reports why text search cannot be enabled for a bucket.
 func (f *Feeder) Check(ctx context.Context, bucket string) error {
-	if f.Clustered {
-		return ErrClustered
-	}
-	if f.plugin() == nil {
+	p := f.plugin()
+	if p == nil {
 		return ErrNoPlugin
+	}
+	if f.Duty != nil { // a cluster: the node holding the index must answer
+		if _, err := p.IndexStatus(ctx, plugin.IndexStatusRequest{}); err != nil {
+			if errors.Is(err, ErrNoPlugin) {
+				return ErrNoPlugin
+			}
+			return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
 	}
 	if _, err := f.Layer.GetBucketConfig(ctx, bucket); err != nil {
 		return err

@@ -508,6 +508,7 @@ func (a *App) status(c *admin.Client, bucket string) error {
 	}
 	var out struct {
 		Buckets []bucketStatus `json:"buckets"`
+		Duty    string         `json:"duty"` // a cluster: the node holding the index
 	}
 	if err := c.Do(a.Ctx, http.MethodGet, path, nil, &out); err != nil {
 		return err
@@ -542,6 +543,9 @@ func (a *App) status(c *admin.Client, bucket string) error {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\n", b.Bucket, state, b.Objects, b.Skipped, size(b.DiskBytes), upd)
 	}
 	tw.Flush()
+	if out.Duty != "" {
+		fmt.Fprintf(a.Stdout, "The index is held by %s (the cluster's metadata leader); every node answers.\n", out.Duty)
+	}
 	for _, b := range out.Buckets {
 		if len(b.SkipReasons) > 0 {
 			var parts []string

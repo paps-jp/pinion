@@ -433,7 +433,11 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 		if err != nil {
 			return textIndexErr(err)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"buckets": st})
+		resp := map[string]any{"buckets": st}
+		if h.Text.DutyNode != nil {
+			resp["duty"] = h.Text.DutyNode() // the node holding the index (a cluster)
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return nil
 	case r.Method == http.MethodPut && bucket != "":
 		var req struct {
@@ -487,8 +491,9 @@ func textIndexErr(err error) error {
 	case errors.Is(err, textindex.ErrNoPlugin):
 		return errf(http.StatusServiceUnavailable, "SearchUnavailable",
 			"Text search needs the bundled plugin pinion-search-text: check `pinion plugin status` and that PINION_BUNDLED_PLUGINS is not off.", "%v", err)
-	case errors.Is(err, textindex.ErrClustered):
-		return errf(http.StatusNotImplemented, "NotImplemented", "Text search will support clusters in a later release.", "%v", err)
+	case errors.Is(err, textindex.ErrUnavailable):
+		return errf(http.StatusServiceUnavailable, "SearchUnavailable",
+			"In a cluster the metadata leader holds the text index; check `pinion cluster status` and try again once one is elected.", "%v", err)
 	case errors.Is(err, textindex.ErrEncrypted):
 		return errf(http.StatusConflict, "BucketEncrypted",
 			"The index of a bucket with default encryption is encrypted with a key from the built-in KMS (PINION_KMS_SECRET_KEY); keys issued by a KMS plugin are not supported yet.", "%v", err)
