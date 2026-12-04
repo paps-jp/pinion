@@ -253,3 +253,18 @@ Erasure set, 4 drives (EC 2+2), MB/s, three interleaved runs each (`PINION_BENCH
 | `Put/16MiB/nosync` | 583–658 | 566–670 |
 
 PUT is bound by the MD5 of the ETag, which runs over the whole object in one stream; parallel GETs by the disk and memory copies. The single-drive backend has no shard hashes, so it is not affected.
+
+### 2026-12-04: per-key files vs an append-only pack (prototype, not built)
+
+A throwaway program compared, on the production host (btrfs on SSD, 22 TB, 65% full, with the live server writing), 200,000 objects of 4 KiB written by 64 writers in two ways: the meta log path (a log record with a shared fsync, then a key directory and `meta.json` written and renamed, and `syncfs` every 30 seconds) and an append-only pack (the log record only).
+
+| | Key directory + `meta.json` | Pack |
+|---|---|---|
+| Writes per second (whole run) | 750 | 1,271 (about 1,450 when steady) |
+| Latency p50 / p99 | 59 / 166 ms | 38 / 101 ms |
+| Space | 2.72 GB (13.6 KB per object) | 1.12 GB (5.6 KB per object) |
+| Reads, page cache dropped, p50 / p99 | 0.10 / 2.5 ms | 0.13 / 2.1 ms |
+
+- The only `syncfs` of the file run took **4 minutes 30 seconds**: it commits every dirty page of the file system, the live server's included. The meta log's checkpoint has the same cost on a busy volume (it runs in the background, but writes slowed to 0–213 per second at times in this run).
+- Reading 2,000 random `meta.json` files of the live bucket (236 million keys): p50 56–67 µs, p99 0.6–3.3 ms. Directory lookups stay cached (27 GB of page cache), so reads are no reason for packs.
+- The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) is kept for later; the takeover's conversion was changed first to store small versions inline (one file per key instead of two).
