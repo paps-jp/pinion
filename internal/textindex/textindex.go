@@ -709,6 +709,16 @@ const (
 	bytesPerSec = 8 << 20
 )
 
+// bundled reports whether a bundle matches key.
+func bundled(bundles []storage.TextBundle, key string) bool {
+	for _, b := range bundles {
+		if search.Glob(b.Match, key) {
+			return true
+		}
+	}
+	return false
+}
+
 // textLike reports content types and keys that are probably text.
 func textLike(oi storage.ObjectInfo) bool {
 	ct := strings.ToLower(oi.ContentType)
@@ -724,8 +734,22 @@ func textLike(oi storage.ObjectInfo) bool {
 	return false
 }
 
-// Estimate walks a bucket's listing.
+// Estimate walks a bucket's listing, with the bundles of its settings.
 func (f *Feeder) Estimate(ctx context.Context, bucket string) (Estimate, error) {
+	return f.EstimateWith(ctx, bucket, f.Bundles(ctx, bucket))
+}
+
+// Bundles returns the bundles of a bucket's settings.
+func (f *Feeder) Bundles(ctx context.Context, bucket string) []storage.TextBundle {
+	if cfg, err := f.Layer.GetBucketConfig(ctx, bucket); err == nil && cfg.TextIndex != nil {
+		return cfg.TextIndex.Bundles
+	}
+	return nil
+}
+
+// EstimateWith walks a bucket's listing; an object a bundle matches counts
+// whatever its type (a gzip bundle, say), and by its stored size.
+func (f *Feeder) EstimateWith(ctx context.Context, bucket string, bundles []storage.TextBundle) (Estimate, error) {
 	var e Estimate
 	after := ""
 	for {
@@ -736,7 +760,7 @@ func (f *Feeder) Estimate(ctx context.Context, bucket string) (Estimate, error) 
 		for _, oi := range page.Objects {
 			e.Objects++
 			e.Bytes += oi.Size
-			if oi.Size <= f.maxObject() && oi.Encryption == nil && textLike(oi) {
+			if oi.Size <= f.maxObject() && oi.Encryption == nil && (textLike(oi) || bundled(bundles, oi.Key)) {
 				e.IndexableObjects++
 				e.IndexableBytes += oi.Size
 			}

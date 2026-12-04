@@ -452,7 +452,11 @@ func (h *Handler) textIndex(w http.ResponseWriter, r *http.Request, id iam.Ident
 		if err := h.Text.Check(ctx, bucket); err != nil {
 			return textIndexErr(err)
 		}
-		est, err := h.Text.Estimate(ctx, bucket)
+		bundles := eo.Bundles // the bundles to be set
+		if !eo.SetBundles {
+			bundles = h.Text.Bundles(ctx, bucket)
+		}
+		est, err := h.Text.EstimateWith(ctx, bucket, bundles)
 		if err != nil {
 			return err
 		}

@@ -3,10 +3,13 @@
 package extract
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -235,15 +238,29 @@ func parseTime(v any) int64 {
 	return 0
 }
 
+// MaxInflated bounds the JSON Lines of a gzip bundle once inflated; a
+// larger bundle is skipped (too-large-inflated).
+const MaxInflated = 256 << 20
+
+// MaxLine bounds one line of a gzip bundle; a longer line is skipped and
+// counted like a line that is not JSON.
+const MaxLine = 16 << 20
+
+// The limits in use (smaller in tests).
+var maxInflated, maxLine int64 = MaxInflated, MaxLine
+
 // ReadBundle splits a JSON Lines object into documents. Lines that are not
-// JSON objects, or have no key, are skipped and counted.
+// JSON objects, or have no key, are skipped and counted. A body that starts
+// as gzip does (1f 8b) is inflated as it is read: one gzip member or many
+// (a member a line, say); a damaged one is an error.
 func ReadBundle(b *Bundle, body []byte) ([]Document, int, error) {
+	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
+		return readGzipBundle(b, body)
+	}
 	if !utf8.Valid(body) {
 		body = bytes.ToValidUTF8(body, []byte(" "))
 	}
-	var docs []Document
-	bad := 0
-	line := 0
+	r := bundleReader{b: b}
 	for len(body) > 0 {
 		var raw []byte
 		if i := bytes.IndexByte(body, '\n'); i >= 0 {
@@ -251,76 +268,153 @@ func ReadBundle(b *Bundle, body []byte) ([]Document, int, error) {
 		} else {
 			raw, body = body, nil
 		}
-		line++
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 {
-			continue
+		if err := r.add(raw); err != nil {
+			return nil, 0, err
 		}
-		if len(docs) >= MaxDocuments {
-			return nil, 0, &SkipError{"too-many-documents"}
-		}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		var obj map[string]any
-		if err := dec.Decode(&obj); err != nil || obj == nil {
-			bad++
-			continue
-		}
-		kv, ok := member(obj, b.Key)
-		key := text(kv)
-		if !ok || key == "" {
-			bad++
-			continue
-		}
-		d := Document{Line: line, Key: key}
-		if b.Group != "" {
-			if v, ok := member(obj, b.Group); ok {
-				d.Group = text(v)
+	}
+	return r.done()
+}
+
+// readGzipBundle reads a gzip bundle a line at a time, never holding it
+// whole once inflated.
+func readGzipBundle(b *Bundle, body []byte) ([]Document, int, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, fmt.Errorf("gzip bundle: %w", err)
+	}
+	lr := &io.LimitedReader{R: zr, N: maxInflated + 1}
+	br := bufio.NewReaderSize(lr, 64<<10)
+	r := bundleReader{b: b}
+	var long []byte // a line longer than the buffer, so far
+	tooLong := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			if !tooLong && int64(len(long)+len(chunk)) <= maxLine {
+				long = append(long, chunk...)
+			} else {
+				tooLong, long = true, long[:0]
 			}
+			continue
 		}
-		if b.Time != "" {
-			if v, ok := member(obj, b.Time); ok {
-				d.Time = parseTime(v)
+		if err != nil && err != io.EOF {
+			return nil, 0, fmt.Errorf("gzip bundle: %w", err)
+		}
+		if err == io.EOF && lr.N <= 0 {
+			return nil, 0, errTooBig
+		}
+		if len(chunk) > 0 || len(long) > 0 || tooLong {
+			line := bytes.TrimSuffix(chunk, []byte("\n"))
+			switch {
+			case tooLong || int64(len(long)+len(line)) > maxLine:
+				r.line++
+				r.bad++
+			case len(long) > 0:
+				long = append(long, line...)
+				line = long
+				fallthrough
+			default:
+				if !utf8.Valid(line) {
+					line = bytes.ToValidUTF8(line, []byte(" "))
+				}
+				if err := r.add(line); err != nil {
+					return nil, 0, err
+				}
 			}
+			long, tooLong = long[:0], false
 		}
-		names := make([]string, 0, len(b.Fields))
+		if err == io.EOF {
+			return r.done()
+		}
+	}
+}
+
+// bundleReader makes the documents of a bundle a line at a time.
+type bundleReader struct {
+	b     *Bundle
+	names []string // the fields, sorted
+	docs  []Document
+	bad   int
+	line  int
+}
+
+func (r *bundleReader) add(raw []byte) error {
+	b := r.b
+	r.line++
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil
+	}
+	if len(r.docs) >= MaxDocuments {
+		return &SkipError{"too-many-documents"}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		r.bad++
+		return nil
+	}
+	kv, ok := member(obj, b.Key)
+	key := text(kv)
+	if !ok || key == "" {
+		r.bad++
+		return nil
+	}
+	d := Document{Line: r.line, Key: key}
+	if b.Group != "" {
+		if v, ok := member(obj, b.Group); ok {
+			d.Group = text(v)
+		}
+	}
+	if b.Time != "" {
+		if v, ok := member(obj, b.Time); ok {
+			d.Time = parseTime(v)
+		}
+	}
+	if r.names == nil {
+		r.names = make([]string, 0, len(b.Fields))
 		for f := range b.Fields {
-			names = append(names, f)
+			r.names = append(r.names, f)
 		}
-		sortStrings(names)
-		for _, f := range names {
-			field, _ := FieldByName(f)
-			var parts []string
-			for _, m := range b.Fields[f] {
-				if v, ok := member(obj, m); ok {
-					if s := text(v); strings.TrimSpace(s) != "" {
-						parts = append(parts, s)
-					}
-				}
-			}
-			if len(parts) > 0 {
-				d.Texts = append(d.Texts, Text{field, strings.Join(parts, "\n")})
-			}
-		}
-		if len(b.Attrs) > 0 {
-			attrs := map[string]any{}
-			for _, a := range b.Attrs {
-				if v, ok := member(obj, a); ok {
-					attrs[a] = v
-				}
-			}
-			if len(attrs) > 0 {
-				if raw, err := json.Marshal(attrs); err == nil {
-					d.Attrs = string(raw)
-				}
-			}
-		}
-		docs = append(docs, d)
+		sortStrings(r.names)
 	}
-	if len(docs) == 0 {
-		return nil, bad, &SkipError{ReasonEmpty}
+	for _, f := range r.names {
+		field, _ := FieldByName(f)
+		var parts []string
+		for _, m := range b.Fields[f] {
+			if v, ok := member(obj, m); ok {
+				if s := text(v); strings.TrimSpace(s) != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+		if len(parts) > 0 {
+			d.Texts = append(d.Texts, Text{field, strings.Join(parts, "\n")})
+		}
 	}
-	return docs, bad, nil
+	if len(b.Attrs) > 0 {
+		attrs := map[string]any{}
+		for _, a := range b.Attrs {
+			if v, ok := member(obj, a); ok {
+				attrs[a] = v
+			}
+		}
+		if len(attrs) > 0 {
+			if raw, err := json.Marshal(attrs); err == nil {
+				d.Attrs = string(raw)
+			}
+		}
+	}
+	r.docs = append(r.docs, d)
+	return nil
+}
+
+func (r *bundleReader) done() ([]Document, int, error) {
+	if len(r.docs) == 0 {
+		return nil, r.bad, &SkipError{ReasonEmpty}
+	}
+	return r.docs, r.bad, nil
 }
 
 func sortStrings(s []string) {
