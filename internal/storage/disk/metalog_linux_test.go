@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/kindex"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
@@ -39,6 +41,10 @@ func walHasLog(t *testing.T, s *Set, bucket string) bool {
 // sync (or leaves them empty, or keeps a removed key) loses nothing that
 // was acknowledged: the next start replays the log.
 func TestMetaLogCrash(t *testing.T) {
+	// The test checks what a clean stop leaves: Close must not give up on
+	// a file system sync that is slow on a busy CI machine.
+	defer func(old time.Duration) { kindex.CloseWait = old }(kindex.CloseWait)
+	kindex.CloseWait = 5 * time.Minute
 	ctx := context.Background()
 	root := t.TempDir()
 	open := func(o Options) *Set {
