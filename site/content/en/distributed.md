@@ -262,6 +262,8 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
 | `pinion cluster status ALIAS` | shows the nodes and their role in the metadata (Raft) group |
 | `pinion cluster remove ALIAS NODE_URL` | removes a node from the metadata membership |
 | `pinion cluster add ALIAS --nodes N [--drives PATH...]` | opens a request for new machines and prints `pinion join TOKEN` ([Add nodes to a distributed deployment](#add-nodes-to-a-distributed-deployment)); `--status` shows its progress, `--cancel` closes it |
+| `pinion cluster add ALIAS --witness` | opens a request for a witness, a machine with no drive that votes and holds locks ([A witness for two machines](#a-witness-for-two-machines)) |
+| `pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash]` | lays the pools out again as one pool over every machine ([Protect data across machines](#protect-data-across-machines)); `--status`, `--cancel` |
 | `pinion join TOKEN [--drives PATH...] [--advertise https://HOST:PORT] [--address :PORT]` | makes this machine a node of a new pool and runs the server |
 
 - Every subcommand accepts `--cluster-dir DIR` (`PINION_CLUSTER_DIR`, default `~/.pinion/cluster`); so does `pinion server --cluster-dir DIR`.
@@ -383,6 +385,80 @@ Restarting every node with the longer list works too: the first node formats the
 - **Two steps**: a new pool is first `adding` (every node opens it, no new key goes to it), then `active` once every node has it, so no key is written to two pools while the nodes switch over.
 - **Locks**: the writers of a key are serialized across pools by the lock service of the first pool's nodes, so adding a pool does not pause writes.
 
+## Protect data across machines
+
+A pool added with new machines lives on those machines only: when one of them stops, the data of its pool cannot be read, and when it breaks, that data is lost. A re-layout turns the pools into one pool over every machine, so that any one machine can be lost. It works like a RAID over machines: with two machines, one machine's worth of space holds data; with three, two; with N, N−1.
+
+```sh
+pinion cluster relayout local --dry-run     # what it would do
+pinion cluster relayout local --rate 100MB  # start it, at most 100 MB/s
+pinion cluster relayout local --status      # progress (--cancel stops it)
+```
+
+```text
+Data on one machine only (lost with it): 1.2TiB
+
+New pool: 8 drives over 2 machines, 1 set(s) of 8, EC:4 (50% of the space holds data)
+  A machine that stops: no data is lost and reads go on; writes wait until it is back.
+  Data: 1.2TiB, taking 2.4TiB now and 2.4TiB after (pools [0 1] move).
+
+MACHINE                             DRIVES         FREE        NEEDS       WRITES
+https://node1:9000                       4       3.1TiB       1.2TiB       1.2TiB (300.0GiB per drive)
+https://node2:9000                       4       3.6TiB       1.2TiB       1.2TiB (300.0GiB per drive)
+```
+
+The Console shows the same under Cluster → Protect across machines, with the speed limit and a Start button.
+
+- The new pool's drives are directories on the disks the machines use already (`/data1/.pinion-pool2`, ...), the machines interleaved; its parity is the most drives one machine holds in a set.
+- The old pools then drain into it, all at once, so that no object moves twice; S3 keeps serving. When they are empty they are decommissioned. Do not delete the old drive directories (`/data1`): the new pool is inside them.
+- **Writes to the SSDs**: each machine writes its share of the data once (the WRITES column); removing the old shards writes nothing. A consumer SSD rated for a few hundred TBW spends well under 1% of it on a re-layout. `--rate` bounds the speed (the total written stays the same) to keep the drives cool and responsive; `--clean-trash` empties the expired trash first, so that less moves.
+- It refuses when a machine lacks room, and leaves cold pools out ([SSDs and HDDs](#ssds-and-hdds-the-cold-tier)).
+- `--cancel` stops it: the data moved so far stays in the new pool and stays readable.
+
+What a machine that stops leaves:
+
+| Machines | Reads | Writes | Settings (users, pools) |
+|---|---|---|---|
+| 2 | go on | wait until it is back | wait, unless a [witness](#a-witness-for-two-machines) runs |
+| 3 or more | go on | go on | go on |
+
+With two machines, a set has as many shards on each machine as it has parity; a write needs one more than half of them, so it waits for the machine to return. Nothing is lost either way.
+
+### A witness for two machines
+
+A witness is a third machine that holds no data: a small VM or a Raspberry Pi. It votes in the cluster metadata and holds locks, so that the machine left still has a majority: users, settings and pool operations go on while the other machine is down. It never becomes the metadata leader.
+
+```sh
+pinion cluster add local --witness   # prints `pinion join TOKEN`
+pinion join pinion-join-...          # on the witness machine
+```
+
+`pinion cluster status local` lists it, and the lock service takes it in. The token gives the witness the root credentials: keep it secret.
+
+## SSDs and HDDs: the cold tier
+
+Pools of slower drives (HDDs) can hold the data that is rarely read, while new objects stay on the fast pools.
+
+1. Put the HDD pool in the cold tier. New objects then go to the other pools.
+
+   ```sh
+   pinion admin pool tier local 1 cold      # pinion admin pool tier local 1 standard undoes it
+   ```
+
+2. Move old objects there with a lifecycle rule that transitions them to `COLD`:
+
+   ```xml
+   <LifecycleConfiguration>
+     <Rule><ID>to-hdd</ID><Status>Enabled</Status><Filter><Prefix>logs/</Prefix></Filter>
+       <Transition><Days>30</Days><StorageClass>COLD</StorageClass></Transition></Rule>
+   </LifecycleConfiguration>
+   ```
+
+- A key moves with all its versions once its current version is old enough; reads find it where it is, and GET and HEAD answer `x-amz-storage-class: COLD`.
+- A key written again stays in the pool it is in.
+- The last standard pool cannot go cold; when every standard pool is full or draining, new objects go to the cold tier rather than nowhere.
+- Typical layouts: two SSD machines laid out as one pool plus an HDD machine as the witness and the cold tier; or an SSD and HDD machine plus an SSD machine, the SSDs laid out together and the HDDs as a cold pool (a cold pool on one machine is unreadable while that machine is down).
+
 ## Cluster metadata (Raft)
 
 Small settings that must be identical across the cluster are replicated with Pinion's own Raft implementation (a consensus protocol in which a majority agrees on one log).
@@ -396,7 +472,7 @@ Small settings that must be identical across the cluster are replicated with Pin
 
 Two nodes writing the same key at once could leave different results behind. Before a write, Pinion takes a lock (a lease) from a majority of the nodes, so writes to the same key happen one after another. A lease lasts 30 seconds and is refreshed while it is held; if the holder dies, the lease expires and another node can take it.
 
-The lock service is the nodes of the first pool; adding pools does not change it. When the first pool is decommissioned, it moves to the nodes of the remaining pools (at most five): first a lock needs a majority of both the old and the new nodes, and once every node took that step, a majority of the new ones. A key is never locked in two places.
+The lock service is the nodes of the first pool; adding pools does not change it. When the first pool is decommissioned (also by a re-layout), it moves to the nodes of the remaining pools and the witnesses (at most five): first a lock needs a majority of both the old and the new nodes, and once every node took that step, a majority of the new ones. A key is never locked in two places. `pinion cluster status ALIAS` shows the lock service.
 
 ## Healing
 

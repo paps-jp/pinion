@@ -288,7 +288,7 @@ aws CLI からは `aws s3api put-bucket-lifecycle-configuration --bucket app --l
 - Object Lock で保護されたバージョンは、ルールに合っても消しません。
 
 > [!NOTE]
-> ストレージクラスの移行（`Transition`、`NoncurrentVersionTransition`）には対応していません。Pinion のストレージクラスは 1 つだけなので、これらを含む設定はエラーになります。
+> `Transition` は、キーをすべての版ごと `COLD`（cold のプール、HDD など）へ移します（[SSD と HDD を組み合わせる](/distributed/#ssd-と-hdd-を組み合わせる)）。ほかのストレージクラスと `NoncurrentVersionTransition` はエラーになります。
 
 ### 走査のタイミング
 
@@ -419,7 +419,7 @@ All checked data is intact.
 | `--ago: time: unknown unit "d"` | `--ago` に日（`d`）は使えません。`48h` のように時間で書いてください |
 | 期限を過ぎたのに古いバージョンが消えない | 走査は `PINION_SCANNER_INTERVAL` ごとです。すぐ消すなら `pinion lifecycle run`。Object Lock の保持期間内やリーガルホールドのバージョンは消えません |
 | ゴミ箱が `trash off` になった | `pinion lifecycle set` などでライフサイクル設定を置き換えると、ゴミ箱のルールも消えます。`pinion trash enable` をもう一度実行してください |
-| `storage class transitions are not supported` | `Transition` は未対応です。設定から外してください |
+| `storage class "GLACIER" is not available` | Transition の移し先は `COLD`（cold のプール）だけです。HDD のプールを `pinion admin pool tier ALIAS N cold` で cold にします |
 | `pinion verify` が `damaged` を報告する | 1 ドライブでは修復できないため、コピーから戻します。複数ドライブなら `pinion admin heal local --deep` を実行します |
 
 ## 関連

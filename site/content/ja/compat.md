@@ -36,7 +36,7 @@ Pinion は Amazon S3 の API を話し、MinIO の環境変数・起動の書き
 | ACL の設定（PutBucketAcl、PutObjectAcl、`private` 以外の canned ACL） | 対応しない方針 | バケットポリシーと IAM ポリシーで制御します。GetBucketAcl・GetObjectAcl は所有者だけの ACL を返します |
 | Signature Version 2 | 対応しない方針（POST Object のポリシーの署名だけは受け付けます） | SigV4 を使います |
 | バケットのアクセスログ（PutBucketLogging） | 対応しない方針 | 監査ログを OpenTelemetry（OTLP）で出します |
-| ストレージクラスの移行（ライフサイクルの Transition） | 未対応 | ライフサイクルの Expiration と、別の S3 へのレプリケーションを使います |
+| ストレージクラスの移行（ライフサイクルの Transition） | `COLD` だけ | 同じ構成の中の cold のプール（HDD）へ移します。ほかのクラスと `NoncurrentVersionTransition` はエラーになります。[SSD と HDD を組み合わせる](/distributed/#ssd-と-hdd-を組み合わせる)を見てください |
 | 静的 Web サイトの設定（PutBucketWebsite） | 未対応 | |
 | GetObjectAttributes、BitTorrent | 未対応 | HeadObject を使います |
 | MFA Delete | 未対応 | Object Lock を使います |
@@ -110,7 +110,7 @@ MinIO から移るときに知っておくべき違いです。
 - **ディスク上の形式**：Pinion のディスク上の形式は、MinIO の `xl.meta` とは違います。MinIO のドライブを Pinion のデータディレクトリとしてそのまま使うことはできません。代わりに、止めた MinIO のドライブを `pinion migrate import` で取り込むか、`pinion server --minio-takeover` でその場で引き継げます（[MinIO からの移行](/migration/)）。読める MinIO の形式は、`xl-single` と `xl` の xl.meta 1.3 です。
 - **ACL**：`private` 以外の ACL は付けられません。AWS も新しいバケットでは ACL を無効にしています（Object Ownership の既定値）。公開や共有はバケットポリシーで行います。
 - **Signature Version 2**：使えません。2019 年以降の AWS でも使えない方式です。POST Object のポリシーの署名だけは、フォームを作る既存のライブラリのために V2 も受け付けます。
-- **Transition**：ストレージクラスの移行（別の階層やクラウドへの移動）はありません。ライフサイクルは Expiration 系のルールだけが効きます。
+- **Transition**：ライフサイクルの Transition は、キーをすべての版ごと `COLD`（同じ構成の中の cold のプール、HDD など）へ移します。移したキーは GET と HEAD で `x-amz-storage-class: COLD` を返します。ほかのストレージクラス、クラウドへの移行、`NoncurrentVersionTransition` には対応していません。
 - **`mc admin`**：MinIO の管理 API には対応していません。ユーザー・ポリシー・修復などの管理は `pinion admin` で行います（`mc` の S3 操作は、minio-go でテストしているので動くはずですが、CI では確かめていません）。
 - **プール**：プールの追加（`minio server /data{1...4} /data{5...8}` の形）と撤去（`pinion admin pool decommission`）は、1 台のサーバーで使えます。プール間の容量をならす機能はなく、分散構成にはまだ 2 つ目のプールを足せません（[分散構成](/distributed/#プールで容量を増やす)）。
 - **レプリケーション**：一方向・非同期のバケットレプリケーションだけです。MinIO のサイトレプリケーションと双方向のレプリケーションはありません。

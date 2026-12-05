@@ -288,7 +288,7 @@ Expiration behaves as in S3:
 - Versions protected by Object Lock are never removed, even when a rule matches.
 
 > [!NOTE]
-> Storage class transitions (`Transition`, `NoncurrentVersionTransition`) are not supported. Pinion has a single storage class, so a configuration that contains them is rejected.
+> A `Transition` moves keys to `COLD`, the cold tier of pools (HDDs), with all their versions ([SSDs and HDDs](/distributed/#ssds-and-hdds-the-cold-tier)). Other storage classes and `NoncurrentVersionTransition` are rejected.
 
 ### When rules run
 
@@ -419,7 +419,7 @@ Keep what is not included somewhere else. In particular, losing the KMS master k
 | `--ago: time: unknown unit "d"` | `--ago` does not accept days (`d`). Write hours, such as `48h` |
 | Old versions are still there after their due date | Scans run every `PINION_SCANNER_INTERVAL`; run `pinion lifecycle run` to scan now. Versions under Object Lock retention or legal hold are never removed |
 | The trash shows `trash off` | Replacing the lifecycle configuration (for example with `pinion lifecycle set`) also removed the trash rules. Run `pinion trash enable` again |
-| `storage class transitions are not supported` | `Transition` is not supported. Remove it from the configuration |
+| `storage class "GLACIER" is not available` | Transitions go to `COLD` only, the pools of the cold tier (`pinion admin pool tier ALIAS N cold`) |
 | `pinion verify` reports `damaged` | A single drive cannot repair it; restore from a copy. On multiple drives, run `pinion admin heal local --deep` |
 
 ## Related

@@ -199,7 +199,9 @@ Administrators only. The page shows how the server stores its data and runs the 
   - once all of them run, the pool is added and the panel closes;
   - before you start, it shows about how much space the pool adds and whether it survives a machine stopping.
   - Clusters started with a hand-written node list get the two commands instead. See [Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment).
-- **Change the layout**: on a single server, drives and pools are set by the command line it starts with, so the page shows how to add a pool.
+- **Protect across machines**: on a distributed deployment, the data that one machine stopping makes unreadable, and the re-layout into one pool over every machine (`pinion cluster relayout`): the new pool's shape, the space it takes, and what each machine writes to its drives, with a speed limit and the option to empty the expired trash first. Start, change the limit and stop from there; the panel follows the progress. With two machines it offers to add a witness and shows its `pinion join` line. See [Protect data across machines](/distributed/#protect-data-across-machines).
+- **Pool tiers**: Make cold puts a pool in the cold tier (HDDs: new objects go elsewhere, lifecycle Transitions to `COLD` move old ones there); Make standard undoes it. See [SSDs and HDDs](/distributed/#ssds-and-hdds-the-cold-tier).
+- **Add machines**: on a server that runs alone with two drives or more, the `pinion cluster init` line that makes it node 1 of a cluster, and the next steps. On a single server, drives and pools are otherwise set by the command line it starts with.
 
 ## Users and access
 
