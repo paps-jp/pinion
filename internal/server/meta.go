@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -298,7 +299,14 @@ func (c *cluster) clientFor(id string) *rpc.Client {
 	if cl, ok := c.extra[id]; ok {
 		return cl
 	}
-	return nil
+	if !strings.HasPrefix(id, "http://") && !strings.HasPrefix(id, "https://") {
+		return nil
+	}
+	// A member that holds no drive (a witness) is not in the endpoint
+	// list.
+	cl := rpc.NewClient(id, c.key, c.rpcT)
+	c.extra[id] = cl
+	return cl
 }
 
 // startRaft runs the metadata Raft group of this node. It starts before the
@@ -315,7 +323,7 @@ func (c *cluster) startRaft(dir string, boot raft.Config, fsync bool) error {
 	c.transport = &raftTransport{c: c, queues: map[string]chan []byte{}, stop: make(chan struct{})}
 	node, err := raft.StartNode(raft.NodeConfig{
 		ID: c.selfURL, Dir: filepath.Join(dir, ".pinion.sys", "raft"), Fsync: fsync,
-		Bootstrap: boot, FSM: c.meta, Transport: c.transport, Log: c.log,
+		Bootstrap: boot, FSM: c.meta, Transport: c.transport, Log: c.log, NoCampaign: c.witness,
 	})
 	if err != nil {
 		return fmt.Errorf("start the metadata log: %w", err)
@@ -628,10 +636,16 @@ func (a clusterAdmin) Status(ctx context.Context) map[string]any {
 	for k, v := range c.meta.prefix("members/") {
 		members[k[len("members/"):]] = v
 	}
+	var locks [][]string
+	if g := c.locker.cur.Load(); g != nil {
+		locks = g.nodes
+	}
 	return map[string]any{
-		"self":    c.selfURL,
-		"nodes":   c.status(),
-		"members": members,
+		"self":      c.selfURL,
+		"nodes":     c.status(),
+		"members":   members,
+		"lockNodes": locks,
+		"witnesses": c.witnessNodes(),
 		"metadata": map[string]any{
 			"state": st.State, "leader": st.Leader, "term": st.Term, "commit": st.Commit,
 			"applied": st.Applied, "voters": st.Config.Voters, "learners": st.Config.Learners,

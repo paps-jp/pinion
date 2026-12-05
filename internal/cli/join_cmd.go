@@ -61,6 +61,23 @@ func (a *App) joinPool(d clusterdir.Dir, tok string, drives []string, advertise,
 	if info.Request == "" {
 		return errors.New("this token is for a node of the initial pool: run `pinion cluster join TOKEN --advertise https://HOST:PORT`, then `pinion server`")
 	}
+	port := ""
+	if addr != "" {
+		_, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			return usagef("--address %q: %v", addr, err)
+		}
+		port = p
+	}
+	if info.Witness {
+		fmt.Fprintf(a.Stderr, "Joining the cluster at %s as a witness (no drive)...\n", strings.Join(info.URLs, ", "))
+		c, err := clusterdir.JoinPool(a.Ctx, d, tok, clusterdir.JoinOptions{Self: advertise, Port: port})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stderr, "Joined cluster %s as the witness %s. Next time, start it with `pinion server`.\n", c.ClusterID, c.Self)
+		return nil
+	}
 	if len(drives) == 0 {
 		drives = info.Drives
 	}
@@ -83,14 +100,6 @@ func (a *App) joinPool(d clusterdir.Dir, tok string, drives []string, advertise,
 		}
 		drives[i] = filepath.ToSlash(abs)
 	}
-	port := ""
-	if addr != "" {
-		_, p, err := net.SplitHostPort(addr)
-		if err != nil {
-			return usagef("--address %q: %v", addr, err)
-		}
-		port = p
-	}
 	fmt.Fprintf(a.Stderr, "Joining the cluster at %s with %d drives...\n", strings.Join(info.URLs, ", "), len(drives))
 	c, err := clusterdir.JoinPool(a.Ctx, d, tok, clusterdir.JoinOptions{Self: advertise, Port: port, Drives: drives})
 	if err != nil {
@@ -105,7 +114,7 @@ func (a *App) joinPool(d clusterdir.Dir, tok string, drives []string, advertise,
 //
 //	pinion cluster add ALIAS [--nodes N] [--drives /data{1...4}]
 //	pinion cluster add ALIAS --status | --cancel
-func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel bool) error {
+func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel, witness bool) error {
 	c, err := a.adminClient(alias)
 	if err != nil {
 		return err
@@ -117,6 +126,7 @@ func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel 
 			Token   string   `json:"token"`
 			Command string   `json:"command"`
 			Docker  string   `json:"docker"`
+			Witness bool     `json:"witness"`
 			Joined  []struct {
 				Node   string `json:"node"`
 				Online bool   `json:"online"`
@@ -135,9 +145,13 @@ func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel 
 		if err := c.Admin(a.Ctx, http.MethodGet, "/cluster/add", nil, nil, &out); err != nil {
 			return err
 		}
+	case witness:
+		if err := c.Admin(a.Ctx, http.MethodPost, "/cluster/add", nil, map[string]any{"witness": true}, &out); err != nil {
+			return err
+		}
 	default:
 		if nodes < 1 {
-			return usagef("--nodes N: how many machines form the new pool")
+			return usagef("--nodes N: how many machines form the new pool (or --witness for a witness)")
 		}
 		body := map[string]any{"nodes": nodes}
 		if drives != "" {
@@ -154,6 +168,13 @@ func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel 
 	r := out.Request
 	if r == nil {
 		fmt.Fprintln(a.Stdout, "No request for new nodes is open. Open one with `pinion cluster add ALIAS --nodes N`.")
+		return nil
+	}
+	if r.Witness {
+		fmt.Fprintf(a.Stdout, "Witness: a machine with no drive that votes in the cluster metadata and holds locks,\n"+
+			"so that one of two machines keeps a majority when the other stops (a small VM or a Raspberry Pi is enough).\n\n"+
+			"On the witness machine, run:\n\n  %s\n\nor with Docker:\n\n  %s\n\n"+
+			"The token gives the machine the root credentials: keep it secret.\n", r.Command, r.Docker)
 		return nil
 	}
 	fmt.Fprintf(a.Stdout, "New pool: %d nodes with %d drives each (%s).\n\n", r.Nodes, len(r.Drives), strings.Join(r.Drives, " "))

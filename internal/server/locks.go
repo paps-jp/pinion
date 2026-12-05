@@ -72,6 +72,11 @@ func (c *cluster) setLockGroups(groups [][]string) {
 			}
 			i := slices.Index(v.nodes, n)
 			if i < 0 {
+				// A witness: it holds locks but no drive.
+				if cl := c.clientFor(n); cl != nil {
+					members = append(members, dlock.Remote{C: cl})
+					continue
+				}
 				c.log.Warn("a node of the lock group is not in the deployment", "node", n)
 				continue
 			}

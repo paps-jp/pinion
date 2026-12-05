@@ -74,6 +74,9 @@ type Config struct {
 	// (.pinion.sys/raft), fixed on the first start: the pools of the node
 	// may change, its log stays.
 	MetaDir string `json:"metaDir,omitempty"`
+	// Witness marks a node that holds no drive: it votes in the metadata
+	// group and holds locks (`pinion cluster add ALIAS --witness`).
+	Witness bool `json:"witness,omitempty"`
 }
 
 // SetMetaDir records the directory of this node's metadata log.
@@ -329,6 +332,8 @@ type token struct {
 	URLs    []string `json:"us,omitempty"`
 	Request string   `json:"r,omitempty"`
 	Drives  []string `json:"d,omitempty"`
+	// Witness: the machine joins as a witness (no drive).
+	Witness bool `json:"w,omitempty"`
 }
 
 const tokenPrefix = "pinion-join-"
@@ -395,6 +400,8 @@ type JoinResponse struct {
 	RootUser     string   `json:"rootUser,omitempty"`
 	RootPassword string   `json:"rootPassword,omitempty"`
 	KMSSecretKey string   `json:"kmsSecretKey,omitempty"`
+	// Witness: the node joined as a witness.
+	Witness bool `json:"witness,omitempty"`
 }
 
 // JoinPath is the HTTP path of the join endpoint.

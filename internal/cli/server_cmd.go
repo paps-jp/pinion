@@ -461,6 +461,27 @@ func runServer(a *App, args []string) error {
 		}
 		errc <- mainSrv.Serve(ln)
 	}()
+	if ccfg.Witness {
+		// A witness: the metadata group and the lock service, no storage.
+		wit, err := server.NewWitness(ctx, server.Config{Drives: drives, DriveGroups: groups, Witness: ccfg.Self, Address: ln.Addr().String(),
+			Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, RootUser: user, RootPassword: pass, Fsync: fsync, Log: log})
+		if err != nil {
+			_ = mainSrv.Close()
+			return err
+		}
+		defer wit.Close()
+		a.emit(map[string]any{"status": "ready", "witness": ccfg.Self, "version": version.Version},
+			fmt.Sprintf("Pinion %s: witness %s of cluster %s.\nIt holds no data: it votes in the cluster metadata and holds locks, so that the other machines keep a majority when one stops.",
+				version.Version, ccfg.Self, ccfg.ClusterID))
+		select {
+		case err := <-errc:
+			return err
+		case <-ctx.Done():
+		}
+		sctx, cancel := context.WithTimeout(context.Background(), server.ShutdownTimeout)
+		defer cancel()
+		return mainSrv.Shutdown(sctx)
+	}
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
 		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, KMSPlugin: a.env("PINION_KMS_PLUGIN"),

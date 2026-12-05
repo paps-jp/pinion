@@ -96,6 +96,9 @@ type Handler struct {
 
 	PoolRequests interface {
 		Request(ctx context.Context, nodes int, drives []string, by string) (any, error)
+		// RequestWitness opens a request for a witness: a machine with no
+		// drive that votes and holds locks (two machines).
+		RequestWitness(ctx context.Context, by string) (any, error)
 		RequestStatus(ctx context.Context) any // nil: no open request
 		CancelRequest(ctx context.Context) error
 		// Defaults reports whether new nodes can join this deployment and

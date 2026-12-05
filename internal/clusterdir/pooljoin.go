@@ -121,6 +121,17 @@ func NewPoolToken(urls []string, caCertPEM []byte, request, secret string, drive
 	return tokenPrefix + base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+// NewWitnessToken makes the token of a request for a witness: a machine with
+// no drive that votes in the metadata group and holds locks.
+func NewWitnessToken(urls []string, caCertPEM []byte, request, secret string) (string, error) {
+	cb, _ := pem.Decode(caCertPEM)
+	if cb == nil || len(urls) == 0 {
+		return "", errors.New("corrupt cluster CA or no node")
+	}
+	raw, _ := json.Marshal(token{URL: urls[0], URLs: urls, Fingerprint: Fingerprint(cb.Bytes), Secret: secret, Request: request, Witness: true})
+	return tokenPrefix + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
 // NewSecret returns a random join secret.
 func NewSecret() string {
 	var s [24]byte
@@ -133,6 +144,7 @@ type TokenInfo struct {
 	URLs    []string // nodes to ask
 	Request string   // pool request ("": a node of the initial pool)
 	Drives  []string // suggested drive paths
+	Witness bool     // the machine joins as a witness (no drive)
 }
 
 // InspectToken decodes a token.
@@ -145,7 +157,7 @@ func InspectToken(tok string) (TokenInfo, error) {
 	if len(urls) == 0 {
 		urls = []string{t.URL}
 	}
-	return TokenInfo{URLs: urls, Request: t.Request, Drives: t.Drives}, nil
+	return TokenInfo{URLs: urls, Request: t.Request, Drives: t.Drives, Witness: t.Witness}, nil
 }
 
 // JoinOptions are the choices of a node joining as part of a new pool.
@@ -184,7 +196,9 @@ func JoinPool(ctx context.Context, d Dir, tok string, o JoinOptions) (Config, er
 	if len(drives) == 0 {
 		drives = t.Drives
 	}
-	if len(drives) == 0 {
+	if t.Witness {
+		drives = nil // a witness holds no drive
+	} else if len(drives) == 0 {
 		return Config{}, errors.New("no drive given (--drives /data{1...4})")
 	}
 	key, keyPEM, err := newKey()
@@ -232,7 +246,7 @@ func JoinPool(ctx context.Context, d Dir, tok string, o JoinOptions) (Config, er
 			return Config{}, err
 		}
 	}
-	c := Config{ClusterID: jr.ClusterID, Self: jr.Node, Pool: jr.Pool, Groups: jr.Groups, Drives: jr.Drives}
+	c := Config{ClusterID: jr.ClusterID, Self: jr.Node, Pool: jr.Pool, Groups: jr.Groups, Drives: jr.Drives, Witness: jr.Witness}
 	if err := d.save(c); err != nil {
 		return Config{}, err
 	}

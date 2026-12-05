@@ -279,6 +279,10 @@ type cluster struct {
 	// stateRoot is the directory of the metadata log in a cluster with a
 	// cluster directory (metaDir); the node's own state lives there too.
 	stateRoot string
+	// witness is set on a node that holds no drive: it votes in the
+	// metadata group and holds locks, so that two machines keep a majority
+	// when one stops.
+	witness bool
 	// converted is set on the first node of a cluster made from a server
 	// that ran alone, until that server's configuration is in the metadata.
 	converted atomic.Bool
@@ -314,13 +318,18 @@ func newCluster(cfg Config, gate *Gate) (*cluster, error) {
 	var nodes []string
 	var self int
 	var err error
-	if len(cfg.Standby) > 0 {
-		// A node of a new pool: it is not in the endpoint list yet.
+	if len(cfg.Standby) > 0 || cfg.Witness != "" {
+		// A node of a new pool, or a witness: it is not in the endpoint
+		// list (yet).
 		eps, nodes, err = parseEndpointsOnly(cfg.Drives)
 		if err != nil {
 			return nil, err
 		}
-		base, _, err := endpointBase(cfg.Standby[0])
+		me := cfg.Witness + "/-" // a witness URL has no drive path
+		if cfg.Witness == "" {
+			me = cfg.Standby[0]
+		}
+		base, _, err := endpointBase(me)
 		if err != nil {
 			return nil, err
 		}
@@ -336,7 +345,7 @@ func newCluster(cfg Config, gate *Gate) (*cluster, error) {
 	c := &cluster{self: self, selfURL: nodes[self], log: cfg.Log,
 		key: rpc.Key(cfg.RootUser, cfg.RootPassword), locks: dlock.NewTable(), online: make([]bool, len(nodes)),
 		peerRev: make([]int64, len(nodes)), extra: map[string]*rpc.Client{}, driveOf: map[string]drive.Drive{},
-		sealer: rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}, standby: cfg.Standby}
+		sealer: rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}, standby: cfg.Standby, witness: cfg.Witness != ""}
 	if cfg.ClusterDir != "" {
 		c.dir = &clusterdir.Dir{Path: cfg.ClusterDir}
 	}
@@ -823,6 +832,9 @@ func (c *cluster) metaDir() string {
 
 // raftDir is the default place of the metadata log: the first local drive.
 func (c *cluster) raftDir() string {
+	if c.witness && c.dir != nil {
+		return c.dir.Path // a witness has no drive
+	}
 	if r := c.localRoots(); len(r) > 0 {
 		return r[0]
 	}

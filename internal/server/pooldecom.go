@@ -134,6 +134,10 @@ func (in *Instance) runPoolOp(ctx context.Context, op poolOp) error {
 		return m.Decommission(ctx, op.Index)
 	case "cancel":
 		return m.Cancel(ctx, op.Index)
+	case "locks":
+		// The lock group follows the nodes in use and the witnesses.
+		m.moveLocks(ctx)
+		return nil
 	}
 	return fmt.Errorf("%w: unknown pool operation %q", admin.ErrPoolInvalid, op.Op)
 }
@@ -247,6 +251,25 @@ func (m *poolManager) finishDistributed(ctx context.Context, index int) {
 
 // nodesInUse returns the nodes with drives in a pool that is not
 // decommissioned, in pool order.
+// lockTarget is the lock group the deployment should have: the nodes that
+// hold drives (at most five), then the witnesses, which break the tie of an
+// even number of machines (at most five in all).
+func (m *poolManager) lockTarget() []string {
+	out := m.nodesInUse()
+	if len(out) > 5 {
+		out = out[:5]
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	for _, w := range m.cl.witnessNodes() {
+		if len(out) < 5 && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
 func (m *poolManager) nodesInUse() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -278,23 +301,17 @@ func (m *poolManager) nodesInUse() []string {
 // moveLocks moves the lock service off the nodes that hold no drive any
 // more (see locks.go): joint, then new, each once every node took it.
 func (m *poolManager) moveLocks(ctx context.Context) {
-	keep := m.nodesInUse()
 	cur := m.cl.locker.cur.Load().nodes
 	old := cur[0] // with two groups, a switch left half done: it goes on to the target below
-	stays := true
-	for _, n := range old {
-		if !slices.Contains(keep, n) {
-			stays = false
-		}
-	}
-	if stays && len(cur) == 1 {
+	next := m.lockTarget()
+	if len(next) == 0 {
 		return
 	}
-	next := keep
-	if len(next) > 5 {
-		next = next[:5]
+	same := len(old) == len(next)
+	for _, n := range next {
+		same = same && slices.Contains(old, n)
 	}
-	if len(next) == 0 {
+	if same && len(cur) == 1 {
 		return
 	}
 	step := func(fn func(reg *erasure.Registry)) error {

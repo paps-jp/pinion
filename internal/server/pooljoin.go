@@ -54,6 +54,8 @@ type poolRequest struct {
 	Token      string    `json:"token"`
 	Created    time.Time `json:"created"`
 	By         string    `json:"by,omitempty"`
+	// Witness: the request is for a witness (a machine with no drive).
+	Witness bool `json:"witness,omitempty"`
 }
 
 // joinedNode is a node of the requested pool that joined.
@@ -159,13 +161,15 @@ func (c *cluster) joinedNodes(id string) []joinedNode {
 
 // PoolRequestStatus is the open pool request in the admin API.
 type PoolRequestStatus struct {
-	ID      string             `json:"id"`
-	Nodes   int                `json:"nodes"`
-	Drives  []string           `json:"drives"`
-	Created time.Time          `json:"created"`
-	Token   string             `json:"token"`
-	Command string             `json:"command"`
-	Docker  string             `json:"docker"`
+	ID      string    `json:"id"`
+	Nodes   int       `json:"nodes"`
+	Drives  []string  `json:"drives"`
+	Created time.Time `json:"created"`
+	Token   string    `json:"token"`
+	Command string    `json:"command"`
+	Docker  string    `json:"docker"`
+	// Witness: the request is for a witness.
+	Witness bool               `json:"witness,omitempty"`
 	Joined  []PoolJoinedStatus `json:"joined"`
 	// LastError is why the pool was not added yet, once every node joined.
 	LastError string `json:"lastError,omitempty"`
@@ -185,7 +189,7 @@ func (c *cluster) requestStatus() *PoolRequestStatus {
 		return nil
 	}
 	st := &PoolRequestStatus{ID: pr.ID, Nodes: pr.Nodes, Drives: pr.Drives, Created: pr.Created, Token: pr.Token,
-		Command: clusterdir.JoinCommand(pr.Token), Docker: clusterdir.DockerJoin(pr.Token, pr.Drives)}
+		Command: clusterdir.JoinCommand(pr.Token), Docker: clusterdir.DockerJoin(pr.Token, pr.Drives), Witness: pr.Witness}
 	joined := c.joinedNodes(pr.ID)
 	st.Joined = make([]PoolJoinedStatus, len(joined))
 	var wg sync.WaitGroup
@@ -209,7 +213,7 @@ func (c *cluster) requestStatus() *PoolRequestStatus {
 
 // requestPool opens a request for nodes new nodes with drives (paths; empty:
 // this node's drive paths).
-func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, by string) (*PoolRequestStatus, error) {
+func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, by string, witness bool) (*PoolRequestStatus, error) {
 	if c.dir == nil {
 		return nil, fmt.Errorf("%w: new nodes join deployments created with `pinion cluster init`; this one adds pools with `pinion admin pool add`", admin.ErrPoolInvalid)
 	}
@@ -223,7 +227,9 @@ func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, b
 	if pr, ok := c.poolRequest(); ok {
 		return nil, fmt.Errorf("%w: a request for %d nodes is open; cancel it first", admin.ErrPoolConflict, pr.Nodes)
 	}
-	if len(drives) == 0 {
+	if witness {
+		nodes, drives = 1, nil
+	} else if len(drives) == 0 {
 		drives = c.localDrivePaths()
 	}
 	for i, d := range drives {
@@ -231,7 +237,7 @@ func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, b
 			return nil, fmt.Errorf("%w: drive %q: give absolute paths", admin.ErrPoolInvalid, d)
 		}
 	}
-	if len(drives) == 0 {
+	if len(drives) == 0 && !witness {
 		return nil, fmt.Errorf("%w: no drive path given", admin.ErrPoolInvalid)
 	}
 	certPEM, _, err := c.ca()
@@ -248,10 +254,14 @@ func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, b
 		}
 	}
 	tok, err := clusterdir.NewPoolToken(urls, certPEM, id, secret, drives)
+	if witness {
+		tok, err = clusterdir.NewWitnessToken(urls, certPEM, id, secret)
+	}
 	if err != nil {
 		return nil, err
 	}
-	pr := poolRequest{ID: id, Nodes: nodes, Drives: drives, SecretHash: hex.EncodeToString(sum[:]), Token: tok, Created: time.Now().UTC(), By: by}
+	pr := poolRequest{ID: id, Nodes: nodes, Drives: drives, SecretHash: hex.EncodeToString(sum[:]), Token: tok, Created: time.Now().UTC(), By: by,
+		Witness: witness}
 	raw, _ := json.Marshal(pr)
 	sealed, err := c.sealer.seal(raw)
 	if err != nil {
@@ -328,6 +338,10 @@ func (c *cluster) handlePoolJoin(w http.ResponseWriter, r *http.Request, req clu
 	base, err := clusterdir.NodeBase(base)
 	if err != nil || !strings.HasPrefix(base, "https://") {
 		fail(http.StatusBadRequest, "the node URL must be https://HOST:PORT")
+		return
+	}
+	if pr.Witness {
+		c.joinWitness(w, r, in, pr, req, base, fail)
 		return
 	}
 	if len(req.Drives) != len(pr.Drives) {
@@ -419,8 +433,8 @@ func (c *cluster) formPools(ctx context.Context, in *Instance) {
 			continue
 		}
 		pr, ok := c.poolRequest()
-		if !ok {
-			continue
+		if !ok || pr.Witness {
+			continue // a witness request closes when the witness joins
 		}
 		joined := c.joinedNodes(pr.ID)
 		if len(joined) < pr.Nodes {
@@ -536,7 +550,11 @@ func (c *cluster) saveTopologyWithout(drop map[string]bool) {
 type poolRequestAdmin struct{ c *cluster }
 
 func (a poolRequestAdmin) Request(ctx context.Context, nodes int, drives []string, by string) (any, error) {
-	return a.c.requestPool(ctx, nodes, drives, by)
+	return a.c.requestPool(ctx, nodes, drives, by, false)
+}
+
+func (a poolRequestAdmin) RequestWitness(ctx context.Context, by string) (any, error) {
+	return a.c.requestPool(ctx, 1, nil, by, true)
 }
 
 func (a poolRequestAdmin) RequestStatus(ctx context.Context) any {

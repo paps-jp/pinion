@@ -84,6 +84,9 @@ type Config struct {
 	// configuration that server kept in files on its drives (users, KMS key
 	// names, replication targets, approvals) goes into the cluster metadata.
 	Converted bool
+	// Witness is this node's URL when it is a witness (NewWitness): a node
+	// with no drive that votes in the metadata group and holds locks.
+	Witness string
 	// KMSSecretKey enables SSE-S3 and SSE-KMS ("name:base64 of 32 bytes",
 	// PINION_KMS_SECRET_KEY / MINIO_KMS_SECRET_KEY).
 	KMSSecretKey string

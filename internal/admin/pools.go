@@ -76,8 +76,9 @@ func (h *Handler) poolRequest(w http.ResponseWriter, r *http.Request, id iam.Ide
 		return nil
 	case http.MethodPost:
 		var req struct {
-			Nodes  int      `json:"nodes"`
-			Drives []string `json:"drives"`
+			Nodes   int      `json:"nodes"`
+			Drives  []string `json:"drives"`
+			Witness bool     `json:"witness"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			return errf(http.StatusBadRequest, "InvalidRequest", `Send {"nodes": 4, "drives": ["/data1", "/data2"]}.`, "invalid body: %v", err)
@@ -86,7 +87,12 @@ func (h *Handler) poolRequest(w http.ResponseWriter, r *http.Request, id iam.Ide
 		if err != nil {
 			return errf(http.StatusBadRequest, "InvalidPool", "Write ranges as /data{1...4}.", "%v", err)
 		}
-		st, err := h.PoolRequests.Request(ctx, req.Nodes, drives, id.Username)
+		var st any
+		if req.Witness {
+			st, err = h.PoolRequests.RequestWitness(ctx, id.Username)
+		} else {
+			st, err = h.PoolRequests.Request(ctx, req.Nodes, drives, id.Username)
+		}
 		switch {
 		case errors.Is(err, ErrPoolInvalid):
 			return errf(http.StatusBadRequest, "InvalidPool", "Ask for 1 to 64 nodes with absolute drive paths.", "%v", err)

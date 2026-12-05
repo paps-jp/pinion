@@ -18,7 +18,7 @@ const clusterUsage = `cluster init --advertise https://HOST:PORT ENDPOINT... [--
        pinion cluster init --advertise https://HOST:PORT DIR...   (this server's drives become node 1)
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
        pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
-       pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --status | add ALIAS --cancel
+       pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --witness | add ALIAS --status | add ALIAS --cancel
        pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | relayout ALIAS --status [--rate R] | --cancel`
 
 // runCluster creates and inspects multi-node clusters.
@@ -33,6 +33,7 @@ func runCluster(a *App, args []string) error {
 	dryRunFlag := fl.Bool("dry-run")
 	cleanTrashFlag := fl.Bool("clean-trash")
 	rateFlag := fl.String("rate", "")
+	witnessFlag := fl.Bool("witness")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -96,7 +97,7 @@ func runCluster(a *App, args []string) error {
 				return usagef("--nodes must be a number of machines, not %q", *nodesFlag)
 			}
 		}
-		return a.clusterAdd(pos[1], n, *drivesFlag, *statusFlag, *cancelFlag)
+		return a.clusterAdd(pos[1], n, *drivesFlag, *statusFlag, *cancelFlag, *witnessFlag)
 	case "relayout":
 		if len(pos) != 2 {
 			return usagef("expected `pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | --status | --cancel`")

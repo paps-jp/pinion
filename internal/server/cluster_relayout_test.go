@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/clusterdir"
+	"github.com/paps-jp/pinion/internal/server"
 )
 
 // Two machines, each with its own pool (as `pinion cluster add` makes them),
@@ -212,7 +214,109 @@ func TestRelayoutOverMachines(t *testing.T) {
 	}
 	check(nodes[0].url)
 
-	// One machine stops: its data is still there.
+	// A witness joins (a third machine with no drive).
+	var wreq struct {
+		Request struct {
+			Token string `json:"token"`
+		} `json:"request"`
+	}
+	adm = admFor(nodes[0].url)
+	if err := adm.Admin(ctx, http.MethodPost, "/cluster/add", nil, map[string]any{"witness": true}, &wreq); err != nil {
+		t.Fatalf("witness request: %v", err)
+	}
+	wln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, wport, _ := net.SplitHostPort(wln.Addr().String())
+	wdir := clusterdir.Dir{Path: filepath.Join(t.TempDir(), "witness")}
+	wcfg, err := clusterdir.JoinPool(ctx, wdir, wreq.Request.Token, clusterdir.JoinOptions{Port: wport})
+	if err != nil || !wcfg.Witness || len(wcfg.Drives) != 0 {
+		t.Fatalf("witness join: %+v %v", wcfg, err)
+	}
+	wit, whs := startWitness(t, ctx, wdir, wln)
+	defer func() { whs.Close(); wit.Close() }()
+	// It becomes a voter and the lock service takes it in.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		var cs struct {
+			Locks [][]string `json:"lockNodes"`
+			Nodes []struct {
+				URL  string `json:"url"`
+				Raft string `json:"raft"`
+			} `json:"nodes"`
+		}
+		_ = adm.Admin(ctx, http.MethodGet, "/cluster", nil, nil, &cs)
+		voter := slices.Contains(wit.Status().Config.Voters, wcfg.Self)
+		if voter && len(cs.Locks) == 1 && slices.Contains(cs.Locks[0], wcfg.Self) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("witness: voter %v, lock groups %v", voter, cs.Locks)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	// One machine stops: its data is still there, the metadata takes
+	// changes, object writes wait for it.
 	nodes[1].stop()
 	check(nodes[0].url)
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		err := adm.Admin(ctx, http.MethodPost, "/users", nil, map[string]any{"accessKey": "during-outage", "secretKey": "during-outage-secret"}, nil)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a user change while a machine is down: %v", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	wctx, wcancel := context.WithTimeout(ctx, 20*time.Second)
+	_, err = s3For(nodes[0].url).PutObject(wctx, &s3.PutObjectInput{Bucket: aws.String("data"), Key: aws.String("while-down"), Body: bytes.NewReader(body(1))})
+	wcancel()
+	if err == nil {
+		t.Fatal("a write succeeded with half of the drives")
+	}
+	if err := startTLSNode(t, ctx, nodes[1]); err != nil {
+		t.Fatalf("restart node 2: %v", err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		_, err := s3For(nodes[0].url).PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("data"), Key: aws.String("after"), Body: bytes.NewReader(body(2))})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("write after node 2 is back: %v", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// startWitness runs a witness from its cluster directory, as `pinion
+// server` does.
+func startWitness(t *testing.T, ctx context.Context, dir clusterdir.Dir, ln net.Listener) (*server.Witness, *http.Server) {
+	t.Helper()
+	cfg, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stls, err := dir.ServerTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctls, err := dir.ClientTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := dir.Secrets()
+	gate := server.NewGate()
+	gate.RequireClientCert = true
+	hs := &http.Server{Handler: gate, TLSConfig: stls}
+	server.ConfigureHTTP2(hs)
+	go hs.ServeTLS(ln, "", "")
+	w, err := server.NewWitness(ctx, server.Config{Drives: cfg.Pool, DriveGroups: cfg.Groups, Witness: cfg.Self, Address: ln.Addr().String(),
+		Gate: gate, RPCTLS: ctls, ClusterDir: dir.Path, RootUser: s.RootUser, RootPassword: s.RootPassword, Log: testLog().With("node", cfg.Self)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w, hs
 }
