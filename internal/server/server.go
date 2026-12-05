@@ -257,6 +257,27 @@ type ProtectionLevel struct {
 	Summary string
 }
 
+// weakestPool is the set size and parity of the pool that protects data the
+// least (the lowest parity) among those that hold data, and, with several
+// such pools, a note naming them for the protection summary.
+func weakestPool(e *ErasureInfo) (setSize, parity int, note string) {
+	setSize, parity = e.SetSize, e.Parity
+	live := 0
+	for _, pl := range e.Pools {
+		if pl.State == erasure.PoolDecommissioned {
+			continue
+		}
+		if live == 0 || pl.Parity < parity || (pl.Parity == parity && pl.SetSize > setSize) {
+			setSize, parity = pl.SetSize, pl.Parity
+		}
+		live++
+	}
+	if live > 1 {
+		note = fmt.Sprintf(" in %d pools, the weakest", live)
+	}
+	return setSize, parity, note
+}
+
 // Protection returns the protection level of the topology.
 func (in *Instance) Protection() ProtectionLevel {
 	// Hardware level: 0 single drive, 1 erasure coding on one node, 2 erasure
@@ -266,12 +287,12 @@ func (in *Instance) Protection() ProtectionLevel {
 	case in.erasureInfo() == nil:
 		p = ProtectionLevel{0, "single drive, no redundancy: a disk failure loses data"}
 	case in.cluster != nil && len(in.cluster.view().nodes) > 1:
-		e := in.erasureInfo()
-		p = ProtectionLevel{2, fmt.Sprintf("erasure coded across %d nodes (EC:%d): each set of %d drives survives %d drive or node failures",
-			len(in.cluster.view().nodes), e.Parity, e.SetSize, e.Parity)}
+		size, parity, pools := weakestPool(in.erasureInfo())
+		p = ProtectionLevel{2, fmt.Sprintf("erasure coded across %d nodes%s (EC:%d): each set of %d drives survives %d drive or node failures",
+			len(in.cluster.view().nodes), pools, parity, size, parity)}
 	default:
-		e := in.erasureInfo()
-		p = ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
+		size, parity, pools := weakestPool(in.erasureInfo())
+		p = ProtectionLevel{1, fmt.Sprintf("erasure coded%s (EC:%d): each set of %d drives survives %d drive failures", pools, parity, size, parity)}
 	}
 	// Data level (every bucket): trash + replication -> 3, + Object Lock -> 4.
 	ctx := context.Background()
