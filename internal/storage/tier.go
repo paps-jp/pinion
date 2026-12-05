@@ -26,6 +26,9 @@ func (c *ClusterLayer) TransitionKey(ctx context.Context, bucket, key string) (i
 		return 0, err
 	}
 	defer unlock()
+	if err := c.settleLocked(ctx, bucket, key); err != nil {
+		return 0, err
+	}
 	p := c.where(ctx, bucket, key)
 	if p < 0 || c.view().pools[p].cold.Load() {
 		return 0, nil

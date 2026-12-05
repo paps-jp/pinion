@@ -205,6 +205,9 @@ func (c *ClusterLayer) changeSet(ctx context.Context, bucket, key string, fn fun
 		return err
 	}
 	defer unlock()
+	if err := c.settleLocked(ctx, bucket, key); err != nil {
+		return err
+	}
 	p := c.where(ctx, bucket, key)
 	if p < 0 {
 		if p, err = c.placement(ctx, bucket, key, -1); err != nil {
@@ -314,6 +317,9 @@ func (c *ClusterLayer) CompleteMultipartUpload(ctx context.Context, bucket, key,
 		return ObjectInfo{}, err
 	}
 	defer unlock()
+	if err := c.settleLocked(ctx, bucket, key); err != nil {
+		return ObjectInfo{}, err
+	}
 	up := c.uploadPool(ctx, bucket, key, uploadID)
 	// The new version joins the other versions of the key: move the key to
 	// the pool of the upload when it lives elsewhere.

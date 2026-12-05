@@ -293,6 +293,9 @@ func (c *ClusterLayer) writePool(ctx context.Context, bucket, key string) (int, 
 	if !c.multi() {
 		return 0, nil
 	}
+	if err := c.settleLocked(ctx, bucket, key); err != nil {
+		return -1, err
+	}
 	p := c.where(ctx, bucket, key)
 	if p >= 0 && !c.view().pools[p].draining.Load() {
 		return p, nil
@@ -310,18 +313,79 @@ func (c *ClusterLayer) writePool(ctx context.Context, bucket, key string) (int, 
 }
 
 // moveKeyLocked moves key from pool from to pool to. The caller holds the
-// key lock.
+// key lock and settled the copies (settleLocked): a copy left in another
+// pool differs from this one, and the key stays where it is.
 func (c *ClusterLayer) moveKeyLocked(ctx context.Context, bucket, key string, from, to int) (int64, error) {
 	src, dst := c.setIn(from, bucket, key), c.setIn(to, bucket, key)
 	mv, ok := src.(keyMover)
 	if !ok {
 		return 0, fmt.Errorf("move %s/%s: pool %d cannot move keys", bucket, key, c.view().pools[from].id)
 	}
-	if has(ctx, dst, bucket, key) {
-		// An earlier move copied the key but did not remove the source.
-		return 0, mv.DropKey(ctx, bucket, key)
+	for _, p := range c.holders(ctx, bucket, key) {
+		if p != from {
+			return 0, fmt.Errorf("move %s/%s: pools %d and %d both hold the key with different versions (a move stopped half way); it stays in pool %d",
+				bucket, key, c.view().pools[from].id, c.view().pools[p].id, c.view().pools[from].id)
+		}
 	}
 	return mv.MoveKey(ctx, bucket, key, dst)
+}
+
+// holders returns the positions of the live pools that hold key.
+func (c *ClusterLayer) holders(ctx context.Context, bucket, key string) []int {
+	var out []int
+	for p, ps := range c.view().pools {
+		if !ps.retired.Load() && has(ctx, c.setIn(p, bucket, key), bucket, key) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// settleLocked resolves a key found in several pools, which a move that
+// stopped after its copy leaves. The copy that reads use (where) stays; a
+// copy whose versions it all holds is removed, so that the key changes in
+// one place only and a later move cannot drop what was written since. A copy
+// with versions the read copy lacks stays (the key then refuses to move),
+// rather than guessing which copy is right. The caller holds the key lock.
+func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) error {
+	if !c.multi() {
+		return nil
+	}
+	hs := c.holders(ctx, bucket, key)
+	if len(hs) < 2 {
+		return nil
+	}
+	keep := c.where(ctx, bucket, key)
+	kv, err := c.setIn(keep, bucket, key).ListVersions(ctx, bucket, key)
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]bool, len(kv))
+	for _, v := range kv {
+		ids[v.VersionID] = true
+	}
+	for _, p := range hs {
+		if p == keep {
+			continue
+		}
+		s := c.setIn(p, bucket, key)
+		ov, err := s.ListVersions(ctx, bucket, key)
+		if err != nil {
+			return err
+		}
+		held := true
+		for _, v := range ov {
+			held = held && ids[v.VersionID]
+		}
+		mv, ok := s.(keyMover)
+		if !held || !ok {
+			continue
+		}
+		if err := mv.DropKey(ctx, bucket, key); err != nil {
+			return fmt.Errorf("remove the copy of %s/%s left in pool %d: %w", bucket, key, c.view().pools[p].id, err)
+		}
+	}
+	return nil
 }
 
 // uploadPool returns the pool position holding a multipart upload.
@@ -510,6 +574,9 @@ func (c *ClusterLayer) drainKey(ctx context.Context, p int, bucket, key string) 
 		return 0, err
 	}
 	defer unlock()
+	if err := c.settleLocked(ctx, bucket, key); err != nil {
+		return 0, err
+	}
 	if !has(ctx, c.setIn(p, bucket, key), bucket, key) {
 		return -1, nil
 	}

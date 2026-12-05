@@ -172,13 +172,19 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 	db.put(objmeta.EntryOf(m))
 	d.changed(bucketName, key)
 
+	if testAfterCopy != nil {
+		if err := testAfterCopy(); err != nil {
+			return bytes, err
+		}
+	}
 	// Remove the key here: no versions left (Object Lock protects data from
 	// deletion, and the data now lives in dst).
 	old := st.m.Versions
 	st.m.Versions = nil
 	if err := s.commitMetaLocked(ctx, b, st.m, st.vote); err != nil {
-		// Both sets hold the key now; the cluster layer reads the target
-		// first, and the next pass removes the copy here.
+		// Both sets hold the key now. The cluster layer settles the copies
+		// before the key changes again: it keeps the copy it reads from
+		// and removes a copy whose versions that one holds.
 		return bytes, fmt.Errorf("move %s/%s: copied, but removing the source failed: %w", bucketName, key, err)
 	}
 	var files []string
@@ -190,6 +196,10 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 	s.removeData(ctx, dir, files)
 	return bytes, nil
 }
+
+// testAfterCopy, set by tests, runs in MoveKey after the copy and before the
+// source is removed; an error stops the move there, as a crash would.
+var testAfterCopy func() error
 
 // DropKey removes every version of key without the Object Lock checks: the
 // key was copied to another pool already (an interrupted move). The caller
