@@ -80,6 +80,11 @@ type Config struct {
 	// Standby are this node's drive endpoints while it waits to be added to
 	// the deployment of Drives as part of a new pool (`pinion join`).
 	Standby []string
+	// Converted is set on the first node of a cluster made from the drives
+	// of a server that ran alone (`pinion cluster init DIR...`): the
+	// configuration that server kept in files on its drives (users, KMS key
+	// names, replication targets, approvals) goes into the cluster metadata.
+	Converted bool
 	// KMSSecretKey enables SSE-S3 and SSE-KMS ("name:base64 of 32 bytes",
 	// PINION_KMS_SECRET_KEY / MINIO_KMS_SECRET_KEY).
 	KMSSecretKey string
@@ -266,6 +271,27 @@ type ProtectionLevel struct {
 	Summary string
 }
 
+// weakestPool is the set size and parity of the pool that protects data the
+// least (the lowest parity) among those that hold data, and, with several
+// such pools, a note naming them for the protection summary.
+func weakestPool(e *ErasureInfo) (setSize, parity int, note string) {
+	setSize, parity = e.SetSize, e.Parity
+	live := 0
+	for _, pl := range e.Pools {
+		if pl.State == erasure.PoolDecommissioned {
+			continue
+		}
+		if live == 0 || pl.Parity < parity || (pl.Parity == parity && pl.SetSize > setSize) {
+			setSize, parity = pl.SetSize, pl.Parity
+		}
+		live++
+	}
+	if live > 1 {
+		note = fmt.Sprintf(" in %d pools, the weakest", live)
+	}
+	return setSize, parity, note
+}
+
 // Protection returns the protection level of the topology.
 func (in *Instance) Protection() ProtectionLevel {
 	// Hardware level: 0 single drive, 1 erasure coding on one node, 2 erasure
@@ -275,12 +301,12 @@ func (in *Instance) Protection() ProtectionLevel {
 	case in.erasureInfo() == nil:
 		p = ProtectionLevel{0, "single drive, no redundancy: a disk failure loses data"}
 	case in.cluster != nil && len(in.cluster.view().nodes) > 1:
-		e := in.erasureInfo()
-		p = ProtectionLevel{2, fmt.Sprintf("erasure coded across %d nodes (EC:%d): each set of %d drives survives %d drive or node failures",
-			len(in.cluster.view().nodes), e.Parity, e.SetSize, e.Parity)}
+		size, parity, pools := weakestPool(in.erasureInfo())
+		p = ProtectionLevel{2, fmt.Sprintf("erasure coded across %d nodes%s (EC:%d): each set of %d drives survives %d drive or node failures",
+			len(in.cluster.view().nodes), pools, parity, size, parity)}
 	default:
-		e := in.erasureInfo()
-		p = ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
+		size, parity, pools := weakestPool(in.erasureInfo())
+		p = ProtectionLevel{1, fmt.Sprintf("erasure coded%s (EC:%d): each set of %d drives survives %d drive failures", pools, parity, size, parity)}
 	}
 	// Data level (every bucket): trash + replication -> 3, + Object Lock -> 4.
 	ctx := context.Background()
@@ -353,6 +379,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		if cl, err = newCluster(cfg, cfg.Gate); err != nil {
 			return nil, err
 		}
+		cl.converted.Store(cfg.Converted)
 		defer func() {
 			if err != nil {
 				cl.close() // release the metadata log when startup fails
@@ -1028,6 +1055,9 @@ func (in *Instance) Start(ctx context.Context) {
 		if in.cluster.dir != nil {
 			go in.cluster.publishCA(ctx)
 			go in.cluster.formPools(ctx, in)
+		}
+		if in.cluster.converted.Load() {
+			go in.importServerState(ctx)
 		}
 	}
 	in.topoMu.Lock()

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 
 	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
 const clusterUsage = `cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
+       pinion cluster init --advertise https://HOST:PORT DIR...   (this server's drives become node 1)
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
        pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
        pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --status | add ALIAS --cancel`
@@ -43,6 +45,10 @@ func runCluster(a *App, args []string) error {
 		pool, err := topology.ExpandEllipses(pos[1:])
 		if err != nil {
 			return usagef("%v", err)
+		}
+		if !strings.Contains(pool[0], "://") {
+			// Local paths: the drives of this server become node 1.
+			return a.clusterConvert(d, *advertise, pool)
 		}
 		tok, err := clusterdir.Init(d, *advertise, pool)
 		if err != nil {

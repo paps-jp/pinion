@@ -216,6 +216,10 @@ func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, b
 	if nodes < 1 || nodes > 64 {
 		return nil, fmt.Errorf("%w: ask for 1 to 64 nodes", admin.ErrPoolInvalid)
 	}
+	if c.converted.Load() {
+		// New nodes would receive the metadata without the server's users.
+		return nil, fmt.Errorf("%w: this node is still moving the configuration of the server it was (users, keys, replication targets) into the cluster metadata; try again in a moment", admin.ErrPoolConflict)
+	}
 	if pr, ok := c.poolRequest(); ok {
 		return nil, fmt.Errorf("%w: a request for %d nodes is open; cancel it first", admin.ErrPoolConflict, pr.Nodes)
 	}

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -193,17 +194,34 @@ func localURL(addr string) string {
 }
 
 // registerLocalAlias points the "local" alias at this server unless the user
-// already uses that name for a different URL.
-func (a *App) registerLocalAlias(url, user, pass, caFile string) (bool, error) {
+// already uses that name for a different URL. An alias at one of replaces
+// (earlier URLs of this server) is updated.
+func (a *App) registerLocalAlias(url, user, pass, caFile string, replaces ...string) (bool, error) {
 	cf, err := a.loadConfig()
 	if err != nil {
 		return false, err
 	}
-	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url {
+	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url && !slices.Contains(replaces, cur.URL) {
 		return false, nil
 	}
 	cf.Aliases["local"] = Alias{URL: url, AccessKey: user, SecretKey: pass, CAFile: caFile}
 	return true, a.saveConfig(cf)
+}
+
+// sameDrives reports whether args (drive paths, possibly with ellipses) are
+// the paths local, in the same order.
+func sameDrives(args, local []string) bool {
+	exp, err := topology.ExpandEllipses(args)
+	if err != nil || len(exp) != len(local) || len(local) == 0 {
+		return false
+	}
+	for i, p := range exp {
+		abs, err := filepath.Abs(p)
+		if err != nil || filepath.Clean(abs) != filepath.Clean(local[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // clusterDir returns the cluster directory: the flag, or ~/.pinion/cluster.
@@ -266,6 +284,14 @@ func runServer(a *App, args []string) error {
 			return err
 		}
 		cdir = &d
+		if len(pos) > 0 && !strings.Contains(pos[0], "://") {
+			// The drive paths a server ran with before `pinion cluster init`
+			// made it the first node of a cluster stand for the cluster's list.
+			if !sameDrives(pos, ccfg.LocalDrives) {
+				return fmt.Errorf("this machine is a node of cluster %s (%s): start it with `pinion server` and no drive arguments", ccfg.ClusterID, d.Path)
+			}
+			pos = nil
+		}
 		if len(pos) == 0 {
 			pos = ccfg.Pool
 			groups = ccfg.Groups
@@ -462,7 +488,7 @@ func runServer(a *App, args []string) error {
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
 		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, BundledPluginsDir: a.bundledPluginsDir(), KMSPlugin: a.env("PINION_KMS_PLUGIN"),
-		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, Standby: standby,
+		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, Standby: standby, Converted: ccfg.Converted,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: kmsKey, AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
@@ -483,13 +509,21 @@ func runServer(a *App, args []string) error {
 	// replay.
 	defer inst.Close()
 	gate.Ready(inst.Handler)
-	url := localURL(ln.Addr().String())
+	loopback := localURL(ln.Addr().String())
+	url := loopback
 	if tlsCfg != nil {
 		url = "https" + strings.TrimPrefix(url, "http")
 	}
+	if cdir != nil && caFile == cdir.CAFile() && ccfg.Self != "" {
+		// The cluster certificate names the node's advertised address, not
+		// 127.0.0.1.
+		url = ccfg.Self
+	}
 	aliasSet := false
 	if !*noAlias {
-		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile); err != nil {
+		// The alias this server registered under another scheme or address
+		// (before TLS or the cluster certificate) is replaced.
+		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile, loopback, "https"+strings.TrimPrefix(loopback, "http")); err != nil {
 			log.Warn("could not register the \"local\" alias", "err", err)
 		}
 	}

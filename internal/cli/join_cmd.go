@@ -116,6 +116,7 @@ func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel 
 			Drives  []string `json:"drives"`
 			Token   string   `json:"token"`
 			Command string   `json:"command"`
+			Docker  string   `json:"docker"`
 			Joined  []struct {
 				Node   string `json:"node"`
 				Online bool   `json:"online"`
@@ -157,7 +158,12 @@ func (a *App) clusterAdd(alias string, nodes int, drives string, status, cancel 
 	}
 	fmt.Fprintf(a.Stdout, "New pool: %d nodes with %d drives each (%s).\n\n", r.Nodes, len(r.Drives), strings.Join(r.Drives, " "))
 	fmt.Fprintf(a.Stdout, "On each new machine, run:\n\n  %s\n\n", r.Command)
-	fmt.Fprintf(a.Stdout, "or with Docker:\n\n  %s\n\n", clusterdir.DockerJoin(r.Token, r.Drives))
+	// The server's line names the image of the cluster's version.
+	docker := r.Docker
+	if docker == "" {
+		docker = clusterdir.DockerJoin(r.Token, r.Drives)
+	}
+	fmt.Fprintf(a.Stdout, "or with Docker:\n\n  %s\n\n", docker)
 	fmt.Fprintf(a.Stdout, "Joined: %d of %d\n", len(r.Joined), r.Nodes)
 	for _, j := range r.Joined {
 		state := "running"

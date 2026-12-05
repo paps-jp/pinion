@@ -239,10 +239,10 @@ For GitHub Actions, see [CI](/ci/).
 
 ### Health check
 
-The image's health check asks `http://127.0.0.1:9000` inside the container with `pinion wait`. When `docker ps` shows `(healthy)` in the `STATUS` column, the server is ready.
+The image's health check runs `pinion wait local` inside the container. The server points the `local` alias at itself once it is ready, with its scheme, port and address, so the check works with TLS (HTTPS), a cluster certificate or another `--address` port. When `docker ps` shows `(healthy)` in the `STATUS` column, the server is ready.
 
 > [!CAUTION]
-> If you change the `--address` port inside the container or enable TLS (HTTPS), the built-in health check keeps failing. The image has no shell, so `docker run --health-cmd` does not work. Override `healthcheck.test` in Docker Compose with the `CMD` form instead, for example `["CMD", "/usr/bin/pinion", "wait", "--insecure", "--timeout", "2s", "https://127.0.0.1:9000"]`.
+> With `--no-alias`, or when the configuration directory already has a `local` alias for another server, the built-in health check keeps failing. The image has no shell, so `docker run --health-cmd` does not work. Override `healthcheck.test` in Docker Compose with the `CMD` form instead, for example `["CMD", "/usr/bin/pinion", "wait", "--insecure", "--timeout", "2s", "https://127.0.0.1:9000"]`.
 
 ### Build the image yourself
 

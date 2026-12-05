@@ -239,10 +239,10 @@ GitHub Actions 向けの使い方は [CI での利用](/ci/)を見てくださ�
 
 ### ヘルスチェック
 
-イメージのヘルスチェックは、コンテナの中の `http://127.0.0.1:9000` に `pinion wait` で問い合わせます。`docker ps` の `STATUS` 欄に `(healthy)` と表示されれば準備完了です。
+イメージのヘルスチェックは、コンテナの中で `pinion wait local` を実行します。サーバーは準備ができると、別名 `local` を自分自身（スキーム、ポート、アドレス）に向けます。そのため、TLS（HTTPS）やクラスタの証明書を使っていても、`--address` でポートを変えていても、ヘルスチェックは動きます。`docker ps` の `STATUS` 欄に `(healthy)` と表示されれば準備完了です。
 
 > [!CAUTION]
-> コンテナの中で `--address` のポートを変えたり、TLS（HTTPS）を有効にしたりすると、組み込みのヘルスチェックは失敗し続けます。イメージにはシェルがないので、`docker run --health-cmd` は使えません。Docker Compose の `healthcheck.test` に、`CMD` 形式でコマンドを書き直してください（例：`["CMD", "/usr/bin/pinion", "wait", "--insecure", "--timeout", "2s", "https://127.0.0.1:9000"]`）。
+> `--no-alias` を付けたときや、設定ディレクトリに別のサーバーを指す別名 `local` がすでにあるときは、組み込みのヘルスチェックは失敗し続けます。イメージにはシェルがないので、`docker run --health-cmd` は使えません。Docker Compose の `healthcheck.test` に、`CMD` 形式でコマンドを書き直してください（例：`["CMD", "/usr/bin/pinion", "wait", "--insecure", "--timeout", "2s", "https://127.0.0.1:9000"]`）。
 
 ### イメージを自分で作る
 

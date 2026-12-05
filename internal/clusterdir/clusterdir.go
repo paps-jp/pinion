@@ -63,6 +63,13 @@ type Config struct {
 	// Drives are this node's drives while it waits to be added to the
 	// deployment as part of a new pool (`pinion join`).
 	Drives []string `json:"drives,omitempty"`
+	// Converted marks a cluster made from the drives of a server that ran
+	// alone (`pinion cluster init` with local paths): its first start puts
+	// the server's configuration into the cluster metadata.
+	Converted bool `json:"converted,omitempty"`
+	// LocalDrives are the paths that server ran with: given to `pinion
+	// server` again, they stand for Pool.
+	LocalDrives []string `json:"localDrives,omitempty"`
 }
 
 // Dir is a cluster directory.
@@ -216,6 +223,21 @@ func Fingerprint(der []byte) string {
 // configuration. self is this node's URL (scheme://host:port), pool the
 // drive endpoints of every node. It returns a join token.
 func Init(d Dir, self string, pool []string) (string, error) {
+	return InitWith(d, self, pool, InitOptions{})
+}
+
+// InitOptions configures InitWith.
+type InitOptions struct {
+	// Groups are the drive counts of the pools in pool (empty: one pool).
+	Groups []int
+	// LocalDrives are the paths of a server that ran alone with these drives
+	// (pool are the same drives as URLs of this node): the cluster is made
+	// from that server.
+	LocalDrives []string
+}
+
+// InitWith is Init with options.
+func InitWith(d Dir, self string, pool []string, o InitOptions) (string, error) {
 	if d.Exists() {
 		return "", fmt.Errorf("%s already holds a cluster; remove it to start over", d.Path)
 	}
@@ -274,7 +296,8 @@ func Init(d Dir, self string, pool []string) (string, error) {
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	c := Config{ClusterID: hex.EncodeToString(id[:]), Self: base, Pool: pool, Bootstrap: []string{base}}
+	c := Config{ClusterID: hex.EncodeToString(id[:]), Self: base, Pool: pool, Bootstrap: []string{base},
+		Groups: o.Groups, Converted: len(o.LocalDrives) > 0, LocalDrives: o.LocalDrives}
 	if err := d.save(c); err != nil {
 		return "", err
 	}

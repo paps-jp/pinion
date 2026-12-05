@@ -95,7 +95,7 @@ readinessProbe:
     scheme: HTTPS
 ```
 
-The Docker image of this repository has a `HEALTHCHECK` that runs `pinion wait --timeout 2s http://127.0.0.1:9000`. Scripts can wait for a server the same way with `pinion wait URL`.
+The Docker image of this repository has a `HEALTHCHECK` that runs `pinion --insecure wait --timeout 2s local` (the alias the server points at itself). Scripts can wait for a server the same way with `pinion wait URL`.
 
 ## Metrics (Prometheus)
 
@@ -426,6 +426,7 @@ A Pinion deployment consists of the following parts; protect each one in its own
 - From v1.0.0-rc.13, a single drive on Linux says format v4 in `format.json` while the server runs with the meta log (`PINION_META_LOG`, on by default), and older builds refuse it. A stop puts it back to v3 once its last checkpoint has finished; a stop waits at most 5 seconds for it, so on a busy volume the drive can stay at v4, as it does after a crash. Before going back to an older build, check `format.json`: if it still says 4, start v1.0.0-rc.13 or later once with `PINION_META_LOG=off`, which replays the log, waits for the sync and sets v3, and stop it.
 - A single drive also goes to format v5 for good the first time it starts with `PINION_PACK=on`, even with the same build. Try the setting on a copy if you may need older builds.
 - On a cluster, run the same version on every node. Replacing nodes one at a time (a rolling upgrade) is not a documented procedure in this release.
+- From v1.0.0-rc.14, a distributed deployment can add and decommission pools ([Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment)). `pools.json` then records the drives of each pool, the `adding` state and the lock service's nodes, which v1.0.0-rc.13 and older do not know: once a pool was added or decommissioned, run v1.0.0-rc.14 or later on every node.
 
 ## Bucket quotas
 

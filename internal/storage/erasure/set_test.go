@@ -410,30 +410,29 @@ func TestReloadAllKeepsConcurrentWrites(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		r.put("b", fmt.Sprintf("seed/%03d", i), []byte("x"))
 	}
-	stop := make(chan struct{})
-	done := make(chan int)
+	// A fixed number of writes, with reloads until they are done: an
+	// unbounded writer makes every reload slower than the last (it reads all
+	// the keys), which took minutes under -race.
+	const n = 400
+	done := make(chan struct{})
 	go func() {
-		n := 0
-		for {
-			select {
-			case <-stop:
-				done <- n
-				return
-			default:
-			}
-			if _, err := r.set.PutObject(ctx, "b", fmt.Sprintf("live/%05d", n), strings.NewReader("y"), storage.PutOptions{}); err != nil {
+		defer close(done)
+		for i := 0; i < n; i++ {
+			if _, err := r.set.PutObject(ctx, "b", fmt.Sprintf("live/%05d", i), strings.NewReader("y"), storage.PutOptions{}); err != nil {
 				t.Errorf("put: %v", err)
 			}
-			n++
 		}
 	}()
-	for i := 0; i < 20; i++ {
+	for writing := true; writing; {
 		if err := r.set.ReloadAll(ctx); err != nil {
 			t.Fatal(err)
 		}
+		select {
+		case <-done:
+			writing = false
+		default:
+		}
 	}
-	close(stop)
-	n := <-done
 	keys, err := r.set.ListKeys(ctx, "b", "live/", "", n+10, false)
 	if err != nil {
 		t.Fatal(err)

@@ -9,7 +9,7 @@
 - Features for CI are built in from the start (dev mode, creating buckets at startup, `pinion wait`, a GitHub Action, JSON output).
 - The license is `MIT OR Apache-2.0`. Anyone may use it freely and fork it.
 
-> Status: **v1.0.0-rc.13 (P2: a release candidate for 1.0, with multi-drive and distributed deployments, Object Lock, encryption, replication, OIDC/STS, plugins and SDKs)**. S3 compatibility details are in [docs/compat.md](docs/compat.md), and the design and future plans are in [docs/design-study.md](docs/design-study.md).
+> Status: **v1.0.0-rc.15 (P2: a release candidate for 1.0, with multi-drive and distributed deployments, Object Lock, encryption, replication, OIDC/STS, plugins and SDKs)**. S3 compatibility details are in [docs/compat.md](docs/compat.md), and the design and future plans are in [docs/design-study.md](docs/design-study.md).
 
 ## Quickstart
 
@@ -27,10 +27,10 @@ Docker (the same command line as the MinIO image):
 
 ```sh
 docker run -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please \
-  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.13 server /data
+  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.15 server /data
 ```
 
-The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v1.0.0-rc.13`).
+The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v1.0.0-rc.15`).
 
 ## Web Console
 
@@ -38,8 +38,9 @@ The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v
 
 - Setup wizard: pick a use (CI artifacts, backups, static hosting, data lake) and get a bucket with recommended settings
 - List, create and delete buckets; browse, upload (drag and drop), download and delete objects, and see version history
-- Configure the trash per bucket, and see the protection level (0–4) and what to do next
-- Add, disable and delete users (only for users with admin rights)
+- Configure each bucket (versioning, the trash, Object Lock, lifecycle rules, replication, quota, bucket policy), and see the protection level (0–4) and what to do next
+- Manage users, groups, policies and access keys (administrators; other users manage their own access keys)
+- For administrators: replication destinations and the configuration backup, and a Cluster page with the nodes, drives, heal and verify, pools (decommission) and Add nodes
 
 Every Console action is an S3 or admin API request signed with the signed-in user's own keys, so permissions, hooks, notifications and metrics apply just as they do for any other client. Change the port with `--console-address` (`PINION_CONSOLE_ADDRESS`), or disable the Console with `off`.
 
@@ -234,6 +235,8 @@ pinion chaos revive local d3
   ```
 
   Cluster-wide settings such as IAM are replicated to every node with a built-in Raft implementation (up to 5 voting nodes; the rest are learners). Object data and bucket settings are stored on the erasure-coded drives.
+- Add machines to a running cluster with one command each: `pinion cluster add local --nodes 2` (or Add nodes on the Console's Cluster page) prints `pinion join TOKEN`; run it on each new machine, and once all of them run, their drives become a new pool without a restart. A pool of a distributed deployment can also be decommissioned; its nodes then leave the cluster ([Add nodes to a distributed deployment](https://paps-jp.github.io/pinion/distributed/#add-nodes-to-a-distributed-deployment)).
+- A server that runs alone with two drives or more becomes node 1 of a cluster with its data, users and settings: `pinion cluster init --advertise https://node1:9000 /data{1...4}`, a restart, then `pinion cluster add` ([Turn a single server into a cluster](https://paps-jp.github.io/pinion/distributed/#turn-a-single-server-into-a-cluster)).
 - `pinion dev --nodes 4 --drives 4` starts a cluster of 4 nodes × 4 drives inside one process (each node uses its own port and they talk over the same internal RPC as a real cluster). Cause failures with `pinion chaos kill-drive local node2/d3` and watch the repair with `pinion verify` and `pinion admin heal`.
 - Check the state of the drives and the progress of healing with `pinion admin info`, the "Protection level" page of the Console, and the metrics (`pinion_drive_online`). A single-drive server can also check for corruption with MD5 using `pinion verify` (it cannot repair, so restore from a copy kept elsewhere).
 
