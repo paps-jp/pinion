@@ -89,6 +89,8 @@ type Handler struct {
 		Status(ctx context.Context) any
 		Decommission(ctx context.Context, index int) error
 		Cancel(ctx context.Context, index int) error
+		// SetClass gives a pool a storage class.
+		SetClass(ctx context.Context, index int, class string) error
 	}
 
 	// Approvals gates the write tools of AI agents (optional), and

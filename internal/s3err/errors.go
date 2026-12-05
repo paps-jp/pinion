@@ -77,6 +77,8 @@ var (
 	InvalidPartNumber = def("InvalidPart", http.StatusBadRequest, "The requested partnumber is not satisfiable.",
 		"PartNumber must be between 1 and the object's number of parts.")
 	InvalidRequest      = def("InvalidRequest", http.StatusBadRequest, "Invalid Request.", "")
+	InvalidStorageClass = def("InvalidStorageClass", http.StatusBadRequest, "The storage class you specified is not valid.",
+		"Use STANDARD or the class of a pool (`pinion admin pool ls`); `pinion admin pool class` gives a pool a class.")
 	BucketQuotaExceeded = def("BucketQuotaExceeded", http.StatusBadRequest, "The write would exceed the bucket quota.",
 		"Delete objects or raise the quota with `pinion quota set ALIAS/BUCKET --size SIZE`; `pinion quota info` shows the usage.")
 	TransformFailed = def("TransformFailed", http.StatusInternalServerError, "The transform plugin failed.",

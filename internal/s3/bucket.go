@@ -287,10 +287,18 @@ func listEncoder(r *http.Request) (encoder, string, error) {
 	}
 }
 
+// storageClass returns the storage class listings show for o.
+func storageClass(o storage.ObjectInfo) string {
+	if o.StorageClass == "" {
+		return storage.StandardClass
+	}
+	return o.StorageClass
+}
+
 func objectsXML(objs []storage.ObjectInfo, enc encoder, withOwner bool) []objectXML {
 	out := make([]objectXML, 0, len(objs))
 	for _, o := range objs {
-		x := objectXML{Key: enc(o.Key), LastModified: isoTime(o.ModTime), ETag: `"` + o.ETag + `"`, Size: o.Size, StorageClass: "STANDARD"}
+		x := objectXML{Key: enc(o.Key), LastModified: isoTime(o.ModTime), ETag: `"` + o.ETag + `"`, Size: o.Size, StorageClass: storageClass(o)}
 		if withOwner {
 			ow := pinionOwner
 			x.Owner = &ow
@@ -408,7 +416,7 @@ func (q *request) listObjectVersions() error {
 			e.XMLName.Local = "DeleteMarker"
 		} else {
 			e.XMLName.Local = "Version"
-			e.ETag, e.Size, e.StorageClass = `"`+o.ETag+`"`, &o.Size, "STANDARD"
+			e.ETag, e.Size, e.StorageClass = `"`+o.ETag+`"`, &o.Size, storageClass(o)
 		}
 		out.Entries = append(out.Entries, e)
 	}

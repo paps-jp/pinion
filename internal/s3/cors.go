@@ -45,6 +45,11 @@ func (q *request) putBucketLifecycle() error {
 		}
 		return s3err.InvalidArgument.WithMessage("%v", err)
 	}
+	for _, c := range lc.StorageClasses() {
+		if !q.s.Layer.HasClass(c) {
+			return s3err.InvalidStorageClass.WithMessage("No pool has the storage class %s of a Transition.", c)
+		}
+	}
 	canon := lc.Marshal()
 	if err := q.s.Layer.UpdateBucketConfig(q.ctx(), q.bucket, func(c *storage.BucketConfig) error {
 		c.Lifecycle = canon

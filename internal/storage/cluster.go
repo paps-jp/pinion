@@ -115,26 +115,53 @@ func (c *ClusterLayer) ListBuckets(ctx context.Context) ([]BucketInfo, error) {
 
 func (c *ClusterLayer) PutObject(ctx context.Context, bucket, key string, r io.Reader, opts PutOptions) (ObjectInfo, error) {
 	if !c.multi() {
-		return c.setFor(bucket, key).PutObject(ctx, bucket, key, r, opts)
+		if err := c.checkClass(opts.StorageClass); err != nil {
+			return ObjectInfo{}, err
+		}
+		oi, err := c.setFor(bucket, key).PutObject(ctx, bucket, key, r, opts)
+		oi.StorageClass = c.classOf(0)
+		return oi, err
 	}
 	unlock, err := c.lockKey(ctx, bucket, key)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
 	defer unlock()
-	p, err := c.writePool(ctx, bucket, key)
+	p, err := c.writePool(ctx, bucket, key, opts.StorageClass)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	return c.setIn(p, bucket, key).PutObject(ctx, bucket, key, r, opts)
+	oi, err := c.setIn(p, bucket, key).PutObject(ctx, bucket, key, r, opts)
+	oi.StorageClass = c.classOf(p)
+	return oi, err
 }
 
 func (c *ClusterLayer) OpenObject(ctx context.Context, bucket, key, versionID string) (Object, error) {
-	return c.readSet(ctx, bucket, key).OpenObject(ctx, bucket, key, versionID)
+	p := c.readPool(ctx, bucket, key)
+	o, err := c.setIn(p, bucket, key).OpenObject(ctx, bucket, key, versionID)
+	if err != nil || c.classOf(p) == "" {
+		return o, err
+	}
+	return classObject{o, c.classOf(p)}, nil
+}
+
+// classObject reports the storage class of the pool an object is in.
+type classObject struct {
+	Object
+	class string
+}
+
+func (o classObject) Info() ObjectInfo {
+	oi := o.Object.Info()
+	oi.StorageClass = o.class
+	return oi
 }
 
 func (c *ClusterLayer) StatObject(ctx context.Context, bucket, key, versionID string) (ObjectInfo, error) {
-	return c.readSet(ctx, bucket, key).StatObject(ctx, bucket, key, versionID)
+	p := c.readPool(ctx, bucket, key)
+	oi, err := c.setIn(p, bucket, key).StatObject(ctx, bucket, key, versionID)
+	oi.StorageClass = c.classOf(p)
+	return oi, err
 }
 
 // changeSet runs fn on the set holding key, under the key lock (several
@@ -149,9 +176,12 @@ func (c *ClusterLayer) changeSet(ctx context.Context, bucket, key string, fn fun
 		return err
 	}
 	defer unlock()
-	p := c.where(ctx, bucket, key)
+	p, err := c.settleLocked(ctx, bucket, key)
+	if err != nil {
+		return err
+	}
 	if p < 0 {
-		if p, err = c.placement(ctx, bucket, key, -1); err != nil {
+		if p, err = c.placement(ctx, bucket, key, "", -1); err != nil {
 			p = 0
 		}
 	}
@@ -181,7 +211,14 @@ func (c *ClusterLayer) PutObjectLock(ctx context.Context, bucket, key, versionID
 }
 
 func (c *ClusterLayer) ListVersions(ctx context.Context, bucket, key string) ([]ObjectInfo, error) {
-	return c.readSet(ctx, bucket, key).ListVersions(ctx, bucket, key)
+	p := c.readPool(ctx, bucket, key)
+	vs, err := c.setIn(p, bucket, key).ListVersions(ctx, bucket, key)
+	if cl := c.classOf(p); cl != "" {
+		for i := range vs {
+			vs[i].StorageClass = cl
+		}
+	}
+	return vs, err
 }
 
 // GetBucketConfig reads the configuration from set 0.
@@ -215,6 +252,9 @@ func (c *ClusterLayer) UpdateBucketConfig(ctx context.Context, bucket string, fn
 
 func (c *ClusterLayer) NewMultipartUpload(ctx context.Context, bucket, key string, opts PutOptions) (UploadInfo, error) {
 	if !c.multi() {
+		if err := c.checkClass(opts.StorageClass); err != nil {
+			return UploadInfo{}, err
+		}
 		return c.setFor(bucket, key).NewMultipartUpload(ctx, bucket, key, opts)
 	}
 	unlock, err := c.lockKey(ctx, bucket, key)
@@ -222,7 +262,7 @@ func (c *ClusterLayer) NewMultipartUpload(ctx context.Context, bucket, key strin
 		return UploadInfo{}, err
 	}
 	defer unlock()
-	p, err := c.writePool(ctx, bucket, key)
+	p, err := c.writePool(ctx, bucket, key, opts.StorageClass)
 	if err != nil {
 		return UploadInfo{}, err
 	}
@@ -251,7 +291,9 @@ func (c *ClusterLayer) AbortMultipartUpload(ctx context.Context, bucket, key, up
 
 func (c *ClusterLayer) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []CompletePart, opts PutOptions) (ObjectInfo, error) {
 	if !c.multi() {
-		return c.setFor(bucket, key).CompleteMultipartUpload(ctx, bucket, key, uploadID, parts, opts)
+		oi, err := c.setFor(bucket, key).CompleteMultipartUpload(ctx, bucket, key, uploadID, parts, opts)
+		oi.StorageClass = c.classOf(0)
+		return oi, err
 	}
 	unlock, err := c.lockKey(ctx, bucket, key)
 	if err != nil {
@@ -261,12 +303,18 @@ func (c *ClusterLayer) CompleteMultipartUpload(ctx context.Context, bucket, key,
 	up := c.uploadPool(ctx, bucket, key, uploadID)
 	// The new version joins the other versions of the key: move the key to
 	// the pool of the upload when it lives elsewhere.
-	if p := c.where(ctx, bucket, key); p >= 0 && p != up {
+	p, err := c.settleLocked(ctx, bucket, key)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if p >= 0 && p != up {
 		if _, err := c.moveKeyLocked(ctx, bucket, key, p, up); err != nil {
 			return ObjectInfo{}, err
 		}
 	}
-	return c.setIn(up, bucket, key).CompleteMultipartUpload(ctx, bucket, key, uploadID, parts, opts)
+	oi, err := c.setIn(up, bucket, key).CompleteMultipartUpload(ctx, bucket, key, uploadID, parts, opts)
+	oi.StorageClass = c.classOf(up)
+	return oi, err
 }
 
 // ListUploads lists in-progress uploads across all sets, sorted by key and
@@ -360,7 +408,9 @@ func (c *ClusterLayer) ListObjects(ctx context.Context, bucket, prefix, delimite
 			res.IsTruncated = true
 			break
 		}
-		res.Objects = append(res.Objects, *bestObj)
+		o := *bestObj
+		o.StorageClass = c.classOf(best.pool)
+		res.Objects = append(res.Objects, o)
 		res.NextMarker = key
 		count++
 		skipKey(iters, key)

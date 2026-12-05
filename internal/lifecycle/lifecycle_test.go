@@ -31,9 +31,31 @@ func TestParseAndValidate(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	tr := `<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>`
-	if _, err := Parse([]byte(tr)); !IsNotImplemented(err) {
-		t.Errorf("transition: %v", err)
+	tr := `<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition>` +
+		`<Transition><Date>2027-01-01T00:00:00Z</Date><StorageClass>DEEP</StorageClass></Transition></Rule></LifecycleConfiguration>`
+	lc, err := Parse([]byte(tr))
+	if err != nil {
+		t.Fatalf("transition: %v", err)
+	}
+	if got := lc.StorageClasses(); len(got) != 2 || got[0] != "GLACIER" || got[1] != "DEEP" {
+		t.Errorf("classes %v", got)
+	}
+	badTr := map[string]string{
+		"no class":     `<Transition><Days>30</Days></Transition>`,
+		"standard":     `<Transition><Days>30</Days><StorageClass>STANDARD</StorageClass></Transition>`,
+		"negative":     `<Transition><Days>-1</Days><StorageClass>COLD</StorageClass></Transition>`,
+		"both":         `<Transition><Days>1</Days><Date>2027-01-01T00:00:00Z</Date><StorageClass>COLD</StorageClass></Transition>`,
+		"neither":      `<Transition><StorageClass>COLD</StorageClass></Transition>`,
+		"not midnight": `<Transition><Date>2027-01-01T10:00:00Z</Date><StorageClass>COLD</StorageClass></Transition>`,
+	}
+	for name, x := range badTr {
+		if _, err := Parse([]byte(`<LifecycleConfiguration><Rule><Status>Enabled</Status>` + x + `</Rule></LifecycleConfiguration>`)); err == nil || IsNotImplemented(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	nv := `<LifecycleConfiguration><Rule><Status>Enabled</Status><NoncurrentVersionTransition><NoncurrentDays>30</NoncurrentDays><StorageClass>COLD</StorageClass></NoncurrentVersionTransition></Rule></LifecycleConfiguration>`
+	if _, err := Parse([]byte(nv)); !IsNotImplemented(err) {
+		t.Errorf("noncurrent transition: %v", err)
 	}
 }
 

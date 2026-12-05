@@ -12,6 +12,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/lifecycle"
+	"github.com/paps-jp/pinion/internal/search"
 )
 
 // ---------------------------------------------------------------- trash
@@ -264,8 +265,13 @@ func runLifecycle(a *App, args []string) error {
 		if err := t.c.Admin(a.Ctx, http.MethodPost, path, nil, nil, &st); err != nil {
 			return err
 		}
-		a.emit(st, fmt.Sprintf("Lifecycle scan: %v buckets, %v expired objects, %v old versions purged, %v delete markers removed, %v uploads aborted.",
-			st["buckets"], st["expiredObjects"], st["expiredNoncurrent"], st["removedDeleteMarkers"], st["abortedUploads"]))
+		msg := fmt.Sprintf("Lifecycle scan: %v buckets, %v expired objects, %v old versions purged, %v delete markers removed, %v uploads aborted.",
+			st["buckets"], st["expiredObjects"], st["expiredNoncurrent"], st["removedDeleteMarkers"], st["abortedUploads"])
+		if n, _ := st["transitioned"].(float64); n > 0 {
+			b, _ := st["transitionedBytes"].(float64)
+			msg += fmt.Sprintf(" %v keys moved to another storage class (%s).", n, search.FormatSize(int64(b)))
+		}
+		a.emit(st, msg)
 		return nil
 	case "get", "set", "rm":
 		if t.Bucket == "" {

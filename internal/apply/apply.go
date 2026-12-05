@@ -710,6 +710,7 @@ func orNone(s string) string {
 
 var shortcutEvents = map[string]string{
 	"put": "s3:ObjectCreated:*", "delete": "s3:ObjectRemoved:*", "tag": "s3:ObjectTagging:*", "lifecycle": "s3:LifecycleExpiration:*",
+	"transition": "s3:LifecycleTransition",
 }
 
 func notificationXML(ns []Notification) []byte {

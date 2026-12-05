@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -225,6 +226,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	var backends []storage.SetBackend
 	var ids []int
 	var draining []bool
+	var classes []string
 	si := 0
 	for _, r := range runs {
 		e := r.entry
@@ -258,7 +260,8 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 		specs = append(specs, topology.PoolSpec{Drives: r.n, SetSize: e.SetSize, Parity: parity})
 		ids = append(ids, e.Index)
 		draining = append(draining, e.State != erasure.PoolActive)
-		info.Pools = append(info.Pools, PoolInfo{Index: e.Index, Drives: r.n, Sets: r.n / e.SetSize, SetSize: e.SetSize, Parity: parity, State: e.State})
+		classes = append(classes, e.Class)
+		info.Pools = append(info.Pools, PoolInfo{Index: e.Index, Drives: r.n, Sets: r.n / e.SetSize, SetSize: e.SetSize, Parity: parity, State: e.State, Class: e.Class})
 		if e.State == erasure.PoolDecommissioned {
 			log.Warn("pool is decommissioned; remove its drives from the command line", "pool", e.Index, "first", lay.endpoints[r.start])
 		}
@@ -266,7 +269,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	info.Sets, info.SetSize, info.Parity = si, specs[0].SetSize, specs[0].Parity
 	topo := topology.NewPools(lay.endpoints, specs, reg.DeploymentID)
 	lay.layer = storage.NewClusterLayer(topo, backends)
-	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining})
+	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining, Classes: classes})
 	if n, err := lay.layer.SyncBuckets(ctx); err != nil {
 		return fmt.Errorf("create the buckets on the new pool: %w", err)
 	} else if n > 0 {
@@ -285,6 +288,7 @@ type PoolInfo struct {
 	SetSize int    `json:"setSize"`
 	Parity  int    `json:"parity"`
 	State   string `json:"state"`
+	Class   string `json:"class,omitempty"` // storage class ("": STANDARD)
 }
 
 // poolManager runs decommissions and keeps pools.json up to date.
@@ -305,6 +309,7 @@ type poolManager struct {
 type PoolStatus struct {
 	Index        int                       `json:"index"`
 	State        string                    `json:"state"`
+	Class        string                    `json:"class"` // storage class
 	Present      bool                      `json:"present"`
 	Drives       int                       `json:"drives"`
 	SetSize      int                       `json:"setSize"`
@@ -334,7 +339,10 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 	m.mu.Unlock()
 	var out []PoolStatus
 	for _, e := range reg.Pools {
-		st := PoolStatus{Index: e.Index, State: e.State, Drives: e.Drives, SetSize: e.SetSize, Parity: e.Parity, Added: e.Added, Decommission: e.Decommission}
+		st := PoolStatus{Index: e.Index, State: e.State, Class: e.Class, Drives: e.Drives, SetSize: e.SetSize, Parity: e.Parity, Added: e.Added, Decommission: e.Decommission}
+		if st.Class == "" {
+			st.Class = storage.StandardClass
+		}
 		if p := m.position(e.Index); p >= 0 {
 			st.Present = true
 			for _, r := range m.runs {
@@ -447,6 +455,37 @@ func (m *poolManager) Cancel(ctx context.Context, index int) error {
 	return m.saveLocked(ctx)
 }
 
+// classNameRE is what a storage class may be called.
+var classNameRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// SetClass gives pool index a storage class (STANDARD: the default). Its
+// keys stay where they are; the next writes and lifecycle Transitions move
+// them by the new class.
+func (m *poolManager) SetClass(ctx context.Context, index int, class string) error {
+	if !classNameRE.MatchString(class) {
+		return fmt.Errorf("%w: a storage class is 1 to 64 capital letters, digits and underscores, starting with a letter (for example COLD), not %q", admin.ErrInvalidPoolClass, class)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.reg.Entry(index)
+	p := m.position(index)
+	if e == nil || p < 0 {
+		return fmt.Errorf("%w: no pool %d is present", errPoolNotFound, index)
+	}
+	old := e.Class
+	if class == storage.StandardClass {
+		class = ""
+	}
+	e.Class = class
+	if err := m.saveLocked(ctx); err != nil {
+		e.Class = old
+		return err
+	}
+	m.layer.SetClass(p, class)
+	m.log.Info("pool storage class set", "pool", index, "class", m.layer.Class(p))
+	return nil
+}
+
 var (
 	errPoolNotFound = admin.ErrNoSuchPool
 	errPoolState    = admin.ErrPoolConflict
@@ -460,6 +499,9 @@ func (p poolsAdmin) Decommission(ctx context.Context, index int) error {
 	return p.m.Decommission(ctx, index)
 }
 func (p poolsAdmin) Cancel(ctx context.Context, index int) error { return p.m.Cancel(ctx, index) }
+func (p poolsAdmin) SetClass(ctx context.Context, index int, class string) error {
+	return p.m.SetClass(ctx, index, class)
+}
 
 // run drains pool index in the background.
 func (m *poolManager) run(index int) {

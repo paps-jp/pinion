@@ -211,7 +211,8 @@ func (f *Feeder) lock(bucket string) *sync.Mutex {
 // ---------------------------------------------------------------- events
 
 type record struct {
-	S3 struct {
+	EventName string `json:"eventName"`
+	S3        struct {
 		Bucket struct {
 			Name string `json:"name"`
 		} `json:"bucket"`
@@ -230,6 +231,9 @@ func (f *Feeder) deliver(ctx context.Context, payload []byte) error {
 		return nil // not an event; nothing to retry
 	}
 	for _, r := range doc.Records {
+		if r.EventName == "s3:LifecycleTransition" {
+			continue // moved to another pool, unchanged
+		}
 		bucket := r.S3.Bucket.Name
 		key, err := url.QueryUnescape(r.S3.Object.Key) // S3 style: "+" is a space
 		if err != nil {
