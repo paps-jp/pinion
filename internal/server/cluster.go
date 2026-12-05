@@ -227,6 +227,9 @@ type cluster struct {
 	raft      *raft.Node
 	meta      *metaFSM
 	transport *raftTransport
+	// static deployments take their members from the endpoint list (not
+	// from `pinion cluster join`).
+	static bool
 }
 
 type change struct {

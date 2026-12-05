@@ -305,7 +305,8 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 				cl.close() // release the metadata log when startup fails
 			}
 		}()
-		boot := staticConfig(cl.nodes)
+		boot := staticConfig(cl.bootNodes(cfg))
+		cl.static = cfg.ClusterDir == ""
 		if cfg.ClusterDir != "" {
 			boot = raft.Config{Voters: cfg.Bootstrap}
 		}
@@ -663,20 +664,23 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			lay.localDrives[i] = i
 		}
 	}
-	if cl == nil {
-		runs, reg, err := planPools(ctx, cfg, drives)
+	{
+		var runs []poolRun
+		var reg *erasure.Registry
+		var err error
+		if cl == nil {
+			runs, reg, err = planPools(ctx, cfg, drives)
+		} else {
+			runs, reg, err = cl.planPools(ctx, cfg, drives)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if runs != nil {
-			if err := openPools(ctx, cfg, lay, drives, runs, reg); err != nil {
+			if err := openPools(ctx, cfg, lay, drives, runs, reg, cl); err != nil {
 				return nil, err
 			}
 			return lay, nil
-		}
-	} else if len(cfg.DriveGroups) > 1 {
-		if reg, _ := erasure.ReadRegistry(ctx, drives); reg != nil {
-			return nil, errors.New("several pools are not supported in a distributed deployment yet")
 		}
 	}
 	setSize, err := erasure.SetSize(len(drives))

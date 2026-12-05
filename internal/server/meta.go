@@ -439,6 +439,38 @@ func (c *cluster) changeConfig(ctx context.Context, cf raft.Config) error {
 	}
 }
 
+// addListed adds a node of the endpoint list that is not a member yet (the
+// nodes of a pool added to the command line) as a learner; promote then
+// turns it into a voter while fewer than five vote. It reports whether it
+// proposed a change.
+func (c *cluster) addListed(ctx context.Context, st raft.Status) bool {
+	for _, n := range c.nodes {
+		if st.Config.IsMember(n) {
+			continue
+		}
+		cf := raft.Config{Voters: st.Config.Voters, Learners: append(append([]string(nil), st.Config.Learners...), n)}
+		if err := c.raft.ProposeConfig(ctx, cf); err != nil {
+			c.log.Debug("adding a node to the metadata group deferred", "node", n, "err", err)
+		} else {
+			c.log.Info("node added to the metadata group", "node", n)
+		}
+		return true
+	}
+	return false
+}
+
+// bootNodes returns the nodes of the first drive group: the nodes that form
+// the metadata group of a new deployment. Nodes of pools added later start
+// without a membership and are added by the leader (addListed).
+func (c *cluster) bootNodes(cfg Config) []string {
+	groups := groupSizes(cfg, len(c.eps))
+	last := 0
+	for _, e := range c.eps[:groups[0]] {
+		last = max(last, e.node)
+	}
+	return c.nodes[:last+1]
+}
+
 // staticConfig is the Raft membership of a pool given on the command line:
 // the first five nodes vote, the others are learners.
 func staticConfig(nodes []string) raft.Config {
@@ -529,7 +561,13 @@ func (c *cluster) promote(ctx context.Context) {
 		case <-t.C:
 		}
 		st := c.raft.Status()
-		if st.State != "leader" || len(st.Config.Voters) >= 5 || len(st.Config.Learners) == 0 {
+		if st.State != "leader" {
+			continue
+		}
+		if c.static && c.addListed(ctx, st) {
+			continue
+		}
+		if len(st.Config.Voters) >= 5 || len(st.Config.Learners) == 0 {
 			continue
 		}
 		prog := c.raft.Progress()

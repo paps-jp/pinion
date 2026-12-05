@@ -48,6 +48,18 @@ func groupSizes(cfg Config, n int) []int {
 	return cfg.DriveGroups
 }
 
+// poolPendingError reports a pool layout that is only half written: drives
+// of a new pool are formatted but pools.json does not list them yet. In a
+// distributed deployment the other nodes wait for the first node, which
+// formats the pool and then writes pools.json.
+type poolPendingError struct{ msg string }
+
+func (e *poolPendingError) Error() string { return e.msg }
+
+func pending(format string, args ...any) error {
+	return &poolPendingError{msg: fmt.Sprintf(format, args...)}
+}
+
 // planPools assigns the drives to pools. It returns nil runs for a
 // deployment of one pool without a pool registry (the usual layout).
 func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun, *erasure.Registry, error) {
@@ -104,7 +116,8 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 		default:
 			for i := at; i < at+g; i++ {
 				if fmts[i].Err != nil {
-					return nil, nil, fmt.Errorf("argument %d: %s is unreachable, so it cannot be told whether its drives form a new pool: %w", gi+1, drives[i], fmts[i].Err)
+					return nil, nil, fmt.Errorf("%w: argument %d: %s is unreachable, so it cannot be told whether its drives form a new pool: %v",
+						erasure.ErrWaitForDrives, gi+1, drives[i], fmts[i].Err)
 				}
 			}
 			runs = append(runs, poolRun{start: at, n: g, fresh: true})
@@ -116,7 +129,9 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 		if r.fresh {
 			fresh++
 		} else if r.n != r.entry.Drives {
-			return nil, nil, fmt.Errorf("the pool of %s was formatted with %d drives, but %d were given; give all its drives, in their original order",
+			// (pending: in a distributed deployment the first node may be
+			// formatting a fresh deployment of several groups as one pool)
+			return nil, nil, pending("the pool of %s was formatted with %d drives, but %d were given; give all its drives, in their original order",
 				drives[r.start], r.entry.Drives, r.n)
 		}
 	}
@@ -125,7 +140,7 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 	}
 	if reg == nil {
 		if len(runs)-fresh > 1 {
-			return nil, nil, errors.New("the drives hold several pools but no pools.json; give the drives of one deployment")
+			return nil, nil, pending("the drives hold several pools but no pools.json; give the drives of one deployment")
 		}
 		if fresh == 0 {
 			return nil, nil, nil // one pool, as usual
@@ -148,7 +163,7 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 		}
 		e := regByAnchor(reg, runs[i].entry.Anchor)
 		if e == nil {
-			return nil, nil, fmt.Errorf("%s belongs to a pool that pools.json does not list", drives[runs[i].start])
+			return nil, nil, pending("%s belongs to a pool that pools.json does not list", drives[runs[i].start])
 		}
 		runs[i].entry = e
 		present[e.Index] = true
@@ -162,6 +177,49 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 	return runs, reg, nil
 }
 
+// planPools is planPools for a distributed deployment. Only the first node
+// formats a new pool and writes pools.json; the others wait until it has,
+// and every node waits for drives it cannot reach yet.
+func (c *cluster) planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun, *erasure.Registry, error) {
+	last := time.Time{}
+	for {
+		if err := c.checkPeers(ctx); err != nil {
+			return nil, nil, err
+		}
+		runs, reg, err := planPools(ctx, cfg, drives)
+		var pe *poolPendingError
+		var reason string
+		switch {
+		case err == nil && c.self != 0 && hasFresh(runs):
+			reason = "the first node has not formatted the new pool yet"
+		case err == nil:
+			return runs, reg, nil
+		case errors.Is(err, erasure.ErrWaitForDrives), c.self != 0 && errors.As(err, &pe):
+			reason = err.Error()
+		default:
+			return nil, nil, err
+		}
+		if time.Since(last) > 5*time.Second {
+			last = time.Now()
+			c.log.Info("waiting for the other nodes", "reason", reason)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func hasFresh(runs []poolRun) bool {
+	for _, r := range runs {
+		if r.fresh {
+			return true
+		}
+	}
+	return false
+}
+
 func regByAnchor(reg *erasure.Registry, anchor string) *erasure.PoolEntry {
 	for i := range reg.Pools {
 		if reg.Pools[i].Anchor == anchor {
@@ -171,8 +229,9 @@ func regByAnchor(reg *erasure.Registry, anchor string) *erasure.PoolEntry {
 	return nil
 }
 
-// openPools opens a deployment of several pools (local drives).
-func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Drive, runs []poolRun, reg *erasure.Registry) error {
+// openPools opens a deployment of several pools (cl is nil on a single
+// server).
+func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Drive, runs []poolRun, reg *erasure.Registry, cl *cluster) error {
 	log := cfg.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -233,7 +292,13 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 			parity = cfg.Parity
 		}
 		pd := drives[r.start : r.start+r.n]
-		pf, err := erasure.LoadPool(ctx, pd, e.SetSize, parity)
+		var pf *erasure.PoolFormat
+		var err error
+		if cl != nil {
+			pf, err = cl.loadPool(ctx, pd, e.SetSize, parity)
+		} else {
+			pf, err = erasure.LoadPool(ctx, pd, e.SetSize, parity)
+		}
 		if err != nil {
 			return fmt.Errorf("pool %d: %w", e.Index, err)
 		}
@@ -241,13 +306,22 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 			parity = pf.Layout.Parity
 		}
 		for _, i := range pf.Fresh {
-			info.FreshDrives = append(info.FreshDrives, lay.endpoints[r.start+i])
+			if _, local := lay.localDrives[r.start+i]; local {
+				info.FreshDrives = append(info.FreshDrives, lay.endpoints[r.start+i])
+			}
 		}
 		for _, i := range pf.Offline {
 			log.Warn("drive offline at startup", "pool", e.Index, "drive", lay.endpoints[r.start+i])
 		}
 		for s := 0; s < r.n/e.SetSize; s++ {
-			set, err := erasure.Open(ctx, si, pd[s*e.SetSize:(s+1)*e.SetSize], erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax, SHA256: cfg.BitrotSHA256})
+			o := erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax, SHA256: cfg.BitrotSHA256}
+			if cl != nil {
+				idx := si // the index of the set across every pool
+				o.Distributed = true
+				o.Locker = cl.locker
+				o.OnChange = func(bucket, key string) { cl.notify(idx, bucket, key) }
+			}
+			set, err := erasure.Open(ctx, si, pd[s*e.SetSize:(s+1)*e.SetSize], o)
 			if err != nil {
 				return fmt.Errorf("open pool %d set %d: %w", e.Index, s+1, err)
 			}
@@ -267,13 +341,17 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	topo := topology.NewPools(lay.endpoints, specs, reg.DeploymentID)
 	lay.layer = storage.NewClusterLayer(topo, backends)
 	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining})
+	if cl != nil {
+		lay.layer.SetLocker(cl.locker) // a key's writers on every node, across pools
+	}
 	if n, err := lay.layer.SyncBuckets(ctx); err != nil {
 		return fmt.Errorf("create the buckets on the new pool: %w", err)
 	} else if n > 0 {
 		log.Info("buckets created on new sets", "count", n)
 	}
 	lay.erasure = info
-	lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: log, roots: lay.roots, runs: runs, cancel: map[int]context.CancelFunc{}}
+	lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: log, roots: lay.roots, runs: runs, cancel: map[int]context.CancelFunc{},
+		distributed: cl != nil}
 	return nil
 }
 
@@ -299,6 +377,9 @@ type poolManager struct {
 	cancel map[int]context.CancelFunc // running decommissions by pool index
 	base   context.Context
 	wg     sync.WaitGroup
+	// distributed pools cannot be decommissioned yet: the other nodes would
+	// keep placing new keys on the draining pool.
+	distributed bool
 }
 
 // PoolStatus is one pool in the admin API.
@@ -394,6 +475,9 @@ func (m *poolManager) start(ctx context.Context) {
 
 // Decommission starts draining pool index.
 func (m *poolManager) Decommission(ctx context.Context, index int) error {
+	if m.distributed {
+		return fmt.Errorf("%w: decommissioning a pool of a distributed deployment is not supported yet", errPoolState)
+	}
 	m.mu.Lock()
 	e := m.reg.Entry(index)
 	if e == nil || m.position(index) < 0 {
