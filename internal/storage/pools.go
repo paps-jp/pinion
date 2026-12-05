@@ -61,7 +61,7 @@ type PoolOptions struct {
 
 // ConfigurePools sets the pool IDs and states (before serving requests).
 func (c *ClusterLayer) ConfigurePools(o PoolOptions) {
-	for i, p := range c.pools {
+	for i, p := range c.view().pools {
 		if i < len(o.IDs) {
 			p.id = o.IDs[i]
 		}
@@ -72,26 +72,26 @@ func (c *ClusterLayer) ConfigurePools(o PoolOptions) {
 }
 
 // Pools returns the number of pools.
-func (c *ClusterLayer) Pools() int { return len(c.pools) }
+func (c *ClusterLayer) Pools() int { return len(c.view().pools) }
 
 // PoolID returns the stable index of the pool at position i.
-func (c *ClusterLayer) PoolID(i int) int { return c.pools[i].id }
+func (c *ClusterLayer) PoolID(i int) int { return c.view().pools[i].id }
 
 // PoolSets returns the sets of the pool at position i.
-func (c *ClusterLayer) PoolSets(i int) []SetBackend { return c.pools[i].sets }
+func (c *ClusterLayer) PoolSets(i int) []SetBackend { return c.view().pools[i].sets }
 
 // SetDraining starts (true) or stops taking new data on the pool at
 // position i.
-func (c *ClusterLayer) SetDraining(i int, on bool) { c.pools[i].draining.Store(on) }
+func (c *ClusterLayer) SetDraining(i int, on bool) { c.view().pools[i].draining.Store(on) }
 
 // Draining reports whether the pool at position i takes no new data.
-func (c *ClusterLayer) Draining(i int) bool { return c.pools[i].draining.Load() }
+func (c *ClusterLayer) Draining(i int) bool { return c.view().pools[i].draining.Load() }
 
-func (c *ClusterLayer) multi() bool { return len(c.pools) > 1 }
+func (c *ClusterLayer) multi() bool { return len(c.view().pools) > 1 }
 
 // setIn returns the set of pool p (position) that owns bucket/key.
 func (c *ClusterLayer) setIn(p int, bucket, key string) SetBackend {
-	return c.pools[p].sets[c.topo.LocateIn(p, bucket, key)]
+	return c.view().pools[p].sets[c.view().topo.LocateIn(p, bucket, key)]
 }
 
 func has(ctx context.Context, s SetBackend, bucket, key string) bool {
@@ -110,11 +110,11 @@ func (c *ClusterLayer) where(ctx context.Context, bucket, key string) int {
 		return 0
 	}
 	best := -1
-	for p := range c.pools {
+	for p := range c.view().pools {
 		if !has(ctx, c.setIn(p, bucket, key), bucket, key) {
 			continue
 		}
-		if best < 0 || c.pools[best].draining.Load() && !c.pools[p].draining.Load() {
+		if best < 0 || c.view().pools[best].draining.Load() && !c.view().pools[p].draining.Load() {
 			best = p
 		}
 	}
@@ -158,9 +158,9 @@ func (c *ClusterLayer) placement(ctx context.Context, bucket, key string, exclud
 	free := c.poolFree(ctx)
 	var total uint64
 	var cand []int
-	for p, ps := range c.pools {
-		if p == exclude || ps.draining.Load() {
-			continue
+	for p, ps := range c.view().pools {
+		if p == exclude || ps.draining.Load() || p >= len(free) {
+			continue // (a pool added since free was computed waits for the next one)
 		}
 		cand = append(cand, p)
 		total += free[p]
@@ -171,7 +171,7 @@ func (c *ClusterLayer) placement(ctx context.Context, bucket, key string, exclud
 	if total == 0 {
 		return cand[0], nil
 	}
-	x := topology.KeyHash(c.topo.DeploymentID, bucket, key) % total
+	x := topology.KeyHash(c.view().topo.DeploymentID, bucket, key) % total
 	for _, p := range cand {
 		if x < free[p] {
 			return p, nil
@@ -191,8 +191,9 @@ func (c *ClusterLayer) poolFree(ctx context.Context) []uint64 {
 	if c.free != nil && time.Since(c.freeAt) < 10*time.Second {
 		return c.free
 	}
-	out := make([]uint64, len(c.pools))
-	for p, ps := range c.pools {
+	v := c.view()
+	out := make([]uint64, len(v.pools))
+	for p, ps := range v.pools {
 		for _, s := range ps.sets {
 			if fr, ok := s.(freeReporter); ok {
 				out[p] += fr.FreeBytes(ctx)
@@ -211,7 +212,7 @@ func (c *ClusterLayer) writePool(ctx context.Context, bucket, key string) (int, 
 		return 0, nil
 	}
 	p := c.where(ctx, bucket, key)
-	if p >= 0 && !c.pools[p].draining.Load() {
+	if p >= 0 && !c.view().pools[p].draining.Load() {
 		return p, nil
 	}
 	t, err := c.placement(ctx, bucket, key, -1)
@@ -232,7 +233,7 @@ func (c *ClusterLayer) moveKeyLocked(ctx context.Context, bucket, key string, fr
 	src, dst := c.setIn(from, bucket, key), c.setIn(to, bucket, key)
 	mv, ok := src.(keyMover)
 	if !ok {
-		return 0, fmt.Errorf("move %s/%s: pool %d cannot move keys", bucket, key, c.pools[from].id)
+		return 0, fmt.Errorf("move %s/%s: pool %d cannot move keys", bucket, key, c.view().pools[from].id)
 	}
 	if has(ctx, dst, bucket, key) {
 		// An earlier move copied the key but did not remove the source.
@@ -246,7 +247,7 @@ func (c *ClusterLayer) uploadPool(ctx context.Context, bucket, key, uploadID str
 	if !c.multi() {
 		return 0
 	}
-	for p := range c.pools {
+	for p := range c.view().pools {
 		if _, err := c.setIn(p, bucket, key).GetUpload(ctx, bucket, key, uploadID); err == nil {
 			return p
 		}
@@ -257,17 +258,17 @@ func (c *ClusterLayer) uploadPool(ctx context.Context, bucket, key, uploadID str
 // SyncBuckets creates the buckets of the first set, with their
 // configuration, on the sets that miss them (the sets of a new pool).
 func (c *ClusterLayer) SyncBuckets(ctx context.Context) (int, error) {
-	bs, err := c.sets[0].ListBuckets(ctx)
+	bs, err := c.view().sets[0].ListBuckets(ctx)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, b := range bs {
-		cfg, err := c.sets[0].GetBucketConfig(ctx, b.Name)
+		cfg, err := c.view().sets[0].GetBucketConfig(ctx, b.Name)
 		if err != nil {
 			return n, err
 		}
-		for _, s := range c.sets[1:] {
+		for _, s := range c.view().sets[1:] {
 			if _, err := s.BucketInfo(ctx, b.Name); err == nil {
 				continue
 			} else if !errors.Is(err, ErrBucketNotFound) {
@@ -305,8 +306,8 @@ type DrainProgress struct {
 // arrive.
 func (c *ClusterLayer) DrainPool(ctx context.Context, p int, from DrainProgress, report func(DrainProgress) error) (DrainProgress, error) {
 	pr := from
-	if !c.pools[p].draining.Load() {
-		return pr, fmt.Errorf("pool %d is not being decommissioned", c.pools[p].id)
+	if !c.view().pools[p].draining.Load() {
+		return pr, fmt.Errorf("pool %d is not being decommissioned", c.view().pools[p].id)
 	}
 	last := time.Now()
 	save := func(force bool) error {
@@ -322,7 +323,7 @@ func (c *ClusterLayer) DrainPool(ctx context.Context, p int, from DrainProgress,
 			return pr, err
 		}
 		pr.Uploads = 0
-		for _, s := range c.pools[p].sets {
+		for _, s := range c.view().pools[p].sets {
 			bs, err := s.ListBuckets(ctx)
 			if err != nil {
 				return pr, err
@@ -362,7 +363,7 @@ func (c *ClusterLayer) DrainPool(ctx context.Context, p int, from DrainProgress,
 // drainPass moves the keys of pool p once, from the checkpoint, and returns
 // how many keys it found (moved or failed).
 func (c *ClusterLayer) drainPass(ctx context.Context, p int, pr *DrainProgress, save func(bool) error) (int, error) {
-	bs, err := c.sets[0].ListBuckets(ctx)
+	bs, err := c.view().sets[0].ListBuckets(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -375,8 +376,8 @@ func (c *ClusterLayer) drainPass(ctx context.Context, p int, pr *DrainProgress, 
 		if b.Name != pr.Bucket {
 			pr.Bucket, pr.After = b.Name, ""
 		}
-		iters := make([]*setIter, len(c.pools[p].sets))
-		for i, s := range c.pools[p].sets {
+		iters := make([]*setIter, len(c.view().pools[p].sets))
+		for i, s := range c.view().pools[p].sets {
 			iters[i] = &setIter{b: s, bucket: b.Name, after: pr.After, includeDeleted: true}
 		}
 		for {

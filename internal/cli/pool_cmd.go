@@ -39,11 +39,12 @@ type poolJSON struct {
 // adminPool lists the pools and decommissions one:
 //
 //	pinion admin pool ls ALIAS
+//	pinion admin pool add ALIAS ENDPOINT... (a running distributed deployment)
 //	pinion admin pool decommission ALIAS INDEX
 //	pinion admin pool cancel ALIAS INDEX
 func (a *App) adminPool(args []string) error {
 	if len(args) < 2 {
-		return usagef("expected `pinion admin pool ls ALIAS | decommission ALIAS INDEX | cancel ALIAS INDEX`")
+		return usagef("expected `pinion admin pool ls ALIAS | add ALIAS ENDPOINT... | decommission ALIAS INDEX | cancel ALIAS INDEX`")
 	}
 	c, err := a.adminClient(args[1])
 	if err != nil {
@@ -55,6 +56,14 @@ func (a *App) adminPool(args []string) error {
 	switch args[0] {
 	case "ls", "status", "list":
 		if err := c.Admin(a.Ctx, http.MethodGet, "/pools", nil, nil, &out); err != nil {
+			return err
+		}
+	case "add":
+		if len(args) < 3 {
+			return usagef("expected `pinion admin pool add ALIAS http(s)://node{5...8}:9000/data{1...4}` (the new nodes run first)")
+		}
+		fmt.Fprintln(a.Stderr, "Formatting the new pool and waiting for every node to open it...")
+		if err := c.Admin(a.Ctx, http.MethodPost, "/pools", nil, map[string]any{"endpoints": args[2:]}, &out); err != nil {
 			return err
 		}
 	case "decommission", "cancel":

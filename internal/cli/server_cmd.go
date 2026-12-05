@@ -252,6 +252,15 @@ func runServer(a *App, args []string) error {
 	// the listen port and the node certificates.
 	var cdir *clusterdir.Dir
 	var ccfg clusterdir.Config
+	if tok := a.env("PINION_JOIN"); tok != "" && len(pos) == 0 && !a.clusterDir(*clusterDirFlag).Exists() {
+		// A new node of a pool (containers): join, then run.
+		d := a.clusterDir(*clusterDirFlag)
+		if err := a.joinPool(d, tok, splitList(a.env("PINION_JOIN_DRIVES")), a.env("PINION_ADVERTISE"), *addr); err != nil {
+			return err
+		}
+	}
+	var groups []int
+	var standby []string
 	if d := a.clusterDir(*clusterDirFlag); d.Exists() {
 		if ccfg, err = d.Load(); err != nil {
 			return err
@@ -259,6 +268,8 @@ func runServer(a *App, args []string) error {
 		cdir = &d
 		if len(pos) == 0 {
 			pos = ccfg.Pool
+			groups = ccfg.Groups
+			standby = ccfg.Drives
 		}
 		if *addr == "" {
 			if u, err := url.Parse(ccfg.Self); err == nil {
@@ -292,9 +303,10 @@ func runServer(a *App, args []string) error {
 	if len(drives) == 0 {
 		drives = splitList(a.env("PINION_VOLUMES", "MINIO_VOLUMES"))
 	}
-	groups, err := driveGroups(drives)
-	if err != nil {
-		return usagef("%v", err)
+	if groups == nil {
+		if groups, err = driveGroups(drives); err != nil {
+			return usagef("%v", err)
+		}
 	}
 	drives, err = topology.ExpandEllipses(drives)
 	if err != nil {
@@ -315,9 +327,26 @@ func runServer(a *App, args []string) error {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	user, pass, credSource, err := a.rootCredentials(*dev)
-	if err != nil {
-		return err
+	kmsKey := a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY")
+	var user, pass, credSource string
+	if cdir != nil && a.env("PINION_ROOT_USER", "MINIO_ROOT_USER", "MINIO_ACCESS_KEY") == "" {
+		// A node that joined with `pinion join` received the deployment's
+		// root credentials (and KMS key).
+		s, ok, err := cdir.Secrets()
+		if err != nil {
+			return err
+		}
+		if ok {
+			user, pass, credSource = s.RootUser, s.RootPassword, filepath.Join(cdir.Path, "secrets.json")
+			if kmsKey == "" {
+				kmsKey = s.KMSSecretKey
+			}
+		}
+	}
+	if user == "" {
+		if user, pass, credSource, err = a.rootCredentials(*dev); err != nil {
+			return err
+		}
 	}
 	fsync := !*dev
 	if v := a.env("PINION_FSYNC"); v != "" {
@@ -433,9 +462,9 @@ func runServer(a *App, args []string) error {
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
 		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, BundledPluginsDir: a.bundledPluginsDir(), KMSPlugin: a.env("PINION_KMS_PLUGIN"),
-		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
+		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, Standby: standby,
 		Telemetry:    a.telemetry(log),
-		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
+		KMSSecretKey: kmsKey, AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, InlineMax: inlineMax, BitrotSHA256: bitrotSHA256, NoMetaLog: noMetaLog, Pack: pack, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,

@@ -111,6 +111,38 @@ type bucket struct {
 
 	cfgMu sync.RWMutex
 	cfg   storage.BucketConfig
+
+	// While ReloadAll builds a new bucket from the drives, the keys changed
+	// in this one are recorded in dirty (and read again into the new one);
+	// once it is replaced, changes also go to fwd.
+	trackMu sync.Mutex
+	dirty   map[string]struct{}
+	fwd     *bucket
+}
+
+// put adds or replaces a key in the listing index.
+func (b *bucket) put(e objmeta.Entry) {
+	b.idx.Put(e)
+	if f := b.track(e.Key); f != nil {
+		f.put(e)
+	}
+}
+
+// del removes a key from the listing index.
+func (b *bucket) del(key string) {
+	b.idx.Del(key)
+	if f := b.track(key); f != nil {
+		f.del(key)
+	}
+}
+
+func (b *bucket) track(key string) *bucket {
+	b.trackMu.Lock()
+	defer b.trackMu.Unlock()
+	if b.dirty != nil {
+		b.dirty[key] = struct{}{}
+	}
+	return b.fwd
 }
 
 func (b *bucket) versioning() string {
@@ -372,24 +404,52 @@ func (s *Set) ReloadKey(ctx context.Context, bucketName, key string) {
 		return
 	}
 	if len(m.Versions) == 0 {
-		b.idx.Del(key)
+		b.del(key)
 	} else {
-		b.idx.Put(objmeta.EntryOf(m))
+		b.put(objmeta.EntryOf(m))
 	}
 }
 
 // ReloadAll rebuilds every cached bucket and index from the drives (after
 // this node was cut off from its peers and may have missed changes).
+// Writes that run meanwhile are not lost: the keys they change in the old
+// buckets are read again into the new ones.
 func (s *Set) ReloadAll(ctx context.Context) error {
+	s.mu.RLock()
+	old := make(map[string]*bucket, len(s.buckets))
+	for n, b := range s.buckets {
+		old[n] = b
+	}
+	s.mu.RUnlock()
+	for _, b := range old {
+		b.trackMu.Lock()
+		b.dirty = map[string]struct{}{}
+		b.trackMu.Unlock()
+	}
 	fresh := &Set{index: s.index, drives: s.drives, opts: s.opts, buckets: map[string]*bucket{}}
 	fresh.heal.init()
-	if err := fresh.loadBuckets(ctx); err != nil {
-		return err
+	err := fresh.loadBuckets(ctx)
+	if err == nil {
+		s.mu.Lock()
+		s.buckets = fresh.buckets
+		s.mu.Unlock()
 	}
-	s.mu.Lock()
-	s.buckets = fresh.buckets
-	s.mu.Unlock()
-	return nil
+	for name, b := range old {
+		b.trackMu.Lock()
+		keys := b.dirty
+		b.dirty = nil
+		if err == nil {
+			b.fwd = fresh.buckets[name]
+		}
+		b.trackMu.Unlock()
+		if err != nil {
+			continue
+		}
+		for k := range keys {
+			s.ReloadKey(ctx, name, k)
+		}
+	}
+	return err
 }
 
 func (s *Set) partial(bucket, key string) {

@@ -167,7 +167,7 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 	if good < len(d.drives) {
 		d.partial(bucketName, key)
 	}
-	db.idx.Put(objmeta.EntryOf(m))
+	db.put(objmeta.EntryOf(m))
 	d.changed(bucketName, key)
 
 	// Remove the key here: no versions left (Object Lock protects data from

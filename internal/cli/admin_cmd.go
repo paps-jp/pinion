@@ -29,7 +29,8 @@ const adminUsage = `admin info ALIAS
        pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status
        pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS
        pinion admin convert status|start|pause ALIAS [--rate KEYS_PER_SECOND] [--workers N]   (MinIO takeover)
-       pinion admin pool ls ALIAS | pool decommission|cancel ALIAS INDEX   (several pools)`
+       pinion admin pool ls ALIAS | pool decommission|cancel ALIAS INDEX   (several pools)
+       pinion admin pool add ALIAS http(s)://NODE{5...8}:9000/data{1...4}   (a running distributed deployment)`
 
 func (a *App) adminClient(alias string) (*client.Client, error) {
 	t, err := a.parseTarget(alias, true)

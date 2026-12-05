@@ -500,6 +500,8 @@ pinion quota clear local/uploads               # 上限をなくす
 | `PINION_IDENTITY_OPENID_*` | なし | OpenID Connect（[ユーザーと権限](/iam/)） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | なし | OpenTelemetry の送り先 |
 | `PINION_CHAOS` | なし | `1` で障害の注入を許可します。本番では設定しません |
+| `PINION_JOIN` | なし | `pinion cluster add` のトークン。クラスタのディレクトリがなければ、`pinion server` が先に新しいプールのノードとして参加します（コンテナ向け。[分散構成にノードを足す](/distributed/#分散構成にノードを足す)） |
+| `PINION_JOIN_DRIVES`、`PINION_ADVERTISE` | 今のノードと同じパス、送信元のアドレス | `pinion join` と `PINION_JOIN` で参加するときのドライブと、このノードの URL（`https://HOST:PORT`） |
 
 全部の一覧は [環境変数のリファレンス](/reference/environment/) にあります。MinIO の名前（`MINIO_*`）も多くがそのまま使えます。
 

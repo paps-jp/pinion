@@ -28,7 +28,7 @@ Replication automatically copies the versions newly written to a bucket into a b
 
 ## Set up replication
 
-The example replicates `local/prod` to `dr/prod-copy` on a Pinion server at another site.
+The example replicates `local/prod` to `dr/prod-copy` on a Pinion server at another site. The Console does the same: register the destination on the Protection page and add it in the bucket's Settings tab (see [Console](/console/#bucket-settings)).
 
 1. Register the destination as an alias.
 

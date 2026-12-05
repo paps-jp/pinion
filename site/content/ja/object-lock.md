@@ -45,7 +45,7 @@ Bucket created successfully `local/ledger`. Object Lock: COMPLIANCE 1y.
 
 ### 既存のバケットで有効にする
 
-バージョニングが有効なバケットなら、あとから Object Lock を有効にできます。
+バージョニングが有効なバケットなら、あとから Object Lock を有効にできます。Console では、バケットの「設定」タブの「Object Lock」欄で設定できます（[Console](/console/#バケットの設定)）。このときバージョニングも有効になります。
 
 1. バージョニングを有効にします（ゴミ箱を使っているバケットはすでに有効です）。
 

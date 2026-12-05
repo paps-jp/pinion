@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"os"
@@ -395,5 +396,49 @@ func TestSetSize(t *testing.T) {
 	}
 	if _, err := SetSize(17); err == nil {
 		t.Fatal("17 drives accepted")
+	}
+}
+
+// ReloadAll rebuilds the listing from the drives while writes go on: a key
+// written meanwhile must stay in the listing.
+func TestReloadAllKeepsConcurrentWrites(t *testing.T) {
+	r := newRig(t, 4, 2)
+	ctx := context.Background()
+	if err := r.set.MakeBucket(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		r.put("b", fmt.Sprintf("seed/%03d", i), []byte("x"))
+	}
+	stop := make(chan struct{})
+	done := make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				done <- n
+				return
+			default:
+			}
+			if _, err := r.set.PutObject(ctx, "b", fmt.Sprintf("live/%05d", n), strings.NewReader("y"), storage.PutOptions{}); err != nil {
+				t.Errorf("put: %v", err)
+			}
+			n++
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		if err := r.set.ReloadAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	n := <-done
+	keys, err := r.set.ListKeys(ctx, "b", "live/", "", n+10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != n {
+		t.Fatalf("the listing has %d of the %d keys written during the reloads", len(keys), n)
 	}
 }

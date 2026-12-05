@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/admin"
@@ -76,6 +77,9 @@ type Config struct {
 	// membership (empty for joined nodes).
 	ClusterDir string
 	Bootstrap  []string
+	// Standby are this node's drive endpoints while it waits to be added to
+	// the deployment of Drives as part of a new pool (`pinion join`).
+	Standby []string
 	// KMSSecretKey enables SSE-S3 and SSE-KMS ("name:base64 of 32 bytes",
 	// PINION_KMS_SECRET_KEY / MINIO_KMS_SECRET_KEY).
 	KMSSecretKey string
@@ -201,6 +205,46 @@ type Instance struct {
 	kms         *kms.KMS
 	// pools manages a deployment of several pools (nil: one pool).
 	pools *poolManager
+	// topoMu guards sets, Drives, Erasure, pools and poolDrives, which grow
+	// when a pool is added to a running distributed deployment.
+	topoMu sync.RWMutex
+	// poolDrives are the drives of every pool, in the order of Drives.
+	poolDrives []drive.Drive
+	roots      []string // local drive directories
+	cfg        Config
+	runCtx     context.Context // set by Start
+	healEvery  time.Duration
+	addMu      sync.Mutex // one pool addition at a time
+	reloadMu   sync.Mutex // serializes reloadPools
+	stopBG     context.CancelFunc
+}
+
+// setList returns the erasure sets of every pool.
+func (in *Instance) setList() []*erasure.Set {
+	in.topoMu.RLock()
+	defer in.topoMu.RUnlock()
+	return in.sets
+}
+
+// driveList returns every drive (directories or URLs).
+func (in *Instance) driveList() []string {
+	in.topoMu.RLock()
+	defer in.topoMu.RUnlock()
+	return in.Drives
+}
+
+// erasureInfo describes the erasure-coded pools (nil for a single drive).
+func (in *Instance) erasureInfo() *ErasureInfo {
+	in.topoMu.RLock()
+	defer in.topoMu.RUnlock()
+	return in.Erasure
+}
+
+// poolMgr returns the pool manager (nil: one pool).
+func (in *Instance) poolMgr() *poolManager {
+	in.topoMu.RLock()
+	defer in.topoMu.RUnlock()
+	return in.pools
 }
 
 // ErasureInfo describes an erasure-coded pool.
@@ -228,14 +272,14 @@ func (in *Instance) Protection() ProtectionLevel {
 	// coding across nodes.
 	var p ProtectionLevel
 	switch {
-	case in.Erasure == nil:
+	case in.erasureInfo() == nil:
 		p = ProtectionLevel{0, "single drive, no redundancy: a disk failure loses data"}
-	case in.cluster != nil && len(in.cluster.nodes) > 1:
-		e := in.Erasure
+	case in.cluster != nil && len(in.cluster.view().nodes) > 1:
+		e := in.erasureInfo()
 		p = ProtectionLevel{2, fmt.Sprintf("erasure coded across %d nodes (EC:%d): each set of %d drives survives %d drive or node failures",
-			len(in.cluster.nodes), e.Parity, e.SetSize, e.Parity)}
+			len(in.cluster.view().nodes), e.Parity, e.SetSize, e.Parity)}
 	default:
-		e := in.Erasure
+		e := in.erasureInfo()
 		p = ProtectionLevel{1, fmt.Sprintf("erasure coded (EC:%d): each set of %d drives survives %d drive failures", e.Parity, e.SetSize, e.Parity)}
 	}
 	// Data level (every bucket): trash + replication -> 3, + Object Lock -> 4.
@@ -274,7 +318,7 @@ func (in *Instance) Protection() ProtectionLevel {
 // HealStats sums the healing counters of every erasure set.
 func (in *Instance) HealStats() erasure.HealStats {
 	var t erasure.HealStats
-	for _, s := range in.sets {
+	for _, s := range in.setList() {
 		h := s.HealStats()
 		t.Queued += h.Queued
 		t.Checked += h.Checked
@@ -292,7 +336,7 @@ func (in *Instance) HealStats() erasure.HealStats {
 // a single drive).
 func (in *Instance) DriveStatus(ctx context.Context) []erasure.DriveStatus {
 	var out []erasure.DriveStatus
-	for _, s := range in.sets {
+	for _, s := range in.setList() {
 		out = append(out, s.DriveStatus(ctx)...)
 	}
 	return out
@@ -314,7 +358,8 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 				cl.close() // release the metadata log when startup fails
 			}
 		}()
-		boot := staticConfig(cl.nodes)
+		boot := staticConfig(cl.bootNodes(cfg))
+		cl.static = cfg.ClusterDir == ""
 		if cfg.ClusterDir != "" {
 			boot = raft.Config{Voters: cfg.Bootstrap}
 		}
@@ -328,6 +373,10 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	lay, err := openLayout(ctx, cfg, cl)
 	if err != nil {
 		return nil, err
+	}
+	if cl != nil {
+		cl.setSets(ctx, lay.sets)
+		cl.saveTopology() // cluster.json: the pools this node runs with
 	}
 	layer, root := lay.layer, lay.roots[0]
 	mirrors := []string{}
@@ -436,7 +485,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	in := &Instance{iamRepl: iamRepl, dev: cfg.Dev, Layer: layer, Handler: h, IAM: store, Scanner: scanner, Drive: root, Drives: lay.endpoints, Replication: repl,
 		Started: time.Now(), Erasure: lay.erasure, sets: lay.sets, chaos: lay.chaos, heal: cfg.HealInterval, Takeover: lay.takeover,
-		cluster: cl, localDrives: lay.localDrives, pools: lay.pools}
+		cluster: cl, localDrives: lay.localDrives, pools: lay.pools, poolDrives: lay.drives, roots: lay.roots, cfg: cfg}
 	if cl != nil {
 		cl.attach(in)
 	}
@@ -510,10 +559,11 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	if cl != nil {
 		adm.Cluster = clusterAdmin{cl}
+		adm.PoolRequests = poolRequestAdmin{cl}
 	}
 	adm.KMS = kmsAdmin{keys}
 	if lay.pools != nil {
-		adm.Pools = poolsAdmin{lay.pools}
+		adm.Pools = poolsAdmin{m: lay.pools, in: in}
 	}
 	var apb approval.Backend
 	if cl != nil {
@@ -575,6 +625,8 @@ type layout struct {
 	takeover *overlay.Set
 	// pools manages a deployment of several pools (nil: one pool).
 	pools *poolManager
+	// drives are the drives of every pool, in endpoint order (erasure).
+	drives []drive.Drive
 }
 
 func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
@@ -594,7 +646,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 		}
 		lay.endpoints = append(lay.endpoints, cfg.Drives...)
 		k := 0
-		for i, e := range cl.eps {
+		for i, e := range cl.view().eps {
 			if e.node == cl.self {
 				lay.localDrives[i] = k
 				k++
@@ -682,20 +734,45 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			lay.localDrives[i] = i
 		}
 	}
-	if cl == nil {
-		runs, reg, err := planPools(ctx, cfg, drives)
+	if cl != nil {
+		if len(cl.standby) > 0 {
+			// A node of a new pool: serve its drives and wait until the
+			// pool is formatted with them.
+			if _, err := cl.serveStandby(cfg.Fsync); err != nil {
+				return nil, err
+			}
+			if err := cl.waitToBeAdded(ctx, drives); err != nil {
+				return nil, err
+			}
+		}
+		// Pools added while this node was down are listed in pools.json.
+		var err error
+		if drives, cfg.DriveGroups, err = cl.extendFromRegistry(ctx, cfg, drives); err != nil {
+			return nil, err
+		}
+		lay.endpoints = cl.view().list
+		if len(cl.standby) > 0 {
+			lay.roots = cl.localRoots()
+		}
+	}
+	lay.drives = drives
+	{
+		var runs []poolRun
+		var reg *erasure.Registry
+		var err error
+		if cl == nil {
+			runs, reg, err = planPools(ctx, cfg, drives)
+		} else {
+			runs, reg, err = cl.planPools(ctx, cfg, drives)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if runs != nil {
-			if err := openPools(ctx, cfg, lay, drives, runs, reg); err != nil {
+			if err := openPools(ctx, cfg, lay, drives, runs, reg, cl); err != nil {
 				return nil, err
 			}
 			return lay, nil
-		}
-	} else if len(cfg.DriveGroups) > 1 {
-		if reg, _ := erasure.ReadRegistry(ctx, drives); reg != nil {
-			return nil, errors.New("several pools are not supported in a distributed deployment yet")
 		}
 	}
 	setSize, err := erasure.SetSize(len(drives))
@@ -751,6 +828,19 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 	}
 	lay.erasure = info
 	lay.layer = storage.NewClusterLayer(topo, backends)
+	if cl != nil {
+		// A pool can be added to a running distributed deployment: its pool
+		// manager starts with an in-memory registry of this pool (pools.json
+		// is written when a pool is added).
+		reg := &erasure.Registry{DeploymentID: pf.DeploymentID, Pools: []erasure.PoolEntry{{Index: 0, Anchor: pf.Layout.Sets[0][0],
+			Drives: len(drives), SetSize: setSize, Parity: parity, State: erasure.PoolActive, Endpoints: lay.endpoints}}}
+		lay.layer.SetLocker(cl.locker)
+		lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: cfg.Log, roots: lay.roots,
+			runs: []poolRun{{start: 0, n: len(drives), entry: &reg.Pools[0]}}, cancel: map[int]context.CancelFunc{}, distributed: true, cl: cl}
+		if lay.pools.log == nil {
+			lay.pools.log = slog.New(slog.DiscardHandler)
+		}
+	}
 	return lay, nil
 }
 
@@ -812,14 +902,14 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 	m := map[string]any{
 		"version": version.Version, "commit": version.Commit, "deploymentId": in.Layer.Topology().DeploymentID,
 		"formatVersion": topology.FormatVersion, "region": region, "uptimeSeconds": int64(time.Since(in.Started).Seconds()),
-		"drives": in.Drives, "buckets": len(bs), "users": len(in.IAM.ListUsers()),
+		"drives": in.driveList(), "buckets": len(bs), "users": len(in.IAM.ListUsers()),
 		"protectionLevel": prot.Level, "protection": prot.Summary,
 	}
 	if in.dev {
 		m["dev"] = true
 	}
-	if in.Erasure != nil {
-		m["erasure"] = in.Erasure
+	if in.erasureInfo() != nil {
+		m["erasure"] = in.erasureInfo()
 		m["driveStatus"] = in.DriveStatus(ctx)
 		m["heal"] = in.HealStats()
 	}
@@ -841,7 +931,7 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 	w.Gauge("pinion_build_info", "Build information.", 1, "version", version.Version, "commit", version.Commit)
 	w.Gauge("pinion_protection_level", "Data protection level 0-4 (docs/design-study.md 7.4).", float64(in.Protection().Level))
 	w.Gauge("pinion_iam_users", "Number of IAM users.", float64(len(in.IAM.ListUsers())))
-	if in.Erasure == nil {
+	if in.erasureInfo() == nil {
 		d := in.Drive
 		if total, free, err := metrics.DiskUsage(d); err == nil {
 			w.Gauge("pinion_drive_total_bytes", "Drive capacity.", float64(total), "drive", d)
@@ -851,7 +941,7 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 		}
 	}
 	for i, ds := range in.DriveStatus(ctx) {
-		d := in.Drives[i]
+		d := in.driveList()[i]
 		up := 0.0
 		if ds.Online {
 			up = 1
@@ -891,6 +981,12 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 
 // Close stops the metadata log (distributed pools) and releases files.
 func (in *Instance) Close() {
+	in.topoMu.Lock()
+	stop := in.stopBG
+	in.topoMu.Unlock()
+	if stop != nil {
+		stop() // the background workers of a node closed in a running process
+	}
 	if in.cluster != nil {
 		in.cluster.close()
 	}
@@ -905,6 +1001,10 @@ func (in *Instance) Close() {
 // Start runs the background workers (lifecycle scanner, notification
 // delivery) until ctx is done.
 func (in *Instance) Start(ctx context.Context) {
+	ctx, stop := context.WithCancel(ctx)
+	in.topoMu.Lock()
+	in.stopBG = stop
+	in.topoMu.Unlock()
 	if in.iamRepl != nil {
 		go in.iamRepl.run(ctx)
 	}
@@ -913,8 +1013,8 @@ func (in *Instance) Start(ctx context.Context) {
 	}
 	go in.Scanner.Run(ctx)
 	fresh := map[string]bool{}
-	if in.Erasure != nil {
-		for _, d := range in.Erasure.FreshDrives {
+	if in.erasureInfo() != nil {
+		for _, d := range in.erasureInfo().FreshDrives {
 			fresh[d] = true
 		}
 	}
@@ -925,12 +1025,19 @@ func (in *Instance) Start(ctx context.Context) {
 		}
 		go in.cluster.watch(ctx, in)
 		go in.cluster.promote(ctx)
+		if in.cluster.dir != nil {
+			go in.cluster.publishCA(ctx)
+			go in.cluster.formPools(ctx, in)
+		}
 	}
+	in.topoMu.Lock()
+	in.runCtx, in.healEvery = ctx, interval // for the sets of pools added later
+	in.topoMu.Unlock()
 	at := 0
-	for _, s := range in.sets {
+	for _, s := range in.setList() {
 		full := false
 		for range s.Drives() {
-			if at < len(in.Drives) && fresh[in.Drives[at]] {
+			if at < len(in.driveList()) && fresh[in.driveList()[at]] {
 				full = true
 			}
 			at++

@@ -255,7 +255,7 @@ func (s *Set) commitLocked(ctx context.Context, b *bucket, key string, v objmeta
 	if good < len(s.drives) {
 		s.partial(b.info.Name, key)
 	}
-	b.idx.Put(objmeta.EntryOf(m))
+	b.put(objmeta.EntryOf(m))
 	s.removeData(ctx, dir, objmeta.UnreferencedFiles(removed, m.Versions))
 	s.changed(b.info.Name, key)
 	return v.Info(b.info.Name, key, true), nil
@@ -287,9 +287,9 @@ func (s *Set) commitMetaLocked(ctx context.Context, b *bucket, m *objmeta.Meta, 
 		s.partial(b.info.Name, m.Key)
 	}
 	if len(m.Versions) == 0 {
-		b.idx.Del(m.Key)
+		b.del(m.Key)
 	} else {
-		b.idx.Put(objmeta.EntryOf(m))
+		b.put(objmeta.EntryOf(m))
 	}
 	s.changed(b.info.Name, m.Key)
 	return nil
