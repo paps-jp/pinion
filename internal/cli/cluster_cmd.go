@@ -15,13 +15,18 @@ import (
 
 const clusterUsage = `cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
-       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL`
+       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
+       pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --status | add ALIAS --cancel`
 
 // runCluster creates and inspects multi-node clusters.
 func runCluster(a *App, args []string) error {
 	fl := newFlags()
 	advertise := fl.String("advertise", "")
 	dirFlag := fl.String("cluster-dir", a.env("PINION_CLUSTER_DIR"))
+	nodesFlag := fl.String("nodes", "")
+	drivesFlag := fl.String("drives", "")
+	statusFlag := fl.Bool("status")
+	cancelFlag := fl.Bool("cancel")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -71,6 +76,17 @@ func runCluster(a *App, args []string) error {
 		a.emit(map[string]any{"clusterId": c.ClusterID, "dir": d.Path, "self": c.Self},
 			fmt.Sprintf("Joined cluster %s as %s. Start the node with: pinion server", c.ClusterID, c.Self))
 		return nil
+	case "add":
+		if len(pos) != 2 {
+			return usagef("expected `pinion cluster add ALIAS --nodes N [--drives /data{1...4}]`")
+		}
+		n := 0
+		if *nodesFlag != "" {
+			if _, err := fmt.Sscanf(*nodesFlag, "%d", &n); err != nil || n < 1 {
+				return usagef("--nodes must be a number of machines, not %q", *nodesFlag)
+			}
+		}
+		return a.clusterAdd(pos[1], n, *drivesFlag, *statusFlag, *cancelFlag)
 	case "status":
 		if len(pos) != 2 {
 			return usagef("expected ALIAS")

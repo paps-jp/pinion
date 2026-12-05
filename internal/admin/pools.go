@@ -62,6 +62,56 @@ func (h *Handler) addPool(w http.ResponseWriter, r *http.Request, id iam.Identit
 	return nil
 }
 
+// poolRequest serves /cluster/add: GET the open request for new nodes, POST
+// {"nodes": N, "drives": ["/data1", ...]} to open one, DELETE to cancel it.
+func (h *Handler) poolRequest(w http.ResponseWriter, r *http.Request, id iam.Identity) error {
+	if h.PoolRequests == nil {
+		return errf(http.StatusNotFound, "NotClustered", "Start the server with `pinion cluster init` to let new nodes join.", "this server takes no new nodes")
+	}
+	ctx := r.Context()
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"request": h.PoolRequests.RequestStatus(ctx)})
+		return nil
+	case http.MethodPost:
+		var req struct {
+			Nodes  int      `json:"nodes"`
+			Drives []string `json:"drives"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			return errf(http.StatusBadRequest, "InvalidRequest", `Send {"nodes": 4, "drives": ["/data1", "/data2"]}.`, "invalid body: %v", err)
+		}
+		drives, err := topology.ExpandEllipses(req.Drives)
+		if err != nil {
+			return errf(http.StatusBadRequest, "InvalidPool", "Write ranges as /data{1...4}.", "%v", err)
+		}
+		st, err := h.PoolRequests.Request(ctx, req.Nodes, drives, id.Username)
+		switch {
+		case errors.Is(err, ErrPoolInvalid):
+			return errf(http.StatusBadRequest, "InvalidPool", "Ask for 1 to 64 nodes with absolute drive paths.", "%v", err)
+		case errors.Is(err, ErrPoolConflict):
+			return errf(http.StatusConflict, "PoolRequestOpen", "Cancel the open request with DELETE /cluster/add first.", "%v", err)
+		case err != nil:
+			return err
+		}
+		h.Log.Info("pool request opened", "nodes", req.Nodes, "by", id.Username)
+		writeJSON(w, http.StatusOK, map[string]any{"request": st})
+		return nil
+	case http.MethodDelete:
+		err := h.PoolRequests.CancelRequest(ctx)
+		if errors.Is(err, ErrNoSuchPool) {
+			return errf(http.StatusNotFound, "NoPoolRequest", "", "%v", err)
+		}
+		if err != nil {
+			return err
+		}
+		h.Log.Info("pool request canceled", "by", id.Username)
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	return errf(http.StatusMethodNotAllowed, "MethodNotAllowed", "Use GET, POST or DELETE.", "method %s", r.Method)
+}
+
 // pools serves GET /pools, POST /pools (add a pool), POST
 // /pools/N/decommission and POST /pools/N/cancel.
 func (h *Handler) pools(w http.ResponseWriter, r *http.Request, id iam.Identity, name string) error {

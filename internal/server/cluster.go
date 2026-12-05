@@ -153,6 +153,28 @@ func pathDir(p string) string {
 	return p
 }
 
+// parseEndpointsOnly parses an endpoint list that does not name this node
+// (a node waiting to be added).
+func parseEndpointsOnly(args []string) ([]endpoint, []string, error) {
+	var eps []endpoint
+	var nodes []string
+	index := map[string]int{}
+	for _, a := range args {
+		base, path, err := endpointBase(a)
+		if err != nil {
+			return nil, nil, err
+		}
+		n, ok := index[base]
+		if !ok {
+			n = len(nodes)
+			index[base] = n
+			nodes = append(nodes, base)
+		}
+		eps = append(eps, endpoint{url: a, node: n, path: path})
+	}
+	return eps, nodes, nil
+}
+
 func parseEndpoints(args []string, self string) ([]endpoint, []string, int, error) {
 	_, selfPort, err := net.SplitHostPort(self)
 	if err != nil {
@@ -243,6 +265,17 @@ type cluster struct {
 	// static deployments take their members from the endpoint list (not
 	// from `pinion cluster join`).
 	static bool
+	// dir is the cluster directory (`pinion cluster init/join`), nil for a
+	// deployment started with its endpoint list.
+	dir    *clusterdir.Dir
+	sealer rootSealer
+	// formErr is why the requested pool was not added yet.
+	formErr atomic.Pointer[string]
+	// driveOf holds the drive of every endpoint in the view (c.mu).
+	driveOf map[string]drive.Drive
+	// standby is this node's drives while it waits to be added to the
+	// deployment as part of a new pool.
+	standby []string
 }
 
 // peerView is the nodes and drives of a deployment at one moment.
@@ -253,6 +286,8 @@ type peerView struct {
 	// list is the endpoint list, which every node must agree on (a node
 	// may know more pools than another while one is being added).
 	list []string
+	// groups are the drive counts of the pools in list.
+	groups []int
 }
 
 func (c *cluster) view() *peerView { return c.pv.Load() }
@@ -269,19 +304,43 @@ const (
 )
 
 func newCluster(cfg Config, gate *Gate) (*cluster, error) {
-	eps, nodes, self, err := parseEndpoints(cfg.Drives, cfg.Address)
-	if err != nil {
+	var eps []endpoint
+	var nodes []string
+	var self int
+	var err error
+	if len(cfg.Standby) > 0 {
+		// A node of a new pool: it is not in the endpoint list yet.
+		eps, nodes, err = parseEndpointsOnly(cfg.Drives)
+		if err != nil {
+			return nil, err
+		}
+		base, _, err := endpointBase(cfg.Standby[0])
+		if err != nil {
+			return nil, err
+		}
+		self = slices.Index(nodes, base)
+		if self >= 0 {
+			return nil, fmt.Errorf("%s is already a node of the deployment", base)
+		}
+		self = len(nodes)
+		nodes = append(nodes, base)
+	} else if eps, nodes, self, err = parseEndpoints(cfg.Drives, cfg.Address); err != nil {
 		return nil, err
 	}
 	c := &cluster{self: self, selfURL: nodes[self], log: cfg.Log,
 		key: rpc.Key(cfg.RootUser, cfg.RootPassword), locks: dlock.NewTable(), online: make([]bool, len(nodes)),
-		peerRev: make([]int64, len(nodes)), extra: map[string]*rpc.Client{}}
+		peerRev: make([]int64, len(nodes)), extra: map[string]*rpc.Client{}, driveOf: map[string]drive.Drive{},
+		sealer: rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}, standby: cfg.Standby}
+	if cfg.ClusterDir != "" {
+		c.dir = &clusterdir.Dir{Path: cfg.ClusterDir}
+	}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)
 	}
 	c.srv = rpc.NewServer(c.key)
 	c.rpcT = rpc.NewTransport(cfg.RPCTLS)
-	v := &peerView{nodes: nodes, eps: eps, list: append([]string(nil), cfg.Drives...)}
+	v := &peerView{nodes: nodes, eps: eps, list: append([]string(nil), cfg.Drives...),
+		groups: append([]int(nil), groupSizes(cfg, len(cfg.Drives))...)}
 	for i, n := range nodes {
 		if i == self {
 			v.clients = append(v.clients, nil)
@@ -319,8 +378,21 @@ func (c *cluster) addEndpoints(urls []string, fsync bool) ([]drive.Drive, error)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	old := c.view()
+	if slices.Contains(old.list, urls[0]) {
+		// Known already (an addition that is run again): the same drives.
+		var out []drive.Drive
+		for _, u := range urls {
+			d, ok := c.driveOf[u]
+			if !ok {
+				return nil, fmt.Errorf("%s is not a drive of this deployment", u)
+			}
+			out = append(out, d)
+		}
+		return out, nil
+	}
 	v := &peerView{nodes: append([]string(nil), old.nodes...), clients: append([]*rpc.Client(nil), old.clients...),
-		eps: append([]endpoint(nil), old.eps...), list: append(append([]string(nil), old.list...), urls...)}
+		eps: append([]endpoint(nil), old.eps...), list: append(append([]string(nil), old.list...), urls...),
+		groups: append(append([]int(nil), old.groups...), len(urls))}
 	index := map[string]int{}
 	for i, n := range v.nodes {
 		index[n] = i
@@ -352,6 +424,7 @@ func (c *cluster) addEndpoints(urls []string, fsync bool) ([]drive.Drive, error)
 		} else {
 			out = append(out, drive.NewRemote(v.clients[n], path))
 		}
+		c.driveOf[a] = out[len(out)-1]
 		v.eps = append(v.eps, e)
 	}
 	c.pv.Store(v)
@@ -604,7 +677,46 @@ func (c *cluster) drives(cfg Config) ([]drive.Drive, []string, []*drive.Chaos, e
 		out[i] = d
 		roots = append(roots, l.Root())
 	}
+	c.mu.Lock()
+	for i, e := range c.view().eps {
+		c.driveOf[e.url] = out[i]
+	}
+	c.mu.Unlock()
 	return out, roots, chaos, nil
+}
+
+// serveStandby makes the drives of a node waiting to be added reachable for
+// the other nodes (the node that adds the pool formats them).
+func (c *cluster) serveStandby(fsync bool) ([]string, error) {
+	var roots []string
+	for _, a := range c.standby {
+		_, path, err := endpointBase(a)
+		if err != nil {
+			return nil, err
+		}
+		l, err := drive.NewLocal(pathDir(path), fsync)
+		if err != nil {
+			return nil, fmt.Errorf("drive %s: %w", a, err)
+		}
+		c.svc.Set(path, l)
+		roots = append(roots, l.Root())
+	}
+	return roots, nil
+}
+
+// localRoots returns the directories of this node's drives in the view.
+func (c *cluster) localRoots() []string {
+	var out []string
+	for _, e := range c.view().eps {
+		if e.node == c.self {
+			if abs, err := filepath.Abs(e.dir); err == nil {
+				out = append(out, abs)
+			} else {
+				out = append(out, e.dir)
+			}
+		}
+	}
+	return out
 }
 
 // loadPool waits until the pool format can be read or created. Only the
@@ -690,12 +802,14 @@ func (c *cluster) watch(ctx context.Context, in *Instance) {
 
 // raftDir is where this node keeps its metadata log: the first local drive.
 func (c *cluster) raftDir() string {
-	for _, e := range c.view().eps {
-		if e.node == c.self {
-			if abs, err := filepath.Abs(e.dir); err == nil {
+	if r := c.localRoots(); len(r) > 0 {
+		return r[0]
+	}
+	if len(c.standby) > 0 {
+		if _, path, err := endpointBase(c.standby[0]); err == nil {
+			if abs, err := filepath.Abs(pathDir(path)); err == nil {
 				return abs
 			}
-			return e.dir
 		}
 	}
 	return "."
@@ -711,6 +825,10 @@ func (c *cluster) joinHandler(d clusterdir.Dir) http.Handler {
 		var req clusterdir.JoinRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Request != "" {
+			c.handlePoolJoin(w, r, req) // a node of a new pool (`pinion join`)
 			return
 		}
 		resp, err := d.HandleJoin(req)

@@ -326,6 +326,7 @@ func (in *Instance) openAddedPool(ctx context.Context, e erasure.PoolEntry) erro
 	all := in.sets
 	in.topoMu.Unlock()
 	cl.setSets(ctx, all)
+	cl.saveTopology()
 	if runCtx != nil {
 		for _, s := range sets {
 			s.StartHealing(runCtx, every, false)
@@ -372,7 +373,11 @@ func (c *cluster) extendFromRegistry(ctx context.Context, cfg Config, drives []d
 		drives = append(drives, nd...)
 		groups = append(groups, len(e.Endpoints))
 		added = true
-		c.log.Info("pool added while this node was down", "pool", e.Index, "drives", len(e.Endpoints))
+		if len(c.standby) > 0 {
+			c.log.Info("the new pool with this node's drives is formatted", "pool", e.Index, "drives", len(e.Endpoints))
+		} else {
+			c.log.Info("pool added while this node was down", "pool", e.Index, "drives", len(e.Endpoints))
+		}
 	}
 	if !added {
 		return drives, cfg.DriveGroups, nil

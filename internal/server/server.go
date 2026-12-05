@@ -76,6 +76,9 @@ type Config struct {
 	// membership (empty for joined nodes).
 	ClusterDir string
 	Bootstrap  []string
+	// Standby are this node's drive endpoints while it waits to be added to
+	// the deployment of Drives as part of a new pool (`pinion join`).
+	Standby []string
 	// KMSSecretKey enables SSE-S3 and SSE-KMS ("name:base64 of 32 bytes",
 	// PINION_KMS_SECRET_KEY / MINIO_KMS_SECRET_KEY).
 	KMSSecretKey string
@@ -363,6 +366,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	if cl != nil {
 		cl.setSets(ctx, lay.sets)
+		cl.saveTopology() // cluster.json: the pools this node runs with
 	}
 	layer, root := lay.layer, lay.roots[0]
 	mirrors := []string{}
@@ -536,6 +540,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	}
 	if cl != nil {
 		adm.Cluster = clusterAdmin{cl}
+		adm.PoolRequests = poolRequestAdmin{cl}
 	}
 	adm.KMS = kmsAdmin{keys}
 	if lay.pools != nil {
@@ -710,12 +715,25 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 		}
 	}
 	if cl != nil {
+		if len(cl.standby) > 0 {
+			// A node of a new pool: serve its drives and wait until the
+			// pool is formatted with them.
+			if _, err := cl.serveStandby(cfg.Fsync); err != nil {
+				return nil, err
+			}
+			if err := cl.waitToBeAdded(ctx, drives); err != nil {
+				return nil, err
+			}
+		}
 		// Pools added while this node was down are listed in pools.json.
 		var err error
 		if drives, cfg.DriveGroups, err = cl.extendFromRegistry(ctx, cfg, drives); err != nil {
 			return nil, err
 		}
 		lay.endpoints = cl.view().list
+		if len(cl.standby) > 0 {
+			lay.roots = cl.localRoots()
+		}
 	}
 	lay.drives = drives
 	{
@@ -977,6 +995,10 @@ func (in *Instance) Start(ctx context.Context) {
 		}
 		go in.cluster.watch(ctx, in)
 		go in.cluster.promote(ctx)
+		if in.cluster.dir != nil {
+			go in.cluster.publishCA(ctx)
+			go in.cluster.formPools(ctx, in)
+		}
 	}
 	in.topoMu.Lock()
 	in.runCtx, in.healEvery = ctx, interval // for the sets of pools added later

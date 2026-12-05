@@ -82,6 +82,15 @@ type Handler struct {
 		Remove(ctx context.Context, node string) error
 	}
 
+	// PoolRequests asks for the nodes of a new pool, which join with
+	// `pinion join TOKEN` (deployments created with `pinion cluster
+	// init`).
+	PoolRequests interface {
+		Request(ctx context.Context, nodes int, drives []string, by string) (any, error)
+		RequestStatus(ctx context.Context) any // nil: no open request
+		CancelRequest(ctx context.Context) error
+	}
+
 	// Pools reports the pools of a deployment with several and runs their
 	// decommissions (nil: one pool).
 	Pools interface {
@@ -355,6 +364,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		case name == "" && m == http.MethodGet:
 			writeJSON(w, http.StatusOK, h.Cluster.Status(r.Context()))
 			return nil
+		case name == "add":
+			return h.poolRequest(w, r, id)
 		case name == "remove" && m == http.MethodPost:
 			node := r.URL.Query().Get("node")
 			if node == "" {
