@@ -24,17 +24,34 @@ permissions:
 concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # IndexNow key. It is public by design: the site serves it as
+  # <key>.txt (site/static) to show that the pages are ours.
+  INDEXNOW_KEY: 39455c509b7030030b223cfd779724d6
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      urls: ${{ steps.site.outputs.urls }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # page dates for the sitemap (lastmod) come from git log
+          fetch-depth: 0 # page dates (sitemap lastmod) and changed pages come from git
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go run ./scripts/sitegen -out _site
+      - id: site
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          if [ -n "$BEFORE" ]; then
+            go run ./scripts/sitegen -out _site -changed-since "$BEFORE" > "$RUNNER_TEMP/changed.txt"
+          else
+            go run ./scripts/sitegen -out _site
+            : > "$RUNNER_TEMP/changed.txt"
+          fi
+          test "$(cat "_site/$INDEXNOW_KEY.txt")" = "$INDEXNOW_KEY"
+          { echo 'urls<<EOF'; cat "$RUNNER_TEMP/changed.txt"; echo EOF; } >> "$GITHUB_OUTPUT"
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
@@ -52,3 +69,22 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
+  indexnow:
+    # Tells the search engines that take IndexNow (Bing, Yandex and others)
+    # which pages this push changed, once they are published.
+    if: github.event_name == 'push' && needs.build.outputs.urls != ''
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          URLS: ${{ needs.build.outputs.urls }}
+        run: |
+          jq -n --arg key "$INDEXNOW_KEY" --arg urls "$URLS" '{
+            host: "paps-jp.github.io",
+            key: $key,
+            keyLocation: "https://paps-jp.github.io/pinion/\($key).txt",
+            urlList: ($urls | split("\n") | map(select(. != "")))
+          }' > body.json
+          jq -r '.urlList[]' body.json
+          curl -fsS -o /dev/null -w 'IndexNow: HTTP %{http_code}\n' -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' --data @body.json

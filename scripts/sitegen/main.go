@@ -7,7 +7,9 @@
 // For AI agents it also writes a Markdown copy of each page (index.md next
 // to index.html) and llms.txt / llms-full.txt per language. Files in
 // site/static (for example a search engine's site verification file) are
-// copied to the site root as they are.
+// copied to the site root as they are. With -changed-since REV it prints
+// the URLs of the pages that changed since REV, which the Pages workflow
+// sends to search engines (IndexNow).
 //
 //	go run ./scripts/sitegen -out _site
 package main
@@ -66,6 +68,7 @@ type page struct {
 	Modified                                string // last commit date of the source (sitemap lastmod)
 	Headings                                []heading
 	Home                                    bool
+	UsesVersion                             bool // the source shows {{version}}
 }
 
 type site struct {
@@ -88,9 +91,23 @@ func main() {
 	flag.StringVar(&s.repo, "repo", "https://github.com/paps-jp/pinion", "repository URL")
 	flag.BoolVar(&s.draft, "draft", false, "build with placeholders for missing pages")
 	serve := flag.String("serve", "", "after building, serve the site on this address (preview)")
+	since := flag.String("changed-since", "", "after building, print the URLs of the pages changed since this commit (IndexNow)")
 	flag.Parse()
 	if err := s.build(); err != nil {
 		log.Fatal(err)
+	}
+	if *since != "" {
+		urls := s.pageURLs(func(*page) bool { return true })
+		if strings.Trim(*since, "0") == "" { // a new branch: GitHub sends no previous commit
+			log.Printf("changed-since %s: no previous commit, listing every page", *since)
+		} else if files, err := changedFiles(*since); err != nil {
+			log.Printf("changed-since %s: %v; listing every page", *since, err)
+		} else {
+			urls = s.changedURLs(files)
+		}
+		for _, u := range urls {
+			fmt.Println(u)
+		}
 	}
 	if *serve != "" {
 		mux := http.NewServeMux()
@@ -285,6 +302,7 @@ func (s *site) load(lang, slug string) (*page, error) {
 	} else {
 		p.Modified = lastChange(p.Source)
 	}
+	p.UsesVersion = bytes.Contains(raw, []byte("{{version}}"))
 	fm, body := frontMatter(strings.ReplaceAll(string(raw), "{{version}}", s.version))
 	p.Title, p.Description = fm["title"], fm["description"]
 	// A leading "# Title" becomes the page title.
