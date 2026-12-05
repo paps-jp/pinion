@@ -219,8 +219,12 @@ func (in *Instance) relayoutPlan(ctx context.Context) (*RelayoutPlan, error) {
 		}
 		p.Nodes = append(p.Nodes, rn)
 	}
+	// Writes need k drives of a set, k+1 when data and parity are equal: a
+	// machine stopping leaves enough only when parity is the smaller half,
+	// and the metadata and locks keep a majority (three machines, or a
+	// witness).
 	p.Survives = "data"
-	if len(nodes) >= 3 || p.Witnesses > 0 {
+	if k := p.SetSize - p.Parity; k != p.Parity && (len(nodes) >= 3 || p.Witnesses > 0) {
 		p.Survives = "service"
 	}
 	return p, nil
@@ -486,10 +490,9 @@ func (m *poolManager) entry(index int) *erasure.PoolEntry {
 	return nil
 }
 
-// dropDecommissioned removes from a node's endpoint list the pools that
-// pools.json (the newest copy on the drives this machine can read) marks
-// decommissioned.
-func dropDecommissioned(eps []string, groups []int) ([]string, []int) {
+// registryOnDisk returns the newest pools.json on the drives of eps that
+// this machine can read (nil: none).
+func registryOnDisk(eps []string) *erasure.Registry {
 	var reg *erasure.Registry
 	for _, u := range eps {
 		_, path, err := endpointBase(u)
@@ -505,10 +508,15 @@ func dropDecommissioned(eps []string, groups []int) ([]string, []int) {
 			reg = &r
 		}
 	}
-	if reg == nil {
-		return eps, groups
-	}
+	return reg
+}
+
+// decommissioned returns the drives of the pools reg marks decommissioned.
+func decommissioned(reg *erasure.Registry) map[string]bool {
 	gone := map[string]bool{}
+	if reg == nil {
+		return gone
+	}
 	for _, e := range reg.Pools {
 		if e.State == erasure.PoolDecommissioned {
 			for _, u := range e.Endpoints {
@@ -516,6 +524,41 @@ func dropDecommissioned(eps []string, groups []int) ([]string, []int) {
 			}
 		}
 	}
+	return gone
+}
+
+// goneEndpoints returns the drives of decommissioned pools: from the pool
+// manager once the node runs, from pools.json on its drives before.
+func (c *cluster) goneEndpoints() map[string]bool {
+	if in := c.inst.Load(); in != nil {
+		if m := in.poolMgr(); m != nil {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return decommissioned(m.reg)
+		}
+	}
+	return decommissioned(registryOnDisk(c.view().list))
+}
+
+// withoutEndpoints returns list without the endpoints in gone.
+func withoutEndpoints(list []string, gone map[string]bool) []string {
+	if len(gone) == 0 {
+		return list
+	}
+	out := make([]string, 0, len(list))
+	for _, u := range list {
+		if !gone[u] {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// dropDecommissioned removes from a node's endpoint list the pools that
+// pools.json (the newest copy on the drives this machine can read) marks
+// decommissioned.
+func dropDecommissioned(eps []string, groups []int) ([]string, []int) {
+	gone := decommissioned(registryOnDisk(eps))
 	if len(gone) == 0 || len(groups) == 0 {
 		return eps, groups
 	}

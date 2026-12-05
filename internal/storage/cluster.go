@@ -132,7 +132,7 @@ func (c *ClusterLayer) setFor(bucket, key string) SetBackend {
 
 // MakeBucket creates the bucket on every set.
 func (c *ClusterLayer) MakeBucket(ctx context.Context, bucket string) error {
-	for i, s := range c.view().sets {
+	for i, s := range c.liveSets() {
 		if err := s.MakeBucket(ctx, bucket); err != nil {
 			if i == 0 || !errors.Is(err, ErrBucketExists) {
 				return err
@@ -144,7 +144,7 @@ func (c *ClusterLayer) MakeBucket(ctx context.Context, bucket string) error {
 
 // DeleteBucket deletes an empty bucket from every set.
 func (c *ClusterLayer) DeleteBucket(ctx context.Context, bucket string) error {
-	for _, s := range c.view().sets {
+	for _, s := range c.liveSets() {
 		empty, err := s.BucketEmpty(ctx, bucket)
 		if err != nil {
 			return err
@@ -153,7 +153,7 @@ func (c *ClusterLayer) DeleteBucket(ctx context.Context, bucket string) error {
 			return ErrBucketNotEmpty
 		}
 	}
-	for _, s := range c.view().sets {
+	for _, s := range c.liveSets() {
 		if err := s.DeleteBucket(ctx, bucket); err != nil && !errors.Is(err, ErrBucketNotFound) {
 			return err
 		}
@@ -162,11 +162,11 @@ func (c *ClusterLayer) DeleteBucket(ctx context.Context, bucket string) error {
 }
 
 func (c *ClusterLayer) BucketInfo(ctx context.Context, bucket string) (BucketInfo, error) {
-	return c.view().sets[0].BucketInfo(ctx, bucket)
+	return c.firstSet().BucketInfo(ctx, bucket)
 }
 
 func (c *ClusterLayer) ListBuckets(ctx context.Context) ([]BucketInfo, error) {
-	return c.view().sets[0].ListBuckets(ctx)
+	return c.firstSet().ListBuckets(ctx)
 }
 
 func (c *ClusterLayer) PutObject(ctx context.Context, bucket, key string, r io.Reader, opts PutOptions) (ObjectInfo, error) {
@@ -242,12 +242,12 @@ func (c *ClusterLayer) ListVersions(ctx context.Context, bucket, key string) ([]
 
 // GetBucketConfig reads the configuration from set 0.
 func (c *ClusterLayer) GetBucketConfig(ctx context.Context, bucket string) (BucketConfig, error) {
-	return c.view().sets[0].GetBucketConfig(ctx, bucket)
+	return c.firstSet().GetBucketConfig(ctx, bucket)
 }
 
 // PutBucketConfig writes the configuration to every set.
 func (c *ClusterLayer) PutBucketConfig(ctx context.Context, bucket string, cfg BucketConfig) error {
-	for _, s := range c.view().sets {
+	for _, s := range c.liveSets() {
 		if err := s.PutBucketConfig(ctx, bucket, cfg); err != nil {
 			return err
 		}
@@ -332,7 +332,7 @@ func (c *ClusterLayer) ListUploads(ctx context.Context, bucket, prefix string) (
 		return nil, err
 	}
 	var all []UploadInfo
-	for _, s := range c.view().sets {
+	for _, s := range c.liveSets() {
 		u, err := s.ListUploads(ctx, bucket, prefix)
 		if err != nil {
 			return nil, err
@@ -367,9 +367,12 @@ func (c *ClusterLayer) ListObjects(ctx context.Context, bucket, prefix, delimite
 		return res, nil
 	}
 	v := c.view()
-	iters := make([]*setIter, len(v.sets))
+	var iters []*setIter
 	for i, s := range v.sets {
-		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, grow: delimiter != "", pool: v.setPool[i]}
+		if v.pools[v.setPool[i]].retired.Load() {
+			continue
+		}
+		iters = append(iters, &setIter{b: s, bucket: bucket, prefix: prefix, after: after, grow: delimiter != "", pool: v.setPool[i]})
 	}
 	seek := func(k string) {
 		for _, it := range iters {
@@ -553,9 +556,12 @@ func (c *ClusterLayer) ListObjectVersions(ctx context.Context, bucket, prefix, d
 	}
 	after := keyMarker
 	v := c.view()
-	iters := make([]*setIter, len(v.sets))
+	var iters []*setIter
 	for i, s := range v.sets {
-		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true, grow: delimiter != "", pool: v.setPool[i]}
+		if v.pools[v.setPool[i]].retired.Load() {
+			continue
+		}
+		iters = append(iters, &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true, grow: delimiter != "", pool: v.setPool[i]})
 	}
 	seek := func(k string) {
 		for _, it := range iters {
@@ -623,7 +629,7 @@ type UsageReporter interface {
 
 // BucketUsage returns the number and size of current objects in a bucket.
 func (c *ClusterLayer) BucketUsage(bucket string) (objects, bytes int64, err error) {
-	for _, s := range c.view().sets {
+	for _, s := range c.liveSets() {
 		u, ok := s.(UsageReporter)
 		if !ok {
 			continue

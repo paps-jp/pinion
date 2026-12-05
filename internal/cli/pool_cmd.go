@@ -119,7 +119,7 @@ func (a *App) adminPool(args []string) error {
 				line += fmt.Sprintf(", waiting for %d open multipart uploads", d.Uploads)
 			}
 			if !d.Finished.IsZero() {
-				line += ", finished " + d.Finished.Local().Format("2006-01-02 15:04") + ": remove the pool's drives from the command line and restart"
+				line += ", finished " + d.Finished.Local().Format("2006-01-02 15:04") + ": the pool holds no data (a server started with a drive list: remove its drives from it at the next restart)"
 			} else if d.Bucket != "" {
 				line += ", at bucket " + d.Bucket
 			}

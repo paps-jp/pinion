@@ -251,6 +251,9 @@ func (in *Instance) reloadPools(ctx context.Context, force bool) error {
 		if p, ok := present[e.Index]; ok {
 			layer.SetDraining(p, e.State != erasure.PoolActive)
 			layer.SetCold(p, e.Tier == erasure.TierCold)
+			if e.State == erasure.PoolDecommissioned {
+				layer.SetRetired(p, true)
+			}
 			continue
 		}
 		if e.State == erasure.PoolDecommissioned || len(e.Endpoints) == 0 {

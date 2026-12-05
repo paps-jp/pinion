@@ -620,7 +620,10 @@ func (c *cluster) checkPeers(ctx context.Context) error {
 		ok := true
 		switch {
 		case url != "":
-			ok = url == v.nodes[i] && compatibleLists(v.list, strings.Split(list, "\n"))
+			// Pools decommissioned meanwhile may still be in a running
+			// node's list, and are gone from a restarted one's.
+			gone := c.goneEndpoints()
+			ok = url == v.nodes[i] && compatibleLists(withoutEndpoints(v.list, gone), withoutEndpoints(strings.Split(list, "\n"), gone))
 		default: // an older build
 			ok = hash == listHash(v.list) && int(node) == i
 		}

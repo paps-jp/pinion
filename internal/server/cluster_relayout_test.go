@@ -199,18 +199,33 @@ func TestRelayoutOverMachines(t *testing.T) {
 		t.Fatalf("pools: %+v", pools.Pools)
 	}
 
-	// Both machines restart: the metadata log stayed where it was.
-	for _, nd := range nodes {
-		nd.stop()
-	}
-	errs := make(chan error, 2)
-	for _, nd := range nodes {
-		go func(nd *tlsNode) { errs <- startTLSNode(t, ctx, nd) }(nd)
-	}
-	for range nodes {
-		if err := <-errs; err != nil {
-			t.Fatalf("restart: %v", err)
+	// The machines restart one at a time: a restarted node leaves the
+	// decommissioned pools out while the other still has them, and the
+	// metadata log stayed where it was.
+	list := func(url string) int {
+		t.Helper()
+		n := 0
+		p := s3.NewListObjectsV2Paginator(s3For(url), &s3.ListObjectsV2Input{Bucket: aws.String("data")})
+		for p.HasMorePages() {
+			page, err := p.NextPage(ctx)
+			if err != nil {
+				t.Fatalf("list through %s: %v", url, err)
+			}
+			n += len(page.Contents)
 		}
+		return n
+	}
+	for _, i := range []int{1, 0} {
+		nodes[i].stop()
+		if err := startTLSNode(t, ctx, nodes[i]); err != nil {
+			t.Fatalf("restart node %d: %v", i+1, err)
+		}
+		for _, nd := range nodes {
+			if n := list(nd.url); n != 50 {
+				t.Fatalf("after node %d restarted, %s lists %d keys", i+1, nd.url, n)
+			}
+		}
+		check(nodes[1-i].url)
 	}
 	check(nodes[0].url)
 

@@ -125,8 +125,9 @@ func (a *App) clusterRelayout(alias string, dryRun, status, cancel, cleanTrash b
 	case "service":
 		fmt.Fprintln(w, "  A machine that stops: reads and writes go on; it catches up when it is back.")
 	default:
-		fmt.Fprintln(w, "  A machine that stops: no data is lost; writes pause until it is back.")
-		fmt.Fprintln(w, "  (With a third machine or a witness, `pinion cluster add ALIAS --witness`, they go on.)")
+		fmt.Fprintln(w, "  A machine that stops: no data is lost and reads go on; writes wait until it is back.")
+		fmt.Fprintln(w, "  (A witness, `pinion cluster add ALIAS --witness`, keeps settings and operations going;")
+		fmt.Fprintln(w, "  a third machine keeps writes going too.)")
 	}
 	fmt.Fprintf(w, "  Data: %s, taking %s now and %s after (pools %v move).\n\n", humanSize(p.Bytes), humanSize(p.Used), humanSize(p.Need), p.Pools)
 	fmt.Fprintf(w, "%-34s %7s %12s %12s %12s\n", "MACHINE", "DRIVES", "FREE", "NEEDS", "WRITES")

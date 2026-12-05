@@ -29,6 +29,10 @@ type poolState struct {
 	// cold marks a pool for rarely read data (HDDs): it takes new keys only
 	// when no other pool can, and the keys a lifecycle Transition moves.
 	cold atomic.Bool
+	// retired marks a decommissioned pool: it holds no key any more and
+	// takes no part in lookups, listings and bucket operations (its drives
+	// may be gone), but keeps its position.
+	retired atomic.Bool
 }
 
 // keyMover is implemented by sets that can move a key to another set with
@@ -86,6 +90,42 @@ func (c *ClusterLayer) SetCold(i int, on bool) { c.view().pools[i].cold.Store(on
 // Cold reports whether the pool at position i is in the cold tier.
 func (c *ClusterLayer) Cold(i int) bool { return c.view().pools[i].cold.Load() }
 
+// SetRetired marks the pool at position i as decommissioned: empty, and
+// left out of lookups, listings and bucket operations. It takes no data
+// either.
+func (c *ClusterLayer) SetRetired(i int, on bool) {
+	p := c.view().pools[i]
+	p.retired.Store(on)
+	if on {
+		p.draining.Store(true)
+	}
+}
+
+// liveSets returns the sets of the pools that are not retired.
+func (c *ClusterLayer) liveSets() []SetBackend {
+	v := c.view()
+	retired := false
+	for _, p := range v.pools {
+		retired = retired || p.retired.Load()
+	}
+	if !retired {
+		return v.sets
+	}
+	out := make([]SetBackend, 0, len(v.sets))
+	for i, s := range v.sets {
+		if !v.pools[v.setPool[i]].retired.Load() {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return v.sets
+	}
+	return out
+}
+
+// firstSet is the set that answers bucket reads (the first live one).
+func (c *ClusterLayer) firstSet() SetBackend { return c.liveSets()[0] }
+
 // HasCold reports whether a cold pool takes data.
 func (c *ClusterLayer) HasCold() bool {
 	for _, p := range c.view().pools {
@@ -135,8 +175,8 @@ func (c *ClusterLayer) where(ctx context.Context, bucket, key string) int {
 		return 0
 	}
 	best := -1
-	for p := range c.view().pools {
-		if !has(ctx, c.setIn(p, bucket, key), bucket, key) {
+	for p, ps := range c.view().pools {
+		if ps.retired.Load() || !has(ctx, c.setIn(p, bucket, key), bucket, key) {
 			continue
 		}
 		if best < 0 || c.view().pools[best].draining.Load() && !c.view().pools[p].draining.Load() {
@@ -151,6 +191,12 @@ func (c *ClusterLayer) readSet(ctx context.Context, bucket, key string) SetBacke
 	p := c.where(ctx, bucket, key)
 	if p < 0 {
 		p = 0
+		for i, ps := range c.view().pools {
+			if !ps.retired.Load() {
+				p = i
+				break
+			}
+		}
 	}
 	return c.setIn(p, bucket, key)
 }

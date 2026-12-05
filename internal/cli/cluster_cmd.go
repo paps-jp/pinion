@@ -119,8 +119,10 @@ func runCluster(a *App, args []string) error {
 				Self   bool   `json:"self"`
 				Raft   string `json:"raft"`
 			} `json:"nodes"`
-			Metadata map[string]any             `json:"metadata"`
-			Members  map[string]json.RawMessage `json:"members"`
+			Metadata  map[string]any             `json:"metadata"`
+			Members   map[string]json.RawMessage `json:"members"`
+			LockNodes [][]string                 `json:"lockNodes"`
+			Witnesses []string                   `json:"witnesses"`
 		}
 		if err := c.Admin(a.Ctx, http.MethodGet, "/cluster", nil, nil, &st); err != nil {
 			return err
@@ -141,7 +143,17 @@ func runCluster(a *App, args []string) error {
 			}
 			fmt.Fprintf(a.Stdout, "%-34s %-8v %-9s%s\n", n.URL, n.Online, role, mark)
 		}
+		for _, w := range st.Witnesses {
+			fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s  (witness: votes and locks, no data)\n", w, "-", "voter")
+		}
 		fmt.Fprintf(a.Stdout, "\nmetadata log: leader %v, term %v, commit %v\n", st.Metadata["leader"], st.Metadata["term"], st.Metadata["commit"])
+		for i, g := range st.LockNodes {
+			label := "lock service:"
+			if i > 0 {
+				label = "  moving to: "
+			}
+			fmt.Fprintf(a.Stdout, "%s %s\n", label, strings.Join(g, " "))
+		}
 		return nil
 	case "remove", "leave":
 		if len(pos) != 3 {

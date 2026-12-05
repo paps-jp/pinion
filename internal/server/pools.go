@@ -307,7 +307,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	var specs []topology.PoolSpec
 	var backends []storage.SetBackend
 	var ids []int
-	var draining, cold []bool
+	var draining, cold, retired []bool
 	si := 0
 	for _, r := range runs {
 		e := r.entry
@@ -357,6 +357,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 		ids = append(ids, e.Index)
 		draining = append(draining, e.State != erasure.PoolActive)
 		cold = append(cold, e.Tier == erasure.TierCold)
+		retired = append(retired, e.State == erasure.PoolDecommissioned)
 		info.Pools = append(info.Pools, PoolInfo{Index: e.Index, Drives: r.n, Sets: r.n / e.SetSize, SetSize: e.SetSize, Parity: parity, State: e.State})
 		if e.State == erasure.PoolDecommissioned {
 			log.Warn("pool is decommissioned; remove its drives from the command line", "pool", e.Index, "first", lay.endpoints[r.start])
@@ -366,6 +367,11 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	topo := topology.NewPools(lay.endpoints, specs, reg.DeploymentID)
 	lay.layer = storage.NewClusterLayer(topo, backends)
 	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining, Cold: cold})
+	for p, e := range retired {
+		if e {
+			lay.layer.SetRetired(p, true) // decommissioned: empty, left out of lookups
+		}
+	}
 	if cl != nil {
 		lay.layer.SetLocker(cl.locker) // a key's writers on every node, across pools
 	}
@@ -735,6 +741,7 @@ func (m *poolManager) run(index int) {
 		m.mu.Lock()
 		e = m.reg.Entry(index)
 		e.State = erasure.PoolDecommissioned
+		m.layer.SetRetired(pos, true)
 		e.Decommission.Finished = time.Now().UTC()
 		e.Decommission.Bucket, e.Decommission.After = "", ""
 		err = m.saveLocked(ctx)

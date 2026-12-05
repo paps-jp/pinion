@@ -215,6 +215,12 @@ func (m *poolManager) leadDecommissions(ctx context.Context) {
 // have no drive left leave the metadata group.
 func (m *poolManager) finishDistributed(ctx context.Context, index int) {
 	m.announce(ctx)
+	// This node writes pools.json and does not read it back: it records the
+	// pools without the decommissioned one in its cluster.json itself.
+	m.mu.Lock()
+	drop := decommissioned(m.reg)
+	m.mu.Unlock()
+	m.cl.saveTopologyWithout(drop)
 	m.moveLocks(ctx)
 	keep := m.nodesInUse()
 	var gone []string
