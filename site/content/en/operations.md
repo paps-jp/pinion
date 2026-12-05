@@ -500,6 +500,8 @@ Every command also accepts `--output json` (one JSON document per line) and `--i
 | `PINION_IDENTITY_OPENID_*` | none | OpenID Connect ([Identity and access](/iam/)) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | OpenTelemetry collector |
 | `PINION_CHAOS` | none | `1` allows fault injection; never set it in production |
+| `PINION_JOIN` | none | A token from `pinion cluster add`: without a cluster directory, `pinion server` first joins as a node of a new pool (containers; [Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment)) |
+| `PINION_JOIN_DRIVES`, `PINION_ADVERTISE` | the existing nodes' paths, the request's address | The drives and this node's URL (`https://HOST:PORT`) when joining with `pinion join` or `PINION_JOIN` |
 
 The complete list is in the [environment variable reference](/reference/environment/). Most MinIO names (`MINIO_*`) work as well.
 

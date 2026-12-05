@@ -193,8 +193,13 @@ Administrators only. The page shows how the server stores its data and runs the 
 - **Nodes**: on a distributed deployment, every node with its state and its role in the metadata group (leader, voter, learner), and the metadata state. Remove member takes a node that will not come back out of the metadata membership (`pinion cluster remove`); the Console asks you to type the node URL first. On a single node, the page says so.
 - **Drives**: every drive with its state and free space.
 - **Heal and verify**: the last job (when it started and ended, how many objects it checked, the counts by result and the objects that were not fine). Start heal checks every object, or one bucket, and rebuilds damaged or missing fragments from the other drives; Verify only checks. Read the contents too also reads and checks the data (slower). A running job can be stopped, and the panel follows it until it ends. The same jobs run with `pinion admin heal` and `pinion verify`.
-- **Pools**: on a server with several pools, every pool with its state, layout, data and the progress of a decommission. Decommission moves the pool's keys to the other pools in the background (the Console asks you to type the pool number); Cancel stops it. See [Decommission a pool](/distributed/#decommission-a-pool).
-- **Change the layout**: drives, nodes and pools are set by the command line the server starts with, so the page shows how to add a pool instead of a button.
+- **Pools**: on a server with several pools and on a distributed deployment, every pool with its state, layout, data and the progress of a decommission. Decommission moves the pool's keys to the other pools in the background (the Console asks you to type the pool number); it shows while another pool takes data. Cancel stops it. See [Decommission a pool](/distributed/#decommission-a-pool).
+- **Add nodes**: on a cluster created with `pinion cluster init`, choose how many machines and which drives, and Start:
+  - the panel shows the `pinion join` line and the `docker run` to copy, the machines that joined and whether they answer;
+  - once all of them run, the pool is added and the panel closes;
+  - before you start, it shows about how much space the pool adds and whether it survives a machine stopping.
+  - Clusters started with a hand-written node list get the two commands instead. See [Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment).
+- **Change the layout**: on a single server, drives and pools are set by the command line it starts with, so the page shows how to add a pool.
 
 ## Users and access
 
