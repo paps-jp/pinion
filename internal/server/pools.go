@@ -80,6 +80,16 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 		}
 	}
 	if dep == "" && reg == nil {
+		// Every drive read is empty. With drives that did not answer, this
+		// may be a node of a new pool whose other nodes (and the formatted
+		// pools) are not up yet: wait rather than take the drives for a
+		// fresh deployment of one pool.
+		for i, f := range fmts {
+			if f.Err != nil && len(groupSizes(cfg, len(drives))) > 1 {
+				return nil, nil, fmt.Errorf("%w: %s is unreachable, so it cannot be told whether the deployment is new: %v",
+					erasure.ErrWaitForDrives, drives[i], f.Err)
+			}
+		}
 		return nil, nil, nil // a fresh deployment: one pool of every drive
 	}
 	// Each group belongs to the pool its formatted drives name.
