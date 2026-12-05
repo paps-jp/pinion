@@ -43,7 +43,10 @@ func runNodes(t *testing.T, ctx context.Context, addrs, eps []string, groups []i
 	for i, addr := range addrs {
 		var ln net.Listener
 		var err error
-		for try := 0; try < 50; try++ {
+		if v, ok := reserved.LoadAndDelete(addr); ok {
+			ln = v.(net.Listener)
+		}
+		for try := 0; ln == nil && try < 50; try++ {
 			if ln, err = net.Listen("tcp", addr); err == nil {
 				break
 			}
@@ -94,6 +97,11 @@ func stopNodes(nodes []*testNode) {
 	}
 }
 
+// reserved holds the listeners of freeAddrs (address -> net.Listener) until
+// runNodes serves on them. Closing them in between let the nodes already
+// running take such a port as the source of a connection.
+var reserved sync.Map
+
 // freeAddrs reserves n loopback addresses.
 func freeAddrs(t *testing.T, n int) []string {
 	var out []string
@@ -102,8 +110,14 @@ func freeAddrs(t *testing.T, n int) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, ln.Addr().String())
-		ln.Close()
+		addr := ln.Addr().String()
+		reserved.Store(addr, ln)
+		t.Cleanup(func() {
+			if v, ok := reserved.LoadAndDelete(addr); ok {
+				v.(net.Listener).Close()
+			}
+		})
+		out = append(out, addr)
 	}
 	return out
 }

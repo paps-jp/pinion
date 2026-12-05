@@ -22,7 +22,7 @@ import (
 
 const (
 	// DefaultImage is the published Pinion image.
-	DefaultImage = "ghcr.io/paps-jp/pinion:v1.0.0-rc.15"
+	DefaultImage = "ghcr.io/paps-jp/pinion:v1.0.0-rc.16"
 	// DefaultUser and DefaultPassword are the root credentials used unless
 	// WithUsername / WithPassword override them.
 	DefaultUser     = "pinionadmin"
