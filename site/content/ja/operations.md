@@ -95,7 +95,7 @@ readinessProbe:
     scheme: HTTPS
 ```
 
-このリポジトリの Docker イメージには、`pinion wait --timeout 2s http://127.0.0.1:9000` を使う `HEALTHCHECK` が入っています。スクリプトから起動を待つときも `pinion wait URL` が使えます。
+このリポジトリの Docker イメージには、`pinion --insecure wait --timeout 2s local`（サーバーが自分自身に向ける別名）を使う `HEALTHCHECK` が入っています。スクリプトから起動を待つときも `pinion wait URL` が使えます。
 
 ## メトリクス（Prometheus）
 

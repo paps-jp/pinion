@@ -19,6 +19,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 // A new pool's nodes join with `pinion join TOKEN`: the token comes from a
@@ -307,12 +309,17 @@ func JoinCommand(token string) string { return "pinion join " + token }
 
 // DockerJoin is the `docker run` of a new node with token: the cluster
 // directory goes to a named volume so that the container can be recreated,
-// and the drives are mounted at the same paths.
+// and the drives are mounted at the same paths. The image is the version of
+// this build, which is the cluster's: release candidates have no "latest"
+// tag, and a new node runs the version of the nodes it joins.
 func DockerJoin(token string, drives []string) string {
 	out := []string{"docker run -d --name pinion --restart unless-stopped --network host --user 0:0 -v pinion:/home/nonroot/.pinion"}
 	for _, d := range drives {
 		out = append(out, "-v "+d+":"+d)
 	}
-	out = append(out, "ghcr.io/paps-jp/pinion join "+token)
+	out = append(out, DockerImage+":"+version.Version+" join "+token)
 	return strings.Join(out, " ")
 }
+
+// DockerImage is the published container image, without a tag.
+const DockerImage = "ghcr.io/paps-jp/pinion"

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,13 +170,14 @@ func localURL(addr string) string {
 }
 
 // registerLocalAlias points the "local" alias at this server unless the user
-// already uses that name for a different URL.
-func (a *App) registerLocalAlias(url, user, pass, caFile string) (bool, error) {
+// already uses that name for a different URL. An alias at one of replaces
+// (earlier URLs of this server) is updated.
+func (a *App) registerLocalAlias(url, user, pass, caFile string, replaces ...string) (bool, error) {
 	cf, err := a.loadConfig()
 	if err != nil {
 		return false, err
 	}
-	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url {
+	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url && !slices.Contains(replaces, cur.URL) {
 		return false, nil
 	}
 	cf.Aliases["local"] = Alias{URL: url, AccessKey: user, SecretKey: pass, CAFile: caFile}
@@ -459,13 +461,21 @@ func runServer(a *App, args []string) error {
 	// replay.
 	defer inst.Close()
 	gate.Ready(inst.Handler)
-	url := localURL(ln.Addr().String())
+	loopback := localURL(ln.Addr().String())
+	url := loopback
 	if tlsCfg != nil {
 		url = "https" + strings.TrimPrefix(url, "http")
 	}
+	if cdir != nil && caFile == cdir.CAFile() && ccfg.Self != "" {
+		// The cluster certificate names the node's advertised address, not
+		// 127.0.0.1.
+		url = ccfg.Self
+	}
 	aliasSet := false
 	if !*noAlias {
-		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile); err != nil {
+		// The alias this server registered under another scheme or address
+		// (before TLS or the cluster certificate) is replaced.
+		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile, loopback, "https"+strings.TrimPrefix(loopback, "http")); err != nil {
 			log.Warn("could not register the \"local\" alias", "err", err)
 		}
 	}

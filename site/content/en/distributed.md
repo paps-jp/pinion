@@ -293,7 +293,7 @@ Each new machine needs one command.
 
    or with Docker:
 
-     docker run -d --name pinion --restart unless-stopped --network host --user 0:0 -v pinion:/home/nonroot/.pinion -v /data1:/data1 ... ghcr.io/paps-jp/pinion join pinion-join-eyJ1Ijoi...
+     docker run -d --name pinion --restart unless-stopped --network host --user 0:0 -v pinion:/home/nonroot/.pinion -v /data1:/data1 ... ghcr.io/paps-jp/pinion:{{version}} join pinion-join-eyJ1Ijoi...
 
    Joined: 0 of 2
    ```
@@ -307,6 +307,7 @@ Each new machine needs one command.
    - It asks any node of the cluster to join, then runs the server, which waits.
    - The drives are the paths the existing nodes use; give others with `--drives /mnt/disk{1...4}` (as many as the existing nodes have). They must be empty.
    - The machine's address is the one its request comes from; behind NAT or on another interface, give `--advertise https://HOST:9000`. `--address :9000` changes the port.
+   - On a Docker network other than `--network host` (Docker Compose, for example), give the container's name: `... join pinion-join-... --advertise https://node5:9000`. A container's address may change when it restarts; its name does not.
    - From then on, `pinion server` alone starts it. The Docker line keeps the same membership when the container is recreated.
 
 3. Once all the machines joined, the cluster adds them as a pool by itself:

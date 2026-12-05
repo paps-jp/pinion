@@ -293,7 +293,7 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
 
    or with Docker:
 
-     docker run -d --name pinion --restart unless-stopped --network host --user 0:0 -v pinion:/home/nonroot/.pinion -v /data1:/data1 ... ghcr.io/paps-jp/pinion join pinion-join-eyJ1Ijoi...
+     docker run -d --name pinion --restart unless-stopped --network host --user 0:0 -v pinion:/home/nonroot/.pinion -v /data1:/data1 ... ghcr.io/paps-jp/pinion:{{version}} join pinion-join-eyJ1Ijoi...
 
    Joined: 0 of 2
    ```
@@ -307,6 +307,7 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
    - クラスタのどれか 1 台に問い合わせて参加し、そのままサーバーを起動して待ちます。
    - ドライブは、今のノードと同じパスを使います。別のパスにするときは `--drives /mnt/disk{1...4}` を付けます。ドライブの数は、今のノードと同じにします。ドライブは空でなければなりません。
    - マシンのアドレスは、クラスタから見えた送信元のアドレスを使います。NAT の内側にあるなど別のアドレスで呼んでほしいときは、`--advertise https://HOST:9000` を付けます。ポートは `--address :9000` で変えられます。
+   - `--network host` 以外の Docker のネットワーク（Docker Compose など）では、コンテナの名前を指定します（`... join pinion-join-... --advertise https://node5:9000`）。コンテナのアドレスは再起動で変わることがありますが、名前は変わりません。
    - 次からは `pinion server` だけで起動します。Docker の例は、コンテナを作り直しても同じ参加を続けます。
 
 3. 決めた台数がそろうと、クラスタが自動で新しいプールとして足します。

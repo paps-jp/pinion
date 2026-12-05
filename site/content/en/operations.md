@@ -95,7 +95,7 @@ readinessProbe:
     scheme: HTTPS
 ```
 
-The Docker image of this repository has a `HEALTHCHECK` that runs `pinion wait --timeout 2s http://127.0.0.1:9000`. Scripts can wait for a server the same way with `pinion wait URL`.
+The Docker image of this repository has a `HEALTHCHECK` that runs `pinion --insecure wait --timeout 2s local` (the alias the server points at itself). Scripts can wait for a server the same way with `pinion wait URL`.
 
 ## Metrics (Prometheus)
 

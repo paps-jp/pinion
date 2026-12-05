@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The `docker run` that `pinion cluster add` and the Console print for a new machine names the image of the cluster's version (`ghcr.io/paps-jp/pinion:v1.0.0-rc.14`). It named the image without a tag, `latest`, which release candidates do not publish, so the line failed to pull.
+- The container image's health check runs `pinion --insecure wait local`: the alias the server points at itself, with its scheme, port and address. It asked `http://127.0.0.1:9000`, so a container with TLS, a cluster certificate (every node of `pinion cluster init` and `pinion join`) or another `--address` port stayed unhealthy and logged a TLS handshake error every few seconds.
+- With a cluster certificate, the `local` alias points at the node's advertised address (`https://node1:9000`) instead of `https://127.0.0.1:9000`, which the certificate does not name: `pinion cluster status local` and the other commands on a node failed with a certificate error. A `local` alias the server registered at its loopback address is updated.
+- `pinion wait ALIAS` trusts the alias's CA (`alias set --ca`), as the other commands do.
+- Documentation: on a Docker network other than the host's, a new machine joins with `--advertise https://CONTAINER-NAME:9000`, because a container's address may change when it restarts.
+
 ## v1.0.0-rc.14
 
 - Console: the Users page is now Users & access, with tabs for users, groups, policies and access keys (service accounts). Administrators can change a user's policies and groups, give a user a new secret key, create, edit, disable and delete groups, write their own policies in a JSON editor (built-in policies can be viewed and copied as a new one), and create access keys for any user with an optional expiry date and a narrowing policy. Users who are not administrators see their own access keys and can create and delete them. The Console forwards these requests to the admin API signed with the signed-in user's key, so the permissions are the same as with `pinion admin`.

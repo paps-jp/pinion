@@ -378,6 +378,14 @@ func TestCLITLSDoctorApply(t *testing.T) {
 	if code, _, errs := run(t, env, "wait", "--ca", ca, "--timeout", "5s", url); code != 0 {
 		t.Fatalf("wait --ca: %s", errs)
 	}
+	// An alias's CA is trusted by wait (the image's health check waits on the
+	// "local" alias).
+	if code, _, errs := run(t, env, "alias", "set", "tl", url, devUser, devPassword, "--ca", ca); code != 0 {
+		t.Fatalf("alias set: %s", errs)
+	}
+	if code, _, errs := run(t, env, "wait", "--timeout", "5s", "tl"); code != 0 {
+		t.Fatalf("wait ALIAS with the alias's CA: %s", errs)
+	}
 
 	// doctor
 	_, out, errs := run(t, env, "--insecure", "doctor", "t", "--data-dir", t.TempDir(), "-o", "json")

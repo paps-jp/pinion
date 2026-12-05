@@ -24,8 +24,11 @@ COPY --from=build --chown=65532:65532 /out/config /home/nonroot/.pinion
 ENV PINION_CONFIG_DIR=/home/nonroot/.pinion
 VOLUME ["/data"]
 EXPOSE 9000 9001
+# The server points the "local" alias at itself (scheme, port and address), so
+# the check follows TLS and --address. It only asks this container's own
+# server, hence --insecure.
 HEALTHCHECK --interval=5s --timeout=3s --start-period=2s \
-  CMD ["/usr/bin/pinion", "wait", "--timeout", "2s", "http://127.0.0.1:9000"]
+  CMD ["/usr/bin/pinion", "--insecure", "wait", "--timeout", "2s", "local"]
 # Same shape as the MinIO image: `docker run ... server /data`.
 ENTRYPOINT ["/usr/bin/pinion"]
 CMD ["server", "/data"]
