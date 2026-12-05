@@ -116,19 +116,28 @@ func (in *Instance) AddPool(ctx context.Context, urls []string) error {
 		if pf.DeploymentID != reg.DeploymentID {
 			return fmt.Errorf("%w: the drives belong to deployment %s, this one is %s", errPoolInput, pf.DeploymentID, reg.DeploymentID)
 		}
-		reg.Pools = append(reg.Pools, erasure.PoolEntry{Index: next, Anchor: pf.Layout.Sets[0][0], Drives: len(urls), SetSize: setSize,
-			Parity: pf.Layout.Parity, State: erasure.PoolAdding, Added: time.Now().UTC(), Endpoints: urls})
-		entry = &reg.Pools[len(reg.Pools)-1]
+		added := erasure.PoolEntry{Index: next, Anchor: pf.Layout.Sets[0][0], Drives: len(urls), SetSize: setSize,
+			Parity: pf.Layout.Parity, State: erasure.PoolAdding, Added: time.Now().UTC(), Endpoints: urls}
+		entry = &added
 		if err := erasure.SetFormatVersion(ctx, all, erasure.FormatPools); err != nil {
 			return err
 		}
-		if err := erasure.WriteRegistry(ctx, all, reg); err != nil {
+		err = in.poolMgr().mutate(ctx, all, func(r *erasure.Registry) error {
+			for i := range r.Pools { // record the endpoints of every pool
+				if e := reg.Entry(r.Pools[i].Index); e != nil && len(r.Pools[i].Endpoints) == 0 {
+					r.Pools[i].Endpoints = e.Endpoints
+				}
+			}
+			r.Pools = append(r.Pools, added)
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 		in.log().Info("pool formatted; the nodes are opening it", "pool", next, "drives", len(urls), "setSize", setSize, "parity", pf.Layout.Parity)
 	}
 	index := entry.Index
-	if err := in.reloadPools(ctx); err != nil {
+	if err := in.reloadPools(ctx, true); err != nil {
 		return err
 	}
 	cl.announcePools(ctx, cl.rev.Load())
@@ -136,16 +145,16 @@ func (in *Instance) AddPool(ctx context.Context, urls []string) error {
 		return fmt.Errorf("%w: pool %d is formatted but %v; run the same addition again to finish it", errPoolState, index, err)
 	}
 	// Step 2: every node has the pool; it takes new keys from now on.
-	if reg, err = in.currentRegistry(ctx); err != nil {
+	err = in.poolMgr().mutate(ctx, all, func(r *erasure.Registry) error {
+		if e := r.Entry(index); e != nil {
+			e.State = erasure.PoolActive
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	if e := reg.Entry(index); e != nil {
-		e.State = erasure.PoolActive
-	}
-	if err := erasure.WriteRegistry(ctx, all, reg); err != nil {
-		return err
-	}
-	if err := in.reloadPools(ctx); err != nil {
+	if err := in.reloadPools(ctx, true); err != nil {
 		return err
 	}
 	cl.announcePools(ctx, cl.rev.Load())
@@ -203,7 +212,7 @@ func (in *Instance) currentRegistry(ctx context.Context) (*erasure.Registry, err
 
 // reloadPools reads pools.json and opens the pools this node does not run
 // yet, and takes the states of the others (adding, active).
-func (in *Instance) reloadPools(ctx context.Context) error {
+func (in *Instance) reloadPools(ctx context.Context, force bool) error {
 	cl := in.cluster
 	if cl == nil {
 		return nil
@@ -214,9 +223,10 @@ func (in *Instance) reloadPools(ctx context.Context) error {
 	if err != nil || reg == nil {
 		return err
 	}
-	if reg.Revision <= cl.rev.Load() {
+	if reg.Revision <= cl.rev.Load() && !force {
 		return nil
 	}
+	cl.applyLocks(reg)
 	layer := in.Layer
 	present := map[int]int{}
 	for p := 0; p < layer.Pools(); p++ {
@@ -260,6 +270,15 @@ func (in *Instance) reloadPools(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 	cl.rev.Store(reg.Revision)
+	drop := map[string]bool{}
+	for _, e := range reg.Pools {
+		if e.State == erasure.PoolDecommissioned {
+			for _, u := range e.Endpoints {
+				drop[u] = true
+			}
+		}
+	}
+	cl.saveTopologyWithout(drop) // cluster.json: a restart leaves decommissioned pools out
 	return nil
 }
 
@@ -341,7 +360,7 @@ func (in *Instance) openAddedPool(ctx context.Context, e erasure.PoolEntry) erro
 func (c *cluster) reloadPools(in *Instance) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := in.reloadPools(ctx); err != nil {
+	if err := in.reloadPools(ctx, false); err != nil {
 		c.log.Warn("could not open the pools added to the deployment; retrying", "err", err)
 	}
 }

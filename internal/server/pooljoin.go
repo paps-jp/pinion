@@ -499,13 +499,32 @@ func (c *cluster) localDrivePaths() []string {
 
 // saveTopology records the endpoint list and the pool groups in
 // cluster.json, so that `pinion server` starts with every pool.
-func (c *cluster) saveTopology() {
+func (c *cluster) saveTopology() { c.saveTopologyWithout(nil) }
+
+// saveTopologyWithout records the endpoint list without the drives in drop
+// (the pools that are decommissioned: the nodes start without them).
+func (c *cluster) saveTopologyWithout(drop map[string]bool) {
 	if c.dir == nil {
 		return
 	}
 	v := c.view()
-	if err := c.dir.SaveTopology(v.list, v.groups); err != nil {
-		c.log.Warn("could not update cluster.json with the new pool", "err", err)
+	var list []string
+	var groups []int
+	at := 0
+	for _, g := range v.groups {
+		if at+g > len(v.list) {
+			break
+		}
+		part := v.list[at : at+g]
+		at += g
+		if len(part) > 0 && drop[part[0]] {
+			continue
+		}
+		list = append(list, part...)
+		groups = append(groups, g)
+	}
+	if err := c.dir.SaveTopology(list, groups); err != nil {
+		c.log.Warn("could not update cluster.json with the pools", "err", err)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,6 +24,14 @@ import (
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/server"
 )
+
+// testLog discards the server logs unless PINION_TEST_LOG=1.
+func testLog() *slog.Logger {
+	if os.Getenv("PINION_TEST_LOG") == "1" {
+		return slog.New(slog.NewTextHandler(os.Stderr, nil))
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
 // runNodes starts one node per address with the same endpoint list and
 // drive groups (the arguments of each pool), in parallel.
@@ -53,7 +62,7 @@ func runNodes(t *testing.T, ctx context.Context, addrs, eps []string, groups []i
 			defer wg.Done()
 			inst, err := server.New(ctx, server.Config{Drives: eps, DriveGroups: groups, Address: addr, Gate: gate,
 				RootUser: rootUser, RootPassword: rootPass, Region: "us-east-1",
-				Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+				Log: testLog()})
 			if err != nil {
 				errs[i] = err
 				return
@@ -428,9 +437,108 @@ func TestDistributedPoolExpansion(t *testing.T) {
 			t.Fatalf("new/%d after the restart differs", i)
 		}
 	}
-	// Decommissioning is not supported in a distributed deployment yet.
-	adm, _ = client.New(nodes[1].url, rootUser, rootPass, "us-east-1")
-	if err := adm.Admin(ctx, http.MethodPost, "/pools/0/decommission", nil, nil, nil); err == nil {
-		t.Fatal("decommission of a distributed pool was accepted")
+}
+
+// The first pool of a distributed deployment is decommissioned: its data
+// moves to the other pool, the lock service and the metadata group move to
+// the other nodes, and the remaining nodes run without the old ones.
+func TestDistributedDecommission(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := filepath.ToSlash(t.TempDir())
+	addrs := freeAddrs(t, 4)
+	pool0 := append(nodeDrives(base, addrs[0], 1, 2), nodeDrives(base, addrs[1], 2, 2)...)
+	pool1 := append(nodeDrives(base, addrs[2], 3, 2), nodeDrives(base, addrs[3], 4, 2)...)
+	nodes := runNodes(t, ctx, addrs[:2], pool0, []int{4})
+	defer func() { stopNodes(nodes) }()
+	c0 := s3c(nodes[0].url, rootUser, rootPass)
+	if _, err := c0.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("move")}); err != nil {
+		t.Fatal(err)
+	}
+	body := func(i int) []byte { return bytes.Repeat([]byte(fmt.Sprintf("object %d ", i)), 3000) }
+	for i := 0; i < 30; i++ {
+		if _, err := c0.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("move"), Key: aws.String(fmt.Sprintf("k/%d", i)),
+			Body: bytes.NewReader(body(i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopNodes(nodes)
+	eps := append(append([]string(nil), pool0...), pool1...)
+	nodes = runNodes(t, ctx, addrs, eps, []int{4, 4})
+
+	// Decommission pool 0 through a node of pool 1 (forwarded to the
+	// metadata leader).
+	adm, _ := client.New(nodes[2].url, rootUser, rootPass, "us-east-1")
+	if err := adm.Admin(ctx, http.MethodPost, "/pools/0/decommission", nil, nil, nil); err != nil {
+		t.Fatalf("decommission: %v", err)
+	}
+	// Writes go on meanwhile.
+	for i := 30; i < 40; i++ {
+		if _, err := s3c(nodes[i%4].url, rootUser, rootPass).PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("move"),
+			Key: aws.String(fmt.Sprintf("k/%d", i)), Body: bytes.NewReader(body(i))}); err != nil {
+			t.Fatalf("put during the decommission: %v", err)
+		}
+	}
+	var ps struct {
+		Pools []struct {
+			Index   int    `json:"index"`
+			State   string `json:"state"`
+			Objects int64  `json:"objects"`
+		} `json:"pools"`
+	}
+	for deadline := time.Now().Add(90 * time.Second); ; {
+		if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
+			t.Fatal(err)
+		}
+		if len(ps.Pools) == 2 && ps.Pools[0].State == "decommissioned" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pools: %+v", ps.Pools)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// The nodes of pool 0 leave the metadata group.
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		members := 0
+		for _, st := range nodes[2].inst.Nodes() {
+			if st.Raft != "" {
+				members++
+			}
+		}
+		if members == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("members: %+v", nodes[2].inst.Nodes())
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	// The old nodes stop: the others keep reading, writing and changing IAM.
+	stopNodes(nodes[:2])
+	c3 := s3c(nodes[3].url, rootUser, rootPass)
+	for i := 0; i < 40; i++ {
+		if got := get(t, s3c(nodes[2+i%2].url, rootUser, rootPass), "move", fmt.Sprintf("k/%d", i)); !bytes.Equal(got, body(i)) {
+			t.Fatalf("k/%d after the decommission differs", i)
+		}
+	}
+	if _, err := c3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("move"), Key: aws.String("after"), Body: strings.NewReader("x")}); err != nil {
+		t.Fatalf("write without the old nodes: %v", err)
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/users", nil, map[string]any{"accessKey": "erin", "secretKey": "erin-secret-123",
+		"policies": []string{"readwrite"}}, nil); err != nil {
+		t.Fatalf("IAM change without the old nodes: %v", err)
+	}
+
+	// They restart without pool 0.
+	stopNodes(nodes[2:])
+	nodes = runNodes(t, ctx, addrs[2:], pool1, []int{4})
+	if got := get(t, s3c(nodes[0].url, rootUser, rootPass), "move", "k/17"); !bytes.Equal(got, body(17)) {
+		t.Fatal("k/17 after the restart differs")
+	}
+	l, err := s3c(nodes[1].url, rootUser, rootPass).ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String("move")})
+	if err != nil || len(l.Contents) != 41 {
+		t.Fatalf("listing after the restart: %d objects, %v", len(l.Contents), err)
 	}
 }

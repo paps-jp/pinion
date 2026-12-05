@@ -376,9 +376,10 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	lay.erasure = info
 	if cl != nil {
 		cl.rev.Store(reg.Revision)
+		cl.applyLocks(reg)
 	}
 	lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: log, roots: lay.roots, runs: runs, cancel: map[int]context.CancelFunc{},
-		distributed: cl != nil}
+		distributed: cl != nil, cl: cl}
 	return nil
 }
 
@@ -404,9 +405,10 @@ type poolManager struct {
 	cancel map[int]context.CancelFunc // running decommissions by pool index
 	base   context.Context
 	wg     sync.WaitGroup
-	// distributed pools cannot be decommissioned yet: the other nodes would
-	// keep placing new keys on the draining pool.
+	// distributed is set in a distributed deployment, where the metadata
+	// leader writes pools.json and runs the decommissions (cl).
 	distributed bool
+	cl          *cluster
 }
 
 // PoolStatus is one pool in the admin API.
@@ -480,13 +482,24 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 
 // save writes pools.json (m.mu held).
 func (m *poolManager) saveLocked(ctx context.Context) error {
-	return erasure.WriteRegistry(ctx, m.drives, m.reg)
+	if err := erasure.WriteRegistry(ctx, m.drives, m.reg); err != nil {
+		return err
+	}
+	if m.cl != nil {
+		m.cl.rev.Store(m.reg.Revision) // peers catch up from the revision this node reports
+	}
+	return nil
 }
 
 // start resumes the decommissions recorded in pools.json.
 func (m *poolManager) start(ctx context.Context) {
 	m.mu.Lock()
 	m.base = ctx
+	if m.cl != nil {
+		m.mu.Unlock()
+		go m.leadDecommissions(ctx) // the metadata leader runs them
+		return
+	}
 	var resume []int
 	for _, e := range m.reg.Pools {
 		if e.State == erasure.PoolDecommissioning && m.position(e.Index) >= 0 {
@@ -502,9 +515,6 @@ func (m *poolManager) start(ctx context.Context) {
 
 // Decommission starts draining pool index.
 func (m *poolManager) Decommission(ctx context.Context, index int) error {
-	if m.distributed {
-		return fmt.Errorf("%w: decommissioning a pool of a distributed deployment is not supported yet", errPoolState)
-	}
 	m.mu.Lock()
 	e := m.reg.Entry(index)
 	if e == nil || m.position(index) < 0 {
@@ -539,8 +549,45 @@ func (m *poolManager) Decommission(ctx context.Context, index int) error {
 		return err
 	}
 	m.mu.Unlock()
+	m.announce(ctx) // the other nodes stop placing keys on the pool
 	m.log.Info("pool decommission started", "pool", index)
 	m.run(index)
+	return nil
+}
+
+// announce tells the other nodes of a distributed deployment that
+// pools.json changed.
+func (m *poolManager) announce(ctx context.Context) {
+	if m.cl != nil {
+		m.cl.announcePools(ctx, m.cl.rev.Load())
+	}
+}
+
+// mutate changes pools.json under the manager's lock and writes it to
+// drives (nil: the drives of every pool). Entries may be appended: the
+// runs follow them.
+func (m *poolManager) mutate(ctx context.Context, drives []drive.Drive, fn func(reg *erasure.Registry) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	anchors := make([]string, len(m.runs))
+	for i, r := range m.runs {
+		anchors[i] = r.entry.Anchor
+	}
+	if err := fn(m.reg); err != nil {
+		return err
+	}
+	for i := range m.runs {
+		m.runs[i].entry = regByAnchor(m.reg, anchors[i])
+	}
+	if drives == nil {
+		drives = m.drives
+	}
+	if err := erasure.WriteRegistry(ctx, drives, m.reg); err != nil {
+		return err
+	}
+	if m.cl != nil {
+		m.cl.rev.Store(m.reg.Revision)
+	}
 	return nil
 }
 
@@ -562,7 +609,11 @@ func (m *poolManager) Cancel(ctx context.Context, index int) error {
 		m.layer.SetDraining(p, false)
 	}
 	m.log.Info("pool decommission canceled", "pool", index)
-	return m.saveLocked(ctx)
+	if err := m.saveLocked(ctx); err != nil {
+		return err
+	}
+	go m.announce(context.Background())
+	return nil
 }
 
 var (
@@ -578,13 +629,15 @@ type poolsAdmin struct {
 
 func (p poolsAdmin) Status(ctx context.Context) any { return p.m.Status(ctx) }
 func (p poolsAdmin) Decommission(ctx context.Context, index int) error {
-	return p.m.Decommission(ctx, index)
+	return p.in.poolOp(ctx, poolOp{Op: "decommission", Index: index})
 }
-func (p poolsAdmin) Cancel(ctx context.Context, index int) error { return p.m.Cancel(ctx, index) }
+func (p poolsAdmin) Cancel(ctx context.Context, index int) error {
+	return p.in.poolOp(ctx, poolOp{Op: "cancel", Index: index})
+}
 
 // Add adds a pool to a running distributed deployment.
 func (p poolsAdmin) Add(ctx context.Context, endpoints []string) error {
-	return p.in.AddPool(ctx, endpoints)
+	return p.in.poolOp(ctx, poolOp{Op: "add", Endpoints: endpoints})
 }
 
 // run drains pool index in the background.
@@ -636,6 +689,11 @@ func (m *poolManager) run(index int) {
 		m.mu.Unlock()
 		if err != nil {
 			m.log.Error("save pools.json", "err", err)
+		}
+		if m.cl != nil {
+			m.log.Info("pool decommissioned", "pool", index, "moved", pr.Moved, "bytes", pr.Bytes)
+			m.finishDistributed(ctx, index)
+			return
 		}
 		m.handOverState(index)
 		m.log.Info("pool decommissioned: remove its drives from the command line and restart",

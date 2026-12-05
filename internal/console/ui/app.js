@@ -163,6 +163,8 @@ const I18N = {
     "cl.grow": "構成を変える", "cl.growDesc": "ドライブ、ノード、プールの構成は、起動するときのコマンドラインで決まります。変えるときは、サーバーを止めて新しい構成で起動します。",
     "cl.growPool": "1 台のサーバーにドライブを足すときは、今のドライブの後ろに新しいプールとして並べます。", "cl.growDocs": "手順の詳細：", "cl.docs": "分散構成のドキュメント",
     "cl.pool.adding": "追加中",
+    "cl.decomDone": "撤去が終わりました。このプールのドライブをコマンドラインから外して、再起動してください。",
+    "cl.decomDoneNodes": "撤去が終わりました。このプールだけを持つマシンはクラスタから外れたので、止めてかまいません。ほかのノードは、次の起動からこのプールなしで動きます（ノードの一覧を手で書いて起動している場合は、その一覧から外してください）。",
     "add.title": "ノードを追加", "add.desc": "新しいマシンを置いて、ここに出る 1 行を実行するだけで、新しいプールとして加わります。決めた台数がそろうと、自動で使い始めます。今あるデータは動かしません。",
     "add.nodes": "新しいマシンの台数", "add.nodesHint": "2 台以上にすると、1 台が止まっても読み書きを続けられます。",
     "add.drives": "各マシンのドライブ", "add.drivesHint": "新しいマシンで使うディレクトリです。今のノードと同じパスを使います（各マシンで変えることもできます）。",
@@ -343,6 +345,8 @@ const I18N = {
     "cl.grow": "Change the layout", "cl.growDesc": "Drives, nodes and pools are set by the command line the server starts with. To change them, stop the server and start it with the new layout.",
     "cl.growPool": "To add drives to a single server, list them as a new pool after the existing drives.", "cl.growDocs": "Details:", "cl.docs": "distributed setup documentation",
     "cl.pool.adding": "adding",
+    "cl.decomDone": "Decommissioned. Remove the pool's drives from the command line and restart.",
+    "cl.decomDoneNodes": "Decommissioned. The machines that held only this pool left the cluster and can be turned off; the other nodes start without the pool from now on (if they start with a hand-written node list, remove the pool from it).",
     "add.title": "Add nodes", "add.desc": "Set up new machines and run the one line shown here on each: they join as a new pool, which is used once all of them are up. Existing data stays where it is.",
     "add.nodes": "New machines", "add.nodesHint": "With 2 or more, the pool keeps working when one machine stops.",
     "add.drives": "Drives of each machine", "add.drivesHint": "The directories the new machines use: the same paths as this node (each machine can use others).",
@@ -1092,7 +1096,8 @@ async function viewCluster(main) {
         h("td", {}, h("span", { class: "badge" + (p.state === "active" ? " on" : " warn") }, t("cl.pool." + p.state)), p.present ? "" : h("span", { class: "badge" }, t("cl.absent"))),
         h("td", { class: "nowrap" }, t("cl.poolShape", { d: p.drives, s: p.setSize, p: p.parity })),
         h("td", { class: "num nowrap" }, (p.objects || 0).toLocaleString() + " · " + fmtSize(p.bytes || 0)),
-        h("td", {}, progress, d && d.lastError ? h("div", { class: "error small" }, d.lastError) : ""),
+        h("td", {}, progress, d && d.lastError ? h("div", { class: "error small" }, d.lastError) : "",
+          p.state === "decommissioned" ? h("div", { class: "hint" }, t(cl ? "cl.decomDoneNodes" : "cl.decomDone")) : ""),
         h("td", { class: "num" }, p.state === "active" && p.present && active > 1 ? h("button", { class: "danger", onclick: () => {
           if (prompt(t("cl.confirmDecom", { n: p.index })) !== String(p.index)) return;
           act(() => adm("POST", "/pools/" + p.index + "/decommission"), t("cl.decomStarted"));

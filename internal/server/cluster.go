@@ -235,7 +235,7 @@ type cluster struct {
 	rpcT    http.RoundTripper
 	svc     *drive.Service
 	locks   *dlock.Table
-	locker  *dlock.Locker
+	locker  *lockSwitch
 	// pv holds the nodes and drives. Nodes and drives are only appended (a
 	// pool added while the deployment runs), so an index read from an older
 	// view stays valid.
@@ -351,22 +351,15 @@ func newCluster(cfg Config, gate *Gate) (*cluster, error) {
 	}
 	c.pv.Store(v)
 	// The lock service is the nodes of the first pool on every node, also
-	// once pools are added: a lock needs a majority of them.
-	var locks []dlock.Node
-	for i := range c.bootNodes(cfg) {
-		if i == self {
-			locks = append(locks, c.locks)
-		} else {
-			locks = append(locks, dlock.Remote{C: v.clients[i]})
-		}
-	}
-	c.locker = &dlock.Locker{Nodes: locks, OnLost: func(res string) {
-		c.log.Warn("lost the distributed lock quorum while holding a lock", "resource", res)
-	}}
+	// once pools are added (until pools.json names another group, see
+	// locks.go): a lock needs a majority of them.
+	c.locker = &lockSwitch{}
+	c.setLockGroups([][]string{c.bootNodes(cfg)})
 	c.svc = drive.NewService(map[string]drive.Drive{})
 	c.svc.Register(c.srv)
 	c.locks.Register(c.srv)
 	c.registerPeer()
+	c.registerPoolOps()
 	gate.SetRPC(c.srv)
 	return c, nil
 }

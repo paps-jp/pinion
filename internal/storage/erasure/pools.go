@@ -33,6 +33,11 @@ type Registry struct {
 	DeploymentID string      `json:"deploymentId"`
 	Revision     int64       `json:"revision"`
 	Pools        []PoolEntry `json:"pools"`
+	// LockNodes is the lock service of a distributed deployment (node URLs;
+	// empty: the nodes of the first pool). While it moves to other nodes,
+	// LockNodesNext is the new group and a lock needs both.
+	LockNodes     []string `json:"lockNodes,omitempty"`
+	LockNodesNext []string `json:"lockNodesNext,omitempty"`
 }
 
 // PoolEntry describes one pool. Its index never changes, even after other

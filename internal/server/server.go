@@ -207,6 +207,7 @@ type Instance struct {
 	healEvery  time.Duration
 	addMu      sync.Mutex // one pool addition at a time
 	reloadMu   sync.Mutex // serializes reloadPools
+	stopBG     context.CancelFunc
 }
 
 // setList returns the erasure sets of every pool.
@@ -816,7 +817,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			Drives: len(drives), SetSize: setSize, Parity: parity, State: erasure.PoolActive, Endpoints: lay.endpoints}}}
 		lay.layer.SetLocker(cl.locker)
 		lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: cfg.Log, roots: lay.roots,
-			runs: []poolRun{{start: 0, n: len(drives), entry: &reg.Pools[0]}}, cancel: map[int]context.CancelFunc{}, distributed: true}
+			runs: []poolRun{{start: 0, n: len(drives), entry: &reg.Pools[0]}}, cancel: map[int]context.CancelFunc{}, distributed: true, cl: cl}
 		if lay.pools.log == nil {
 			lay.pools.log = slog.New(slog.DiscardHandler)
 		}
@@ -961,6 +962,12 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 
 // Close stops the metadata log (distributed pools) and releases files.
 func (in *Instance) Close() {
+	in.topoMu.Lock()
+	stop := in.stopBG
+	in.topoMu.Unlock()
+	if stop != nil {
+		stop() // the background workers of a node closed in a running process
+	}
 	if in.cluster != nil {
 		in.cluster.close()
 	}
@@ -975,6 +982,10 @@ func (in *Instance) Close() {
 // Start runs the background workers (lifecycle scanner, notification
 // delivery) until ctx is done.
 func (in *Instance) Start(ctx context.Context) {
+	ctx, stop := context.WithCancel(ctx)
+	in.topoMu.Lock()
+	in.stopBG = stop
+	in.topoMu.Unlock()
 	if in.iamRepl != nil {
 		go in.iamRepl.run(ctx)
 	}

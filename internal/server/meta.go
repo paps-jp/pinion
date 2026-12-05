@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -445,8 +446,14 @@ func (c *cluster) changeConfig(ctx context.Context, cf raft.Config) error {
 // turns it into a voter while fewer than five vote. It reports whether it
 // proposed a change.
 func (c *cluster) addListed(ctx context.Context, st raft.Status) bool {
+	var inUse []string
+	if in := c.inst.Load(); in != nil {
+		if m := in.poolMgr(); m != nil && m.cl != nil {
+			inUse = m.nodesInUse() // not the nodes of a decommissioned pool
+		}
+	}
 	for _, n := range c.view().nodes {
-		if st.Config.IsMember(n) {
+		if st.Config.IsMember(n) || inUse != nil && !slices.Contains(inUse, n) {
 			continue
 		}
 		cf := raft.Config{Voters: st.Config.Voters, Learners: append(append([]string(nil), st.Config.Learners...), n)}
