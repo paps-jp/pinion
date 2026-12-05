@@ -408,6 +408,9 @@ func (c *ClusterLayer) drainPass(ctx context.Context, p int, pr *DrainProgress, 
 			} else if n >= 0 {
 				pr.Moved++
 				pr.Bytes += n
+				if err := c.drainRate.wait(ctx, n); err != nil {
+					return found, err
+				}
 			}
 			pr.After = key
 			if err := save(false); err != nil {

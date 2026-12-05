@@ -276,6 +276,9 @@ type cluster struct {
 	// standby is this node's drives while it waits to be added to the
 	// deployment as part of a new pool.
 	standby []string
+	// stateRoot is the directory of the metadata log in a cluster with a
+	// cluster directory (metaDir); the node's own state lives there too.
+	stateRoot string
 	// converted is set on the first node of a cluster made from a server
 	// that ran alone, until that server's configuration is in the metadata.
 	converted atomic.Bool
@@ -796,7 +799,29 @@ func (c *cluster) watch(ctx context.Context, in *Instance) {
 	}
 }
 
-// raftDir is where this node keeps its metadata log: the first local drive.
+// metaDir is where this node keeps its metadata log. In a cluster with a
+// cluster directory it is recorded there on the first start, so that it
+// stays when the node's pools change (a decommissioned first pool, a
+// re-layout); otherwise it is the first local drive.
+func (c *cluster) metaDir() string {
+	if c.dir == nil {
+		return c.raftDir()
+	}
+	if cfg, err := c.dir.Load(); err == nil && cfg.MetaDir != "" {
+		c.stateRoot = cfg.MetaDir
+		return cfg.MetaDir
+	}
+	d := c.raftDir()
+	if err := c.dir.SetMetaDir(d); err != nil {
+		c.log.Warn("cannot record the metadata log directory in the cluster directory", "err", err)
+	}
+	if d != "." {
+		c.stateRoot = d
+	}
+	return d
+}
+
+// raftDir is the default place of the metadata log: the first local drive.
 func (c *cluster) raftDir() string {
 	if r := c.localRoots(); len(r) > 0 {
 		return r[0]

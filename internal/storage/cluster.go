@@ -27,6 +27,10 @@ type ClusterLayer struct {
 
 	cfgMu sync.Mutex // serializes read-modify-write of bucket configs
 
+	// drainRate bounds how fast decommissions move data (bytes per second,
+	// shared by every pool being drained; 0: no bound).
+	drainRate rateLimit
+
 	locker   Locker          // key locks across nodes (nil: in-process)
 	keyLocks [256]sync.Mutex // in-process key locks of a multi-pool layer
 	freeMu   sync.Mutex

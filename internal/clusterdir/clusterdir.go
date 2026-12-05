@@ -70,6 +70,20 @@ type Config struct {
 	// LocalDrives are the paths that server ran with: given to `pinion
 	// server` again, they stand for Pool.
 	LocalDrives []string `json:"localDrives,omitempty"`
+	// MetaDir is the directory that holds this node's metadata log
+	// (.pinion.sys/raft), fixed on the first start: the pools of the node
+	// may change, its log stays.
+	MetaDir string `json:"metaDir,omitempty"`
+}
+
+// SetMetaDir records the directory of this node's metadata log.
+func (d Dir) SetMetaDir(dir string) error {
+	c, err := d.Load()
+	if err != nil {
+		return err
+	}
+	c.MetaDir = dir
+	return d.save(c)
 }
 
 // Dir is a cluster directory.

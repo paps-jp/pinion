@@ -22,16 +22,42 @@ import (
 // them). The other nodes read pools.json when the leader announces a new
 // revision, or when a peer reports one at the next ping.
 
-const mPoolOp = "/pinion.peer.v1.Peer/PoolOp"
+const (
+	mPoolOp = "/pinion.peer.v1.Peer/PoolOp"
+	// mPrepareDrives asks a node to serve its drives of a pool about to be
+	// added (directories on the node's disks), so that the node adding the
+	// pool can format them.
+	mPrepareDrives = "/pinion.peer.v1.Peer/PrepareDrives"
+)
 
 type poolOp struct {
 	Op        string   `json:"op"` // add, decommission, cancel
 	Index     int      `json:"index,omitempty"`
 	Endpoints []string `json:"endpoints,omitempty"`
+	Parity    int      `json:"parity,omitempty"` // add: 0 for the default
 }
 
 // registerPoolOps serves the pool operations forwarded by other nodes.
 func (c *cluster) registerPoolOps() {
+	c.srv.Unary(mPrepareDrives, func(ctx context.Context, b []byte) ([]byte, error) {
+		var urls []string
+		if err := json.Unmarshal(b, &urls); err != nil || len(urls) == 0 {
+			return nil, rpc.Errorf(rpc.InvalidArgument, "expected the drive URLs of the pool")
+		}
+		in := c.inst.Load()
+		if in == nil {
+			// A node waiting to be added serves the drives it was started
+			// with already.
+			if c.servesOwn(urls) {
+				return nil, nil
+			}
+			return nil, rpc.Errorf(rpc.Unavailable, "the node is starting")
+		}
+		if _, err := c.addEndpoints(urls, in.cfg.Fsync); err != nil {
+			return nil, rpc.Errorf(rpc.InvalidArgument, "%v", err)
+		}
+		return nil, nil
+	})
 	c.srv.Unary(mPoolOp, func(ctx context.Context, b []byte) ([]byte, error) {
 		in := c.inst.Load()
 		if in == nil {
@@ -43,6 +69,28 @@ func (c *cluster) registerPoolOps() {
 		}
 		return nil, poolOpStatus(in.runPoolOp(ctx, op))
 	})
+}
+
+// servesOwn reports whether this node serves every drive of its own among
+// urls.
+func (c *cluster) servesOwn(urls []string) bool {
+	if len(c.standby) > 0 {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, u := range urls {
+		base, _, err := endpointBase(u)
+		if err != nil {
+			return false
+		}
+		if base == c.selfURL {
+			if _, ok := c.driveOf[u]; !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // poolOpStatus carries the admin error kinds over the RPC.
@@ -81,7 +129,7 @@ func (in *Instance) runPoolOp(ctx context.Context, op poolOp) error {
 	m := in.poolMgr()
 	switch op.Op {
 	case "add":
-		return in.AddPool(ctx, op.Endpoints)
+		return in.AddPoolParity(ctx, op.Endpoints, op.Parity)
 	case "decommission":
 		return m.Decommission(ctx, op.Index)
 	case "cancel":

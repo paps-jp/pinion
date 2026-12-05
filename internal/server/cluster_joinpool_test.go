@@ -8,8 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
-	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -85,7 +83,7 @@ func startTLSNode(t *testing.T, ctx context.Context, nd *tlsNode) error {
 		Drives: cfg.Pool, DriveGroups: cfg.Groups, Standby: cfg.Drives, Address: nd.ln.Addr().String(), Gate: gate, RPCTLS: ctls,
 		ClusterDir: nd.dir.Path, Bootstrap: cfg.Bootstrap, Converted: cfg.Converted, KMSSecretKey: kms,
 		RootUser: user, RootPassword: pass, Region: "us-east-1",
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log: testLog().With("node", nd.url),
 	})
 	if err != nil {
 		return err

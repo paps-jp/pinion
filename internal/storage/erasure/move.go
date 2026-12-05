@@ -129,6 +129,8 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 			}
 			ec := e
 			v.EC = &ec
+		} else if v.IsInline() {
+			bytes += v.Size // written with the metadata
 		}
 		versions[i] = v
 	}

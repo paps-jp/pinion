@@ -367,6 +367,11 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 			return nil, errors.New("a distributed pool needs the listen address and the RPC gate (internal error)")
 		}
 		var err error
+		if cfg.ClusterDir != "" {
+			// cluster.json may still list pools decommissioned while this
+			// node was down or before it read the last change.
+			cfg.Drives, cfg.DriveGroups = dropDecommissioned(cfg.Drives, cfg.DriveGroups)
+		}
 		if cl, err = newCluster(cfg, cfg.Gate); err != nil {
 			return nil, err
 		}
@@ -381,7 +386,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		if cfg.ClusterDir != "" {
 			boot = raft.Config{Voters: cfg.Bootstrap}
 		}
-		if err := cl.startRaft(cl.raftDir(), boot, cfg.Fsync); err != nil {
+		if err := cl.startRaft(cl.metaDir(), boot, cfg.Fsync); err != nil {
 			return nil, err
 		}
 		if cfg.ClusterDir != "" {
@@ -397,6 +402,11 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		cl.saveTopology() // cluster.json: the pools this node runs with
 	}
 	layer, root := lay.layer, lay.roots[0]
+	if cl != nil && cl.stateRoot != "" {
+		// The node's own state (IAM cache, replication and event queues)
+		// stays with its metadata log when its pools change.
+		root = cl.stateRoot
+	}
 	mirrors := []string{}
 	for _, r := range lay.roots[1:] {
 		mirrors = append(mirrors, filepath.Join(r, ".pinion.sys", "config", "iam.json"))
@@ -573,6 +583,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	adm.KMS = kmsAdmin{keys}
 	if lay.pools != nil {
 		adm.Pools = poolsAdmin{m: lay.pools, in: in}
+		if cl != nil {
+			adm.Relayout = relayoutAdmin{in}
+		}
 	}
 	var apb approval.Backend
 	if cl != nil {
@@ -1036,6 +1049,9 @@ func (in *Instance) Start(ctx context.Context) {
 		if in.cluster.dir != nil {
 			go in.cluster.publishCA(ctx)
 			go in.cluster.formPools(ctx, in)
+		}
+		if in.cluster.raft != nil && in.poolMgr() != nil {
+			go in.leadRelayout(ctx)
 		}
 		if in.cluster.converted.Load() {
 			go in.importServerState(ctx)

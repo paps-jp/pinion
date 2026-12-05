@@ -57,7 +57,14 @@ type PoolEntry struct {
 	// (http(s)://node/path), so that a node can open a pool that was added
 	// while it was down.
 	Endpoints []string `json:"endpoints,omitempty"`
+	// Tier is the kind of storage: "" for the pools that take new objects,
+	// TierCold for slower ones (HDDs) that take the objects a lifecycle
+	// Transition moves there.
+	Tier string `json:"tier,omitempty"`
 }
+
+// TierCold marks a pool for data that is rarely read.
+const TierCold = "cold"
 
 // DecommissionInfo is the progress of a decommission, saved so that it
 // resumes after a restart.

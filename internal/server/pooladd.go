@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/admin"
+	"github.com/paps-jp/pinion/internal/rpc"
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/drive"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
@@ -38,6 +40,12 @@ var poolAddWait = 2 * time.Minute
 
 // AddPool adds the drives urls (http(s)://node/path) as a new pool.
 func (in *Instance) AddPool(ctx context.Context, urls []string) error {
+	return in.AddPoolParity(ctx, urls, 0)
+}
+
+// AddPoolParity is AddPool with the parity of the new pool (0: the server's
+// default for its set size).
+func (in *Instance) AddPoolParity(ctx context.Context, urls []string, parity int) error {
 	cl := in.cluster
 	if cl == nil {
 		return fmt.Errorf("%w: a single server adds a pool when it is restarted with the new drives after the existing ones", errPoolState)
@@ -88,6 +96,9 @@ func (in *Instance) AddPool(ctx context.Context, urls []string) error {
 	if err := cl.checkPeers(ctx); err != nil {
 		return err
 	}
+	if err := cl.prepareDrives(ctx, urls); err != nil {
+		return err
+	}
 	for _, n := range cl.nodesOf(urls) {
 		if !cl.isOnline(n) {
 			return fmt.Errorf("%w: node %s does not answer; start it with the endpoint list of the deployment followed by its drives first", errPoolState, n)
@@ -104,7 +115,9 @@ func (in *Instance) AddPool(ctx context.Context, urls []string) error {
 		for _, e := range reg.Pools {
 			next = max(next, e.Index+1)
 		}
-		parity := in.cfg.Parity
+		if parity == 0 {
+			parity = in.cfg.Parity
+		}
 		if parity == 0 {
 			parity = erasure.DefaultParity(setSize)
 		}
@@ -405,6 +418,30 @@ func (c *cluster) extendFromRegistry(ctx context.Context, cfg Config, drives []d
 }
 
 // nodesOf returns the nodes of the drives urls.
+// prepareDrives has the nodes that are members already serve their drives
+// among urls (new directories on their disks) before the pool is formatted.
+// Nodes waiting to be added serve theirs from the start.
+func (c *cluster) prepareDrives(ctx context.Context, urls []string) error {
+	raw, _ := json.Marshal(urls)
+	for _, n := range c.nodesOf(urls) {
+		if n == c.selfURL {
+			continue
+		}
+		cl := c.clientFor(n)
+		if cl == nil {
+			continue
+		}
+		if _, err := cl.Unary(ctx, mPrepareDrives, raw); err != nil {
+			var e *rpc.Error
+			if errors.As(err, &e) && e.Code == rpc.Unimplemented {
+				continue // an older build: the drive check below reports it
+			}
+			return fmt.Errorf("%w: node %s cannot serve its drives of the new pool: %v", errPoolState, n, err)
+		}
+	}
+	return nil
+}
+
 func (c *cluster) nodesOf(urls []string) []string {
 	var out []string
 	for _, u := range urls {

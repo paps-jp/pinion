@@ -85,6 +85,15 @@ type Handler struct {
 	// PoolRequests asks for the nodes of a new pool, which join with
 	// `pinion join TOKEN` (deployments created with `pinion cluster
 	// init`).
+	// Relayout turns the pools of a distributed deployment into one pool
+	// over every machine (GET/POST/PATCH/DELETE /cluster/relayout).
+	Relayout interface {
+		Status(ctx context.Context) (any, error)
+		Start(ctx context.Context, rate int64, cleanTrash bool, by string) (any, error)
+		SetRate(ctx context.Context, rate int64) error
+		Cancel(ctx context.Context) error
+	}
+
 	PoolRequests interface {
 		Request(ctx context.Context, nodes int, drives []string, by string) (any, error)
 		RequestStatus(ctx context.Context) any // nil: no open request
@@ -369,6 +378,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 			return nil
 		case name == "add":
 			return h.poolRequest(w, r, id)
+		case name == "relayout":
+			return h.relayout(w, r, id)
 		case name == "remove" && m == http.MethodPost:
 			node := r.URL.Query().Get("node")
 			if node == "" {
