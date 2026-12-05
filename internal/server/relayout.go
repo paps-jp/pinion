@@ -128,6 +128,7 @@ func (in *Instance) relayoutPlan(ctx context.Context) (*RelayoutPlan, error) {
 	disks := map[string][]disk{} // node -> its disks, in pool order
 	next := 0
 	usedOn := map[string]int64{}
+	spans := 0 // the machines of the last pool that takes data
 	for _, e := range reg.Pools {
 		next = max(next, e.Index+1)
 		if e.State == erasure.PoolDecommissioned || e.Tier == erasure.TierCold {
@@ -166,12 +167,17 @@ func (in *Instance) relayoutPlan(ctx context.Context) (*RelayoutPlan, error) {
 		if len(poolNodes) == 1 || st.Parity < maxPerNode(e.Endpoints, st.SetSize) {
 			p.AtRisk += st.Bytes
 		}
+		spans = len(poolNodes)
 	}
 	if len(p.Pools) == 0 {
 		p.Problems = append(p.Problems, "no pool takes data")
 	}
 	if len(nodes) < 2 {
 		p.Problems = append(p.Problems, "the data is on one machine; add a machine first (`pinion cluster add`)")
+	} else if len(p.Pools) == 1 && p.AtRisk == 0 && spans == len(nodes) {
+		// The pool already spans every machine: a re-layout would rewrite
+		// all of it into the same shape.
+		p.Problems = append(p.Problems, fmt.Sprintf("pool %d already spans every machine and survives one stopping; nothing to re-lay out (add a machine first)", p.Pools[0]))
 	}
 	// The new pool: a directory on every disk, the machines interleaved.
 	var per []joinedNode

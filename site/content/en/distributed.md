@@ -436,7 +436,7 @@ The Console shows the same under Cluster → Protect across machines, with the s
 - The new pool's drives are directories on the disks the machines use already (`/data1/.pinion-pool2`, ...), the machines interleaved; its parity is the most drives one machine holds in a set.
 - The old pools then drain into it, all at once, so that no object moves twice; S3 keeps serving. When they are empty they are decommissioned. Do not delete the old drive directories (`/data1`): the new pool is inside them.
 - **Writes to the SSDs**: each machine writes its share of the data once (the WRITES column); removing the old shards writes nothing. A consumer SSD rated for a few hundred TBW spends well under 1% of it on a re-layout. `--rate` bounds the speed (the total written stays the same) to keep the drives cool and responsive; `--clean-trash` empties the expired trash first, so that less moves.
-- It refuses when a machine lacks room, and leaves cold pools out ([SSDs and HDDs](#ssds-and-hdds-the-cold-tier)).
+- It refuses when a machine lacks room, or when the data already sits in one pool over every machine (nothing would change but the drives would be rewritten), and leaves cold pools out ([SSDs and HDDs](#ssds-and-hdds-the-cold-tier)).
 - `--cancel` stops it: the data moved so far stays in the new pool and stays readable.
 
 What a machine that stops leaves:

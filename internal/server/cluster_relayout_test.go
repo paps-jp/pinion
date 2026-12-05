@@ -177,6 +177,13 @@ func TestRelayoutOverMachines(t *testing.T) {
 	if st.Plan.AtRisk != 0 {
 		t.Fatalf("data at risk after the re-layout: %d", st.Plan.AtRisk)
 	}
+	// Laid out already: a second re-layout would only rewrite the same pool.
+	if len(st.Plan.Problems) != 1 || !strings.Contains(st.Plan.Problems[0], "nothing to re-lay out") {
+		t.Fatalf("plan after the re-layout: %v", st.Plan.Problems)
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/cluster/relayout", nil, map[string]any{}, nil); err == nil {
+		t.Fatal("a second re-layout started")
+	}
 	check := func(url string) {
 		t.Helper()
 		for i := 0; i < 50; i++ {
