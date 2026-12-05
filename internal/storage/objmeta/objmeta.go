@@ -1,25 +1,135 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Package objmeta holds the per-key metadata model (meta.json v2) and the
+// Package objmeta holds the per-key metadata model (meta.json v2, v3 and v4) and the
 // S3 versioning rules shared by the storage backends: which versions a PUT or
 // DELETE creates and removes, conditional writes, and the in-memory listing
 // index.
 package objmeta
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
-// MetaVersion is the meta.json version written by this build.
-const MetaVersion = 2
+// MetaVersion is the newest meta.json version this build reads. A build
+// writes the oldest version that describes the metadata, so that it stays
+// readable by older builds: version 4 when a version's shard files use a
+// block hash other than SHA-256 (EC.Hash), 3 when a version holds inline
+// data (Version.Inline), and 2 otherwise.
+const MetaVersion = 4
 
-// PartRef is one data file of a version.
+const (
+	// metaVersionPlain is the version written for metadata without inline
+	// data or a newer block hash.
+	metaVersionPlain = 2
+	// metaVersionInline is the version written for metadata with inline
+	// data.
+	metaVersionInline = 3
+)
+
+// Inline data: a small object is stored inside meta.json instead of in a
+// data file, which saves a file, a directory entry and an fsync per drive
+// on writes and a file open on reads.
+const (
+	// InlineSetMax bounds the bytes an inline object stores across all the
+	// drives of a set (an erasure set keeps a full copy on every drive).
+	InlineSetMax = 128 << 10
+	// InlineCap bounds an inline object's size on any set.
+	InlineCap = 32 << 10
+	// InlineFloor is the smallest default limit, for very wide sets.
+	InlineFloor = 4 << 10
+	// InlineKeyMax bounds the inline data of all versions of a key: a new
+	// version that would exceed it is stored in a data file.
+	InlineKeyMax = 1 << 20
+)
+
+// DefaultInlineMax is the default inline limit for a set of the given
+// number of drives: InlineSetMax/drives, between InlineFloor and InlineCap.
+func DefaultInlineMax(drives int) int64 {
+	if drives < 1 {
+		drives = 1
+	}
+	n := int64(InlineSetMax / drives)
+	return min(max(n, InlineFloor), InlineCap)
+}
+
+// InlineLimit resolves a configured limit: 0 is the default for the set,
+// a negative value turns inline data off.
+func InlineLimit(configured int64, drives int) int64 {
+	switch {
+	case configured < 0:
+		return 0
+	case configured == 0:
+		return DefaultInlineMax(drives)
+	}
+	return configured
+}
+
+// ReadInline reads r up to limit bytes. When the whole body fits it returns
+// the body and inline == true. Otherwise it returns a reader that yields the
+// bytes read so far followed by the rest of r.
+func ReadInline(r io.Reader, limit int64) (data []byte, rest io.Reader, inline bool, err error) {
+	if limit <= 0 {
+		return nil, r, false, nil
+	}
+	bp := getInlineBuf(int(limit) + 1)
+	n, err := io.ReadFull(r, *bp)
+	switch {
+	case err == io.EOF || err == io.ErrUnexpectedEOF:
+		data = bytes.Clone((*bp)[:n])
+		inlineBufs.Put(bp)
+		return data, nil, true, nil
+	case err != nil:
+		inlineBufs.Put(bp)
+		return nil, nil, false, err
+	}
+	return nil, &prefixReader{bp: bp, buf: (*bp)[:n], rest: r}, false, nil
+}
+
+// inlineBufs holds the read buffers of ReadInline, so that a PUT does not
+// allocate one for every object.
+var inlineBufs sync.Pool
+
+func getInlineBuf(n int) *[]byte {
+	if bp, ok := inlineBufs.Get().(*[]byte); ok && cap(*bp) >= n {
+		*bp = (*bp)[:n]
+		return bp
+	}
+	b := make([]byte, n)
+	return &b
+}
+
+// prefixReader yields buf, then rest. It returns its buffer to the pool once
+// buf is consumed.
+type prefixReader struct {
+	bp   *[]byte
+	buf  []byte
+	rest io.Reader
+}
+
+func (p *prefixReader) Read(b []byte) (int, error) {
+	if p.bp != nil {
+		n := copy(b, p.buf)
+		p.buf = p.buf[n:]
+		if len(p.buf) == 0 {
+			inlineBufs.Put(p.bp)
+			p.bp, p.buf = nil, nil
+		}
+		return n, nil
+	}
+	return p.rest.Read(b)
+}
+
+// PartRef is one data file of a version. File is empty for inline data.
 type PartRef struct {
 	N    int   `json:"n"`
 	Size int64 `json:"size"` // stored size of File
@@ -31,12 +141,15 @@ type PartRef struct {
 }
 
 // EC describes the erasure coding of a version's data files (erasure sets
-// only). Dist[p] is the shard index stored on the drive at position p.
+// only). Dist[p] is the shard index stored on the drive at position p. Hash
+// names the per-block hash of the shard files: "crc32c", or empty for
+// SHA-256 (files written before CRC-32C; meta.json v4 when set).
 type EC struct {
-	K         int   `json:"k"`
-	M         int   `json:"m"`
-	BlockSize int64 `json:"bs"`
-	Dist      []int `json:"dist"`
+	K         int    `json:"k"`
+	M         int    `json:"m"`
+	BlockSize int64  `json:"bs"`
+	Dist      []int  `json:"dist"`
+	Hash      string `json:"hash,omitempty"`
 }
 
 // Version is one version of a key.
@@ -64,9 +177,46 @@ type Version struct {
 	StoredSize int64               `json:"stored,omitempty"`
 	// Replication status (PENDING, COMPLETED, FAILED, REPLICA).
 	Replication string `json:"repl,omitempty"`
+	// Inline holds the stored bytes of a small single-part version kept in
+	// meta.json (meta.json v3); its one part has no file. InlineCRC is the
+	// CRC-32C of Inline in hex.
+	Inline    []byte `json:"inline,omitempty"`
+	InlineCRC string `json:"inlineCrc,omitempty"`
 }
 
-// Meta is the content of meta.json (v2).
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+// IsInline reports whether the version's data is stored in meta.json.
+func (v *Version) IsInline() bool { return v.InlineCRC != "" }
+
+// SetInline stores data as the version's inline data. The version must have
+// exactly one part; its file name is cleared.
+func (v *Version) SetInline(data []byte) {
+	v.Inline = data
+	v.InlineCRC = fmt.Sprintf("%08x", crc32.Checksum(data, castagnoli))
+	for i := range v.Parts {
+		v.Parts[i].File = ""
+	}
+}
+
+// InlineData returns the inline data after checking its CRC.
+func (v *Version) InlineData() ([]byte, error) {
+	if fmt.Sprintf("%08x", crc32.Checksum(v.Inline, castagnoli)) != v.InlineCRC {
+		return nil, fmt.Errorf("version %s: inline data does not match its checksum", v.VersionID)
+	}
+	return v.Inline, nil
+}
+
+// InlineBytes returns the inline data held by all versions of m.
+func InlineBytes(m *Meta) int64 {
+	var n int64
+	for i := range m.Versions {
+		n += int64(len(m.Versions[i].Inline))
+	}
+	return n
+}
+
+// Meta is the content of meta.json (v2; v3 with inline data; v4 with a newer block hash).
 type Meta struct {
 	V        int       `json:"v"`
 	Key      string    `json:"key"`
@@ -95,7 +245,7 @@ type metaV1 struct {
 	Parts        []PartRef         `json:"parts"`
 }
 
-// Parse decodes meta.json (v1 or v2). where names the file in errors.
+// Parse decodes meta.json (v1 to v4). where names the file in errors.
 func Parse(raw []byte, where string) (*Meta, error) {
 	var probe struct {
 		V int `json:"v"`
@@ -124,10 +274,21 @@ func Parse(raw []byte, where string) (*Meta, error) {
 	return &m, nil
 }
 
-// Marshal encodes m as meta.json v2. The encoding is deterministic, so
-// identical metadata on several drives has identical bytes.
+// Marshal encodes m as meta.json, in the oldest version that describes it
+// (see MetaVersion). The encoding is deterministic, so identical metadata
+// on several drives has identical bytes.
 func Marshal(m *Meta) ([]byte, error) {
-	m.V = MetaVersion
+	m.V = metaVersionPlain
+	for i := range m.Versions {
+		v := &m.Versions[i]
+		if v.EC != nil && v.EC.Hash != "" {
+			m.V = MetaVersion
+			break
+		}
+		if v.IsInline() {
+			m.V = metaVersionInline
+		}
+	}
 	return json.Marshal(m)
 }
 
@@ -358,7 +519,7 @@ func UnreferencedFiles(removed, kept []Version) []string {
 	var out []string
 	for _, v := range removed {
 		for _, p := range v.Parts {
-			if !keep[p.File] {
+			if p.File != "" && !keep[p.File] {
 				out = append(out, p.File)
 			}
 		}

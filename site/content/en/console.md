@@ -50,7 +50,7 @@ When the server has TLS (`--certs-dir`, `PINION_TLS_CERT` and so on), the Consol
 1. Enter an access key and a secret key. Either of these works:
 
    - the root credentials printed at startup (`Root user` and `Password`); generated credentials are also saved in `~/.pinion/credentials.json`;
-   - the keys of an IAM user (created with `pinion admin user add` or on the Console's Users page).
+   - the keys of an IAM user (created with `pinion admin user add` or on the Console's Users & access page).
 
 2. Click Sign in. The bucket list opens.
 
@@ -84,7 +84,7 @@ The Console runs the authorization code flow (with PKCE, state and nonce), verif
 ## Layout
 
 - **App bar**: the logo, an object search box that covers every bucket, a help icon (a link to About this server) and the avatar menu. The menu shows the user name, the role (Admin or User), the language selector and Sign out.
-- **Sidebar**: Buckets, Search, Setup, Protection, Users, Approvals and About this server. Users and Approvals are shown to administrators only; Approvals shows the number of pending requests.
+- **Sidebar**: Buckets, Search, Setup, Protection, Cluster, Users & access, Approvals and About this server. Cluster and Approvals are shown to administrators only; Approvals shows the number of pending requests. Users & access shows other users only to administrators; everyone else sees their own access keys there.
 - **Language**: the first visit follows the browser language (Japanese for `ja`, English otherwise). Switch it in the avatar menu or at the top right of the sign-in page; the choice is saved in the browser.
 - **Dark mode**: follows the operating system (browser) setting automatically. There is no switch in the Console.
 - **Small screens**: on phones the sidebar folds away and opens from the menu button in the app bar.
@@ -107,6 +107,20 @@ The Buckets page lists every bucket with these columns:
 - **Create**: in the Create bucket form at the bottom, enter a name, pick a purpose (template) and click Create. The purposes are the same as in the [setup wizard](#setup-wizard), plus Plain for a bucket without extra settings. Names are 3 to 63 characters of lowercase letters, digits, `.` and `-`, starting and ending with a letter or digit.
 - **Delete**: click Delete on the row. Only empty buckets can be deleted; to delete a bucket with its contents, use `pinion rb --force`.
 
+## Bucket settings
+
+A bucket has two tabs: Objects (below) and Settings. The Settings tab has one panel per setting:
+
+- **Versioning**: Enable, or Suspend (overwrites and deletes then keep no previous version; existing versions stay). A bucket with Object Lock cannot suspend it.
+- **Trash**: enter a number of days (1 to 3650) and click Apply. This enables versioning and adds a rule that removes old versions after that many days. Disable removes the rule; versioning stays enabled (in S3, versioning can only be suspended once it was enabled).
+- **Object Lock**: pick GOVERNANCE (users with `s3:BypassGovernanceRetention` can lift it) or COMPLIANCE (nobody can, root included) and a number of days. The default retention applies to versions written afterwards. On a bucket without Object Lock, this enables it (and versioning) for good; the Console asks first. Remove default retention takes the default away and keeps the locks already set. See [Object Lock](/object-lock/).
+- **Lifecycle rules**: the bucket's own rules, with what each does. Add rule takes a name, a key prefix and any of: delete objects after N days, delete old versions after N days (optionally keeping the newest N), clean up unfinished uploads after N days. A rule with the same name is replaced. Rules with tag or size conditions are shown but are set with `pinion lifecycle set`. The trash rules are managed by the Trash panel.
+- **Replication**: the destinations this bucket is copied to. Add destination picks one of the targets registered on the [Protection](#protection) page, optionally a key prefix and whether deletes are replicated too; it enables versioning. Send existing objects queues what is already in the bucket (`pinion replicate resync`). See [Replication](/replication/).
+- **Quota**: the upper limit on the size of the bucket (see [Bucket quotas](/operations/#bucket-quotas)).
+- **Access (bucket policy)**: the bucket policy as JSON. Write a policy opens an editor (starting from a public-read policy), Make readable by anyone sets one in a click, and Remove policy deletes it.
+
+Every change is an S3 request signed with your key, so a user without the permission (for example `s3:PutBucketObjectLockConfiguration`) gets `AccessDenied`.
+
 ## Work with objects
 
 Click a bucket name to open its objects. Keys are shown as folders split at `/`, and the breadcrumbs at the top take you back up.
@@ -117,7 +131,6 @@ Click a bucket name to open its objects. Keys are shown as folders split at `/`,
 - **Delete**: click Delete on the row. In a bucket with versioning (the trash), this only adds a delete marker and the earlier versions remain.
 - **History**: click History to list the versions of the key (version ID, latest and delete marker badges, size, modification time). You can download an old version or delete a version permanently. Deleting a version cannot be undone.
 - **Search in the bucket**: the search box above the list searches this bucket only, with the same syntax as [Search](#search).
-- **Trash**: in the Trash panel below the list, enter a number of days (1 to 3650) and click Apply. This enables versioning and adds a rule that removes old versions after that many days. Disable removes the rule; versioning stays enabled (in S3, versioning can only be suspended once it was enabled).
 
 Restoring from the trash and rewinding to a point in time are covered in [Protect data](/data-protection/).
 
@@ -164,19 +177,47 @@ The Protection page shows how well this server protects its data, as a level fro
 | 3 | Plus the trash on every bucket and offsite replication. Also protects against mistakes and site outages |
 | 4 | Plus an immutable copy with Object Lock. Also protects against ransomware |
 
-Next steps at the bottom lists what raises the level. Buckets without a trash get an Enable (7 days) button that sets a 7-day trash at once. Other steps (more drives, replication, a configuration backup) are shown as the CLI commands to run.
+Next steps lists what raises the level. Buckets without a trash get an Enable (7 days) button that sets a 7-day trash at once.
+
+Administrators also see two panels:
+
+- **Replication destinations**: the S3 servers buckets can be copied to (another Pinion, MinIO, AWS S3 and so on), with their queue, failures, lag and last error. Register destination takes a name, the endpoint, the destination bucket (which must exist), a key that can write there, and optionally a region and a CA certificate. Which buckets are copied is set in each bucket's Settings. Removing a destination stops the replication of the buckets that use it.
+- **Configuration backup**: download IAM and the settings of every bucket as a file encrypted with a passphrase of at least 12 characters (the same file as `pinion admin backup-config`), or restore one. A restore replaces the current users and policies and creates missing buckets; object data is not part of the backup.
 
 On multi-drive servers the page also shows each drive's state and free space, and the healing counters with the time of the last full check. `pinion status` in the CLI shows the same information.
 
-## Users
+## Cluster
 
-Administrators only. The page lists the IAM users (access key, status, policies) and lets you:
+Administrators only. The page shows how the server stores its data and runs the maintenance jobs:
 
-- **Add**: enter an access key (user name) in Add user, pick one policy and click Create. The secret key is generated and shown on this page only once; use Copy and store it somewhere safe.
-- **Disable or enable**: a disabled user's keys stop working.
-- **Delete**: remove the user.
+- **Nodes**: on a distributed deployment, every node with its state and its role in the metadata group (leader, voter, learner), and the metadata state. Remove member takes a node that will not come back out of the metadata membership (`pinion cluster remove`); the Console asks you to type the node URL first. On a single node, the page says so.
+- **Drives**: every drive with its state and free space.
+- **Heal and verify**: the last job (when it started and ended, how many objects it checked, the counts by result and the objects that were not fine). Start heal checks every object, or one bucket, and rebuilds damaged or missing fragments from the other drives; Verify only checks. Read the contents too also reads and checks the data (slower). A running job can be stopped, and the panel follows it until it ends. The same jobs run with `pinion admin heal` and `pinion verify`.
+- **Pools**: on a server with several pools and on a distributed deployment, every pool with its state, layout, data and the progress of a decommission. Decommission moves the pool's keys to the other pools in the background (the Console asks you to type the pool number); it shows while another pool takes data. Cancel stops it. See [Decommission a pool](/distributed/#decommission-a-pool).
+- **New servers**: the new servers running `pinion join` (no token) on the network, with their address, drives and version. Tick them, enter the code each one shows, and Add as a pool or Add as a witness; the progress then shows under Add nodes. Find by address finds a server that is not listed. With none waiting, the panel shows the command to run on a new server. See [From the Console](/distributed/#from-the-console-new-servers-on-the-network-simplest).
+- **Add nodes**: on a cluster created with `pinion cluster init`, choose how many machines and which drives, and Start:
+  - the panel shows the `pinion join` line and the `docker run` to copy, the machines that joined and whether they answer;
+  - once all of them run, the pool is added and the panel closes;
+  - before you start, it shows about how much space the pool adds and whether it survives a machine stopping.
+  - Clusters started with a hand-written node list get the two commands instead. See [Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment).
+- **Protect across machines**: on a distributed deployment, the data that one machine stopping makes unreadable, and the re-layout into one pool over every machine (`pinion cluster relayout`): the new pool's shape, the space it takes, and what each machine writes to its drives, with a speed limit and the option to empty the expired trash first. Start, change the limit and stop from there; the panel follows the progress. With two machines it offers to add a witness and shows its `pinion join` line. See [Protect data across machines](/distributed/#protect-data-across-machines).
+- **Pool tiers**: Make cold puts a pool in the cold tier (HDDs: new objects go elsewhere, lifecycle Transitions to `COLD` move old ones there); Make standard undoes it. See [SSDs and HDDs](/distributed/#ssds-and-hdds-the-cold-tier).
+- **Add machines**: on a server that runs alone with two drives or more, the `pinion cluster init` line that makes it node 1 of a cluster, and the next steps. On a single server, drives and pools are otherwise set by the command line it starts with.
 
-Groups, policy creation and service accounts are not in the Console; use `pinion admin` in the CLI (see [Users and permissions](/iam/)).
+## Users and access
+
+The Users & access page has four tabs for administrators. Every change is sent to the admin API with your own key, so it needs the same permissions as `pinion admin` (see [Users and permissions](/iam/)).
+
+- **Users**: the IAM users with their status, policies and groups.
+  - **Add user**: enter an access key (user name), tick the policies and groups, and click Create. The secret key is generated and shown only once; use Copy and store it somewhere safe.
+  - **Edit**: change the user's policies and groups.
+  - **New secret**: replace the secret key. The old one stops working at once, and the new one is shown once.
+  - **Disable or enable**: a disabled user's keys stop working. **Delete** removes the user.
+- **Groups**: create a group with its members and policies, edit them, disable it (its policies then grant nothing) or delete it. Deleting a group keeps its users.
+- **Policies**: the built-in and your own policies, with the users and groups that use each. Add policy opens an editor with a JSON template; Edit changes your own policies. A built-in policy can only be viewed, and Copy as new starts a policy from it. A policy still attached to a user or group cannot be deleted; detach it first.
+- **Access keys**: service accounts, further keys that act with their owner's rights. Create one for a user (or root), with an optional name, description, expiry date and a policy that narrows it further; the secret key is shown once. Disable, enable or delete a key at any time.
+
+Users who are not administrators see only the Access keys tab, with their own keys: they can create keys for an app or CI and delete them, without asking an administrator.
 
 ## Approvals
 
@@ -242,7 +283,7 @@ server {
 
 - Uploads from the Console go one file at a time, up to 5 GiB per file (the limit of a single PUT). For larger files or whole folders, use the CLI (`pinion cp --recursive`, which switches to multipart upload automatically) or an SDK.
 - The object list shows 50 to 1,000 entries per page (100 by default; Next moves on), History up to 2,000 versions, and Search 200 results per page.
-- Groups, policy creation, service accounts, replication, encryption and event notifications cannot be configured in the Console. Use the CLI or the API.
+- Default encryption, event notifications and replication rules with tag filters cannot be configured in the Console. Use the CLI or the API.
 
 ## Troubleshooting
 

@@ -31,9 +31,22 @@ func TestParseAndValidate(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// Transitions go to COLD, the cold tier; other classes are refused.
 	tr := `<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>`
-	if _, err := Parse([]byte(tr)); !IsNotImplemented(err) {
-		t.Errorf("transition: %v", err)
+	if _, err := Parse([]byte(tr)); !IsInvalidStorageClass(err) {
+		t.Errorf("transition to GLACIER: %v", err)
+	}
+	cold := `<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter><Prefix>logs/</Prefix></Filter><Transition><Days>30</Days><StorageClass>COLD</StorageClass></Transition></Rule></LifecycleConfiguration>`
+	lc, err := Parse([]byte(cold))
+	if err != nil || len(lc.Rules[0].Transitions) != 1 || *lc.Rules[0].Transitions[0].Days != 30 {
+		t.Fatalf("transition to COLD: %+v %v", lc, err)
+	}
+	if again, err := Parse(lc.Marshal()); err != nil || again.Rules[0].Transitions[0].StorageClass != "COLD" {
+		t.Fatalf("round trip: %v", err)
+	}
+	nct := `<LifecycleConfiguration><Rule><Status>Enabled</Status><NoncurrentVersionTransition><NoncurrentDays>30</NoncurrentDays><StorageClass>COLD</StorageClass></NoncurrentVersionTransition></Rule></LifecycleConfiguration>`
+	if _, err := Parse([]byte(nct)); !IsNotImplemented(err) {
+		t.Errorf("noncurrent transition: %v", err)
 	}
 }
 

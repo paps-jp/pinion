@@ -28,7 +28,7 @@ description: 新しく書いたバージョンを、別の S3（Pinion、MinIO�
 
 ## レプリケーションを設定する
 
-例として、`local/prod` を、別拠点の Pinion の `dr/prod-copy` へ複製します。
+例として、`local/prod` を、別拠点の Pinion の `dr/prod-copy` へ複製します。Console でも同じことができます。「保護レベル」ページで送り先を登録し、バケットの「設定」タブで追加します（[Console](/console/#バケットの設定)）。
 
 1. 送り先を alias として登録します。
 
@@ -104,9 +104,29 @@ description: 新しく書いたバージョンを、別の S3（Pinion、MinIO�
 ```sh
 pinion replicate resync local/prod          # まだ複製していない最新のバージョンを送る
 pinion replicate resync local/prod --all    # 複製済みのものも含めて、すべて送り直す
+pinion replicate resync local/prod --status pending,failed    # 印が付いたまま送れていないものだけ
+pinion replicate resync local/prod --prefix photos/ --since 72h
+pinion replicate resync local/prod --stop   # 動いている送り直しを止める
 ```
 
+| オプション | 意味 |
+|---|---|
+| `--all` | `COMPLETED` のバージョンも送ります |
+| `--status 一覧` | 状態がこのどれかのバージョンだけを送ります: `none`（状態なし。ルールを設定する前に書いたもの）、`pending`、`failed`、`completed`。`--all` とは一緒に使えません |
+| `--prefix P` | `P` で始まるキーだけ |
+| `--since 時刻` | 最後に書き換えたのが、この時刻以降のバージョンだけ。RFC 3339 の時刻、日付（`2026-01-31`）、どれだけ前か（`72h`）のどれかで書きます |
+| `--stop` | そのバケットで動いている送り直しを止めます。キューに入れた分は残ります |
+
 送るのは、ルールに合うキーの最新のバージョンだけです。古いバージョンは送りません。`--all` は、送り先のデータを消してしまったときや、送り先を作り直したときに使います。送り先から届いたもの（状態が `REPLICA`）は送りません。
+
+送り直しはサーバーの中で動き、1 つのバケットで同時に動くのは 1 つです。
+
+- **短いときと長いとき**: コマンドは数秒だけ待ちます。短い送り直しは、キューに入れた件数を返します。長い送り直しは裏で動き続け、進み具合は `pinion replicate status` に出ます。
+- **再起動**: キーを順番にたどり、最後に終えたキーを覚えています。サーバーを再起動すると、そこから続けます。
+- **キュー**: キューを短く保ちます（最大 50,000 件。`PINION_REPLICATION_QUEUE_LIMIT` の半分のほうが少なければ、そちら）。送り手が追いつくのを待つので、その間に書いたバージョンもキューに入ります。
+- **二重**: 同じバージョンがキューに 2 回入っても、送るのは 1 回です。
+
+`--minio-takeover` で起動したサーバーでは、送り直しは Pinion が持っているオブジェクトだけを見ます。引き継いだあとに書いたか変えたもの、書き換え（`pinion admin convert`）が済んだものです。まだ MinIO のドライブから読んでいるオブジェクトは送りません。
 
 ## 状態を確かめる
 
@@ -124,7 +144,7 @@ aws --endpoint-url https://pinion.example.com:9000 s3api head-object --bucket pr
 # "ReplicationStatus": "COMPLETED"
 ```
 
-`pinion replicate status` は送り先ごとに、キューの件数（`QUEUED`）、送れた件数（`COMPLETED`）、失敗した試行の回数（`FAILED`）、キューで一番古いものの待ち時間（`LAG`）を表示します。直前のエラーがあれば `last error:` の行に出ます。`--output json` でも取れます（送り先のシークレットキーは表示しません）。
+`pinion replicate status` は送り先ごとに、キューの件数（`QUEUED`）、送れた件数（`COMPLETED`）、失敗した試行の回数（`FAILED`）、キューで一番古いものの待ち時間（`LAG`）を表示します。直前のエラーがあれば `last error:` の行に出ます。失敗して脇へよけたバージョンがあれば、その件数の行が出ます（JSON では `retrying`）。バケットごとの直近の送り直しも 1 行ずつ出ます。状態（`running`、`finished`、`stopped`、`failed`）、見たキーの数、キューに入れた件数です。`--output json` でも取れます（送り先のシークレットキーは表示しません）。
 
 Prometheus 形式のメトリクス（`/pinion/metrics`）でも同じ値を出します。ラベル `target` が送り先の ID です。
 
@@ -134,6 +154,7 @@ Prometheus 形式のメトリクス（`/pinion/metrics`）でも同じ値を出�
 | `pinion_replication_lag_seconds` | gauge | キューで一番古いものの待ち時間（秒） |
 | `pinion_replication_completed_total` | counter | 送れたバージョンの数 |
 | `pinion_replication_failed_total` | counter | 失敗した試行の回数 |
+| `pinion_replication_retrying` | gauge | 失敗して脇へよけてある、キューのバージョンの数 |
 
 `pinion_replication_lag_seconds` が増え続けるときは、送り先が止まっているか、認証情報が使えなくなっています。監視の警告に使うと便利です。
 
@@ -190,11 +211,13 @@ AWS S3 の `us-east-1` 以外のリージョンのバケットに送るときは
 ## キューと再送
 
 - キューは、書き込みを受けたサーバーのデータディレクトリ（複数ドライブのときは最初のドライブ）の `.pinion.sys/replication/` にファイルとして置きます。サーバーを再起動しても、続きから送ります。
-- 送り先ごとに 4 本の順序付きのキューがあり、同じキーのバージョンは書いた順に送ります。
-- 失敗すると、1 秒から倍々に延ばして最大 5 分の間隔で、成功するまで送り直します。回数の上限はありません。
+- 送り先ごとに送り手が 16 本あり（`PINION_REPLICATION_WORKERS`）、それぞれが順序付きのキューを持ちます。同じキーのバージョンは必ず同じ送り手を通り、書いた順に送ります。
+- 失敗したバージョンは脇へよけ、1 秒から倍々に延ばして最大 5 分の間隔で、成功するまで送り直します。回数の上限はありません。その間も、送り手はほかのキーのバージョンを送り続けます。同じキーのあとのバージョンは、失敗したものの後ろで待ちます。
+- 新しいバージョンが 5 件続けて失敗すると、送り手は送り先に届かないとみなします。そのあとは同じ間隔の延ばし方で 1 件ずつ試し、1 件成功したら元の送り方に戻ります。キューの残りは試さず、`PENDING` のまま残ります。
+- 1 本の送り手が脇へよけるのは 1,000 件までです。そこまでたまると、どれかが成功するまで、よけたものだけを送り直します。
 - 送り先を削除したときと、送る前に元のバージョンが消えたときは、そのタスクを捨てます。
 
-送り先が長く止まると、その間のバージョンがキューにたまります。ディスクの空きと `pinion_replication_queued` を見てください。
+送り先が長く止まると、その間のバージョンがキューにたまります。上限は `PINION_REPLICATION_QUEUE_LIMIT`（送り先ごとに 1,000,000 件）です。超えた分はキューに入らず、`PENDING` のまま残ります。送り先が戻ったら `pinion replicate resync ALIAS/BUCKET --status pending` で送ります。ディスクの空きと `pinion_replication_queued` を見てください。
 
 ## 保護レベル
 
@@ -234,6 +257,8 @@ Removed replication target dr-prod-copy.
 | `cannot reach ... with these credentials` | 送り元のサーバーから送り先に届かないか、鍵の権限が足りません。送り先のバケットがあるか、送り元のサーバーから URL に届くかを確かめます |
 | `QUEUED` と `LAG` が増え続ける | 送り先が止まっているか、鍵が使えません。`pinion replicate status` の `last error:` を見ます |
 | `pinion verify --replica` が `missing` を報告する | まだ送っていないか、ルールを設定する前のオブジェクトです。`pinion replicate resync` を実行し、`pinion replicate status` を確かめます |
+| `a resync of bucket ... is already running` | 1 つのバケットで動く送り直しは 1 つです。`pinion replicate status` で進み具合を見るか、`pinion replicate resync ALIAS/BUCKET --stop` で止めます |
+| ほかは送れているのに、数件だけ `FAILED` のまま残る | 送り先がそのオブジェクトを受け付けていません。`pinion replicate status` の `last error:` を見ます。5 分おきに送り直し、ほかのキーは止めません |
 | 削除が送り先に届かない | `--delete-markers` を付けたか確かめます。`versionId` を指定した削除は複製しません |
 | `No replication targets.` と表示され、複製が止まった | `PINION_ROOT_PASSWORD_OLD` を付けずに root のパスワードを変えた可能性があります。古いパスワードを渡して一度起動します |
 

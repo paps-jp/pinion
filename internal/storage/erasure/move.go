@@ -98,7 +98,7 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 	versions := make([]objmeta.Version, len(st.m.Versions))
 	for i, v := range st.m.Versions {
 		v.Parts = append([]objmeta.PartRef(nil), v.Parts...)
-		if !v.DeleteMarker {
+		if !v.DeleteMarker && !v.IsInline() { // inline data moves with the metadata
 			if v.EC == nil {
 				return 0, fmt.Errorf("move %s/%s: version %s has no erasure layout", bucketName, key, v.VersionID)
 			}
@@ -129,6 +129,8 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 			}
 			ec := e
 			v.EC = &ec
+		} else if v.IsInline() {
+			bytes += v.Size // written with the metadata
 		}
 		versions[i] = v
 	}
@@ -167,7 +169,7 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 	if good < len(d.drives) {
 		d.partial(bucketName, key)
 	}
-	db.idx.Put(objmeta.EntryOf(m))
+	db.put(objmeta.EntryOf(m))
 	d.changed(bucketName, key)
 
 	// Remove the key here: no versions left (Object Lock protects data from

@@ -17,12 +17,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/clusterdir"
+	"github.com/paps-jp/pinion/internal/discover"
 	"github.com/paps-jp/pinion/internal/dlock"
 	"github.com/paps-jp/pinion/internal/proto"
 	"github.com/paps-jp/pinion/internal/raft"
@@ -152,6 +154,28 @@ func pathDir(p string) string {
 	return p
 }
 
+// parseEndpointsOnly parses an endpoint list that does not name this node
+// (a node waiting to be added).
+func parseEndpointsOnly(args []string) ([]endpoint, []string, error) {
+	var eps []endpoint
+	var nodes []string
+	index := map[string]int{}
+	for _, a := range args {
+		base, path, err := endpointBase(a)
+		if err != nil {
+			return nil, nil, err
+		}
+		n, ok := index[base]
+		if !ok {
+			n = len(nodes)
+			index[base] = n
+			nodes = append(nodes, base)
+		}
+		eps = append(eps, endpoint{url: a, node: n, path: path})
+	}
+	return eps, nodes, nil
+}
+
 func parseEndpoints(args []string, self string) ([]endpoint, []string, int, error) {
 	_, selfPort, err := net.SplitHostPort(self)
 	if err != nil {
@@ -204,30 +228,83 @@ func parseEndpoints(args []string, self string) ([]endpoint, []string, int, erro
 
 // cluster is this node's view of a distributed deployment.
 type cluster struct {
-	nodes   []string
-	self    int
-	eps     []endpoint
-	hash    string // of the endpoint list, must match on every node
+	self    int    // index of this node in nodes
+	selfURL string // this node's base URL
 	key     []byte
 	log     *slog.Logger
 	srv     *rpc.Server
-	clients []*rpc.Client // nil for self
+	rpcT    http.RoundTripper
 	svc     *drive.Service
 	locks   *dlock.Table
-	locker  *dlock.Locker
+	locker  *lockSwitch
+	// pv holds the nodes and drives. Nodes and drives are only appended (a
+	// pool added while the deployment runs), so an index read from an older
+	// view stays valid.
+	pv atomic.Pointer[peerView]
+	// rev is the revision of pools.json this node runs with (0: none).
+	rev atomic.Int64
 
 	// Filled once the instance exists.
 	inst atomic.Pointer[Instance]
 
-	mu     sync.Mutex
-	online []bool
-	extra  map[string]*rpc.Client // members outside the endpoint list
+	// Change notifications go to noteSets; until the sets are loaded they
+	// wait in notes.
+	noteMu    sync.Mutex
+	noteSets  []*erasure.Set
+	notes     []change
+	notesLost bool
+
+	mu      sync.Mutex
+	online  []bool                 // by node index; grows before the view does
+	peerRev []int64                // the pools.json revision each node reported
+	extra   map[string]*rpc.Client // members outside the endpoint list
 
 	// Cluster metadata (Raft).
 	raft      *raft.Node
 	meta      *metaFSM
 	transport *raftTransport
+	// static deployments take their members from the endpoint list (not
+	// from `pinion cluster join`).
+	static bool
+	// dir is the cluster directory (`pinion cluster init/join`), nil for a
+	// deployment started with its endpoint list.
+	dir    *clusterdir.Dir
+	sealer rootSealer
+	// formErr is why the requested pool was not added yet.
+	formErr atomic.Pointer[string]
+	// driveOf holds the drive of every endpoint in the view (c.mu).
+	driveOf map[string]drive.Drive
+	// standby is this node's drives while it waits to be added to the
+	// deployment as part of a new pool.
+	standby []string
+	// stateRoot is the directory of the metadata log in a cluster with a
+	// cluster directory (metaDir); the node's own state lives there too.
+	stateRoot string
+	// found lists the new servers waiting on the network (clusters with a
+	// cluster directory).
+	found *discover.Listener
+	// witness is set on a node that holds no drive: it votes in the
+	// metadata group and holds locks, so that two machines keep a majority
+	// when one stops.
+	witness bool
+	// converted is set on the first node of a cluster made from a server
+	// that ran alone, until that server's configuration is in the metadata.
+	converted atomic.Bool
 }
+
+// peerView is the nodes and drives of a deployment at one moment.
+type peerView struct {
+	nodes   []string
+	clients []*rpc.Client // nil for self
+	eps     []endpoint
+	// list is the endpoint list, which every node must agree on (a node
+	// may know more pools than another while one is being added).
+	list []string
+	// groups are the drive counts of the pools in list.
+	groups []int
+}
+
+func (c *cluster) view() *peerView { return c.pv.Load() }
 
 type change struct {
 	set         int
@@ -241,44 +318,151 @@ const (
 )
 
 func newCluster(cfg Config, gate *Gate) (*cluster, error) {
-	eps, nodes, self, err := parseEndpoints(cfg.Drives, cfg.Address)
-	if err != nil {
+	var eps []endpoint
+	var nodes []string
+	var self int
+	var err error
+	if len(cfg.Standby) > 0 || cfg.Witness != "" {
+		// A node of a new pool, or a witness: it is not in the endpoint
+		// list (yet).
+		eps, nodes, err = parseEndpointsOnly(cfg.Drives)
+		if err != nil {
+			return nil, err
+		}
+		me := cfg.Witness + "/-" // a witness URL has no drive path
+		if cfg.Witness == "" {
+			me = cfg.Standby[0]
+		}
+		base, _, err := endpointBase(me)
+		if err != nil {
+			return nil, err
+		}
+		self = slices.Index(nodes, base)
+		if self >= 0 {
+			return nil, fmt.Errorf("%s is already a node of the deployment", base)
+		}
+		self = len(nodes)
+		nodes = append(nodes, base)
+	} else if eps, nodes, self, err = parseEndpoints(cfg.Drives, cfg.Address); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(strings.Join(cfg.Drives, "\n")))
-	c := &cluster{nodes: nodes, self: self, eps: eps, hash: hex.EncodeToString(sum[:8]), log: cfg.Log,
+	c := &cluster{self: self, selfURL: nodes[self], log: cfg.Log,
 		key: rpc.Key(cfg.RootUser, cfg.RootPassword), locks: dlock.NewTable(), online: make([]bool, len(nodes)),
-		extra: map[string]*rpc.Client{}}
+		peerRev: make([]int64, len(nodes)), extra: map[string]*rpc.Client{}, driveOf: map[string]drive.Drive{},
+		sealer: rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}, standby: cfg.Standby, witness: cfg.Witness != ""}
+	if cfg.ClusterDir != "" {
+		c.dir = &clusterdir.Dir{Path: cfg.ClusterDir}
+	}
 	if c.log == nil {
 		c.log = slog.New(slog.DiscardHandler)
 	}
 	c.srv = rpc.NewServer(c.key)
-	t := rpc.NewTransport(cfg.RPCTLS)
-	locks := []dlock.Node{c.locks}
+	c.rpcT = rpc.NewTransport(cfg.RPCTLS)
+	v := &peerView{nodes: nodes, eps: eps, list: append([]string(nil), cfg.Drives...),
+		groups: append([]int(nil), groupSizes(cfg, len(cfg.Drives))...)}
 	for i, n := range nodes {
 		if i == self {
-			c.clients = append(c.clients, nil)
+			v.clients = append(v.clients, nil)
 			c.online[i] = true
 			continue
 		}
-		cl := rpc.NewClient(n, c.key, t)
-		c.clients = append(c.clients, cl)
-		locks = append(locks, dlock.Remote{C: cl})
+		v.clients = append(v.clients, rpc.NewClient(n, c.key, c.rpcT))
 	}
-	c.locker = &dlock.Locker{Nodes: locks, OnLost: func(res string) {
-		c.log.Warn("lost the distributed lock quorum while holding a lock", "resource", res)
-	}}
+	c.pv.Store(v)
+	// The lock service is the nodes of the first pool on every node, also
+	// once pools are added (until pools.json names another group, see
+	// locks.go): a lock needs a majority of them.
+	c.locker = &lockSwitch{}
+	c.setLockGroups([][]string{c.bootNodes(cfg)})
 	c.svc = drive.NewService(map[string]drive.Drive{})
 	c.svc.Register(c.srv)
 	c.locks.Register(c.srv)
 	c.registerPeer()
+	c.registerPoolOps()
 	gate.SetRPC(c.srv)
 	return c, nil
 }
 
+// addEndpoints adds the drives of a new pool (and the nodes that are new) to
+// the view and returns their drives. Local drives are registered with the
+// drive service.
+func (c *cluster) addEndpoints(urls []string, fsync bool) ([]drive.Drive, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	old := c.view()
+	if slices.Contains(old.list, urls[0]) {
+		// Known already (an addition that is run again): the same drives.
+		var out []drive.Drive
+		for _, u := range urls {
+			d, ok := c.driveOf[u]
+			if !ok {
+				return nil, fmt.Errorf("%s is not a drive of this deployment", u)
+			}
+			out = append(out, d)
+		}
+		return out, nil
+	}
+	v := &peerView{nodes: append([]string(nil), old.nodes...), clients: append([]*rpc.Client(nil), old.clients...),
+		eps: append([]endpoint(nil), old.eps...), list: append(append([]string(nil), old.list...), urls...),
+		groups: append(append([]int(nil), old.groups...), len(urls))}
+	index := map[string]int{}
+	for i, n := range v.nodes {
+		index[n] = i
+	}
+	var out []drive.Drive
+	for _, a := range urls {
+		base, path, err := endpointBase(a)
+		if err != nil {
+			return nil, err
+		}
+		n, ok := index[base]
+		if !ok {
+			n = len(v.nodes)
+			index[base] = n
+			v.nodes = append(v.nodes, base)
+			v.clients = append(v.clients, rpc.NewClient(base, c.key, c.rpcT))
+			c.online = append(c.online, true) // not "back online" at its first ping (that reloads every cache)
+			c.peerRev = append(c.peerRev, 0)
+		}
+		e := endpoint{url: a, node: n, path: path}
+		if n == c.self {
+			e.dir = pathDir(path)
+			l, err := drive.NewLocal(e.dir, fsync)
+			if err != nil {
+				return nil, fmt.Errorf("drive %s: %w", a, err)
+			}
+			c.svc.Set(path, l)
+			out = append(out, l)
+		} else {
+			out = append(out, drive.NewRemote(v.clients[n], path))
+		}
+		c.driveOf[a] = out[len(out)-1]
+		v.eps = append(v.eps, e)
+	}
+	c.pv.Store(v)
+	return out, nil
+}
+
+// endpointBase splits a drive URL into its node (scheme://host:port) and
+// path.
+func endpointBase(a string) (base, path string, err error) {
+	u, err := url.Parse(a)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path == "" || u.Path == "/" {
+		return "", "", fmt.Errorf("endpoint %q: use http(s)://host:port/path for every drive", a)
+	}
+	host, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		host, port = u.Host, "9000"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(host, port), u.Path, nil
+}
+
 func (c *cluster) peers(fn func(i int, cl *rpc.Client)) {
 	var wg sync.WaitGroup
-	for i, cl := range c.clients {
+	for i, cl := range c.view().clients {
 		if cl == nil {
 			continue
 		}
@@ -291,11 +475,20 @@ func (c *cluster) peers(fn func(i int, cl *rpc.Client)) {
 	wg.Wait()
 }
 
+func listHash(list []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(list, "\n")))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (c *cluster) registerPeer() {
 	c.srv.Unary(mPing, func(ctx context.Context, _ []byte) ([]byte, error) {
-		e := proto.NewEncoder(32)
-		e.String(1, c.hash)
+		v := c.view()
+		e := proto.NewEncoder(64)
+		e.String(1, listHash(v.list))
 		e.Int64(2, int64(c.self))
+		e.String(3, c.selfURL)
+		e.Int64(4, c.rev.Load())
+		e.String(5, strings.Join(v.list, "\n"))
 		return e.Bytes(), nil
 	})
 	c.srv.Unary(mChanged, func(ctx context.Context, b []byte) ([]byte, error) {
@@ -311,17 +504,20 @@ func (c *cluster) registerPeer() {
 			}
 			return nil
 		})
-		in := c.inst.Load()
-		if in == nil || ch.set < 0 || ch.set >= len(in.sets) {
+		c.noteMu.Lock()
+		sets := c.noteSets
+		if sets == nil {
+			// The sets are still loading: apply the change once they are.
+			if len(c.notes) < maxPendingNotes {
+				c.notes = append(c.notes, ch)
+			} else {
+				c.notesLost = true
+			}
+			c.noteMu.Unlock()
 			return nil, nil
 		}
-		if ch.key == "" {
-			for _, s := range in.sets { // bucket metadata lives on every set
-				s.ReloadBucket(ctx, ch.bucket)
-			}
-		} else {
-			in.sets[ch.set].ReloadKey(ctx, ch.bucket, ch.key)
-		}
+		c.noteMu.Unlock()
+		applyChange(ctx, sets, ch)
 		return nil, nil
 	})
 	c.srv.Unary(mText, func(ctx context.Context, b []byte) ([]byte, error) {
@@ -352,48 +548,141 @@ func (c *cluster) registerPeer() {
 	})
 }
 
+// maxPendingNotes bounds the change notifications kept while the sets load
+// (beyond it the sets are reloaded from the drives).
+const maxPendingNotes = 100000
+
+func applyChange(ctx context.Context, sets []*erasure.Set, ch change) {
+	if ch.set < 0 || ch.set >= len(sets) {
+		return
+	}
+	if ch.key == "" {
+		for _, s := range sets { // bucket metadata lives on every set
+			s.ReloadBucket(ctx, ch.bucket)
+		}
+	} else {
+		sets[ch.set].ReloadKey(ctx, ch.bucket, ch.key)
+	}
+}
+
+// setSets gives the change notifications the opened sets, and applies the
+// ones that arrived while they were loading.
+func (c *cluster) setSets(ctx context.Context, sets []*erasure.Set) {
+	c.noteMu.Lock()
+	first := c.noteSets == nil
+	c.noteSets = sets
+	notes, lost := c.notes, c.notesLost
+	c.notes, c.notesLost = nil, false
+	c.noteMu.Unlock()
+	if !first {
+		return
+	}
+	for _, ch := range notes {
+		applyChange(ctx, sets, ch)
+	}
+	if lost {
+		for _, s := range sets {
+			if err := s.ReloadAll(ctx); err != nil {
+				c.log.Warn("cache reload failed", "err", err)
+			}
+		}
+	}
+}
+
 // checkPeers pings every peer; it fails when one runs with another
-// endpoint list.
+// endpoint list. One list may be longer than the other while a pool is
+// being added (the new nodes and the nodes that took it in know it).
 func (c *cluster) checkPeers(ctx context.Context) error {
 	var mu sync.Mutex
 	var bad error
+	v := c.view()
 	c.peers(func(i int, cl *rpc.Client) {
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		resp, err := cl.Unary(cctx, mPing, nil)
-		mu.Lock()
-		defer mu.Unlock()
+		var hash, url, list string
+		var node, rev int64 = -1, 0
+		if err == nil {
+			proto.Decode(resp, func(f proto.Field) error {
+				switch f.Num {
+				case 1:
+					hash = f.String()
+				case 2:
+					node = f.Int64()
+				case 3:
+					url = f.String()
+				case 4:
+					rev = f.Int64()
+				case 5:
+					list = f.String()
+				}
+				return nil
+			})
+		}
+		c.mu.Lock()
 		c.online[i] = err == nil
+		if err == nil {
+			c.peerRev[i] = rev
+		}
+		c.mu.Unlock()
 		if err != nil {
 			return
 		}
-		var hash string
-		var node int64
-		proto.Decode(resp, func(f proto.Field) error {
-			switch f.Num {
-			case 1:
-				hash = f.String()
-			case 2:
-				node = f.Int64()
-			}
-			return nil
-		})
-		if hash != c.hash || int(node) != i {
-			bad = fmt.Errorf("node %s was started with a different endpoint list; give every node the same arguments in the same order", c.nodes[i])
+		ok := true
+		switch {
+		case url != "":
+			// Pools decommissioned meanwhile may still be in a running
+			// node's list, and are gone from a restarted one's.
+			gone := c.goneEndpoints()
+			ok = url == v.nodes[i] && compatibleLists(withoutEndpoints(v.list, gone), withoutEndpoints(strings.Split(list, "\n"), gone))
+		default: // an older build
+			ok = hash == listHash(v.list) && int(node) == i
+		}
+		if !ok {
+			mu.Lock()
+			bad = fmt.Errorf("node %s was started with a different endpoint list; give every node the same arguments in the same order", v.nodes[i])
+			mu.Unlock()
 		}
 	})
 	return bad
 }
 
+// compatibleLists reports whether one endpoint list starts with the other.
+func compatibleLists(a, b []string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// peerRevs returns the pools.json revision each online peer reported.
+func (c *cluster) peerRevs() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.view()
+	out := map[string]int64{}
+	for i, n := range v.nodes {
+		if i != c.self && i < len(c.online) && c.online[i] {
+			out[n] = c.peerRev[i]
+		}
+	}
+	return out
+}
+
 // drives builds the pool's drives: local directories (registered with the
 // drive service) and remote drives.
 func (c *cluster) drives(cfg Config) ([]drive.Drive, []string, []*drive.Chaos, error) {
-	out := make([]drive.Drive, len(c.eps))
+	out := make([]drive.Drive, len(c.view().eps))
 	var roots []string
 	var chaos []*drive.Chaos
-	for i, e := range c.eps {
+	for i, e := range c.view().eps {
 		if e.node != c.self {
-			out[i] = drive.NewRemote(c.clients[e.node], e.path)
+			out[i] = drive.NewRemote(c.view().clients[e.node], e.path)
 			continue
 		}
 		l, err := drive.NewLocal(e.dir, cfg.Fsync)
@@ -410,7 +699,46 @@ func (c *cluster) drives(cfg Config) ([]drive.Drive, []string, []*drive.Chaos, e
 		out[i] = d
 		roots = append(roots, l.Root())
 	}
+	c.mu.Lock()
+	for i, e := range c.view().eps {
+		c.driveOf[e.url] = out[i]
+	}
+	c.mu.Unlock()
 	return out, roots, chaos, nil
+}
+
+// serveStandby makes the drives of a node waiting to be added reachable for
+// the other nodes (the node that adds the pool formats them).
+func (c *cluster) serveStandby(fsync bool) ([]string, error) {
+	var roots []string
+	for _, a := range c.standby {
+		_, path, err := endpointBase(a)
+		if err != nil {
+			return nil, err
+		}
+		l, err := drive.NewLocal(pathDir(path), fsync)
+		if err != nil {
+			return nil, fmt.Errorf("drive %s: %w", a, err)
+		}
+		c.svc.Set(path, l)
+		roots = append(roots, l.Root())
+	}
+	return roots, nil
+}
+
+// localRoots returns the directories of this node's drives in the view.
+func (c *cluster) localRoots() []string {
+	var out []string
+	for _, e := range c.view().eps {
+		if e.node == c.self {
+			if abs, err := filepath.Abs(e.dir); err == nil {
+				out = append(out, abs)
+			} else {
+				out = append(out, e.dir)
+			}
+		}
+	}
+	return out
 }
 
 // loadPool waits until the pool format can be read or created. Only the
@@ -451,7 +779,7 @@ func (c *cluster) notify(set int, bucket, key string) {
 	defer cancel()
 	c.peers(func(i int, cl *rpc.Client) {
 		if _, err := cl.Unary(ctx, mChanged, msg); err != nil {
-			c.log.Debug("change notification failed", "node", c.nodes[i], "err", err)
+			c.log.Debug("change notification failed", "node", c.view().nodes[i], "err", err)
 		}
 	})
 }
@@ -474,11 +802,15 @@ func (c *cluster) watch(ctx context.Context, in *Instance) {
 		_ = c.checkPeers(ctx)
 		c.mu.Lock()
 		after := append([]bool(nil), c.online...)
+		newer := slices.ContainsFunc(c.peerRev, func(r int64) bool { return r > c.rev.Load() })
 		c.mu.Unlock()
+		if newer {
+			c.reloadPools(in) // a pool was added and the announcement missed
+		}
 		for i := range after {
 			if after[i] && !before[i] {
-				c.log.Info("node is back online; refreshing caches", "node", c.nodes[i])
-				for _, s := range in.sets {
+				c.log.Info("node is back online; refreshing caches", "node", c.view().nodes[i])
+				for _, s := range in.setList() {
 					if err := s.ReloadAll(ctx); err != nil {
 						c.log.Warn("cache reload failed", "err", err)
 					}
@@ -490,14 +822,41 @@ func (c *cluster) watch(ctx context.Context, in *Instance) {
 	}
 }
 
-// raftDir is where this node keeps its metadata log: the first local drive.
+// metaDir is where this node keeps its metadata log. In a cluster with a
+// cluster directory it is recorded there on the first start, so that it
+// stays when the node's pools change (a decommissioned first pool, a
+// re-layout); otherwise it is the first local drive.
+func (c *cluster) metaDir() string {
+	if c.dir == nil {
+		return c.raftDir()
+	}
+	if cfg, err := c.dir.Load(); err == nil && cfg.MetaDir != "" {
+		c.stateRoot = cfg.MetaDir
+		return cfg.MetaDir
+	}
+	d := c.raftDir()
+	if err := c.dir.SetMetaDir(d); err != nil {
+		c.log.Warn("cannot record the metadata log directory in the cluster directory", "err", err)
+	}
+	if d != "." {
+		c.stateRoot = d
+	}
+	return d
+}
+
+// raftDir is the default place of the metadata log: the first local drive.
 func (c *cluster) raftDir() string {
-	for _, e := range c.eps {
-		if e.node == c.self {
-			if abs, err := filepath.Abs(e.dir); err == nil {
+	if c.witness && c.dir != nil {
+		return c.dir.Path // a witness has no drive
+	}
+	if r := c.localRoots(); len(r) > 0 {
+		return r[0]
+	}
+	if len(c.standby) > 0 {
+		if _, path, err := endpointBase(c.standby[0]); err == nil {
+			if abs, err := filepath.Abs(pathDir(path)); err == nil {
 				return abs
 			}
-			return e.dir
 		}
 	}
 	return "."
@@ -513,6 +872,10 @@ func (c *cluster) joinHandler(d clusterdir.Dir) http.Handler {
 		var req clusterdir.JoinRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Request != "" {
+			c.handlePoolJoin(w, r, req) // a node of a new pool (`pinion join`)
 			return
 		}
 		resp, err := d.HandleJoin(req)
@@ -552,12 +915,12 @@ func (in *Instance) Nodes() []NodeStatus {
 func (c *cluster) status() []NodeStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]NodeStatus, len(c.nodes))
+	out := make([]NodeStatus, len(c.view().nodes))
 	var st raft.Status
 	if c.raft != nil {
 		st = c.raft.Status()
 	}
-	for i, n := range c.nodes {
+	for i, n := range c.view().nodes {
 		out[i] = NodeStatus{URL: n, Online: c.online[i], Self: i == c.self}
 		switch {
 		case st.Leader == n:
@@ -578,7 +941,7 @@ func (c *cluster) forwardChaos(ctx context.Context, node int, action, spec strin
 		Delay         time.Duration
 		Count         int
 	}{action, spec, delay, count})
-	resp, err := c.clients[node].Unary(ctx, mChaos, raw)
+	resp, err := c.view().clients[node].Unary(ctx, mChaos, raw)
 	if err != nil {
 		var e *rpc.Error
 		if errors.As(err, &e) {

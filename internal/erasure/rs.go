@@ -58,6 +58,7 @@ func init() {
 			gfMul[a][b] = gfExp[int(gfLog[a])+int(gfLog[b])]
 		}
 	}
+	initNib()
 }
 
 func mul(a, b byte) byte { return gfMul[a][b] }

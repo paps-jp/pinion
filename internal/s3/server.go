@@ -406,6 +406,8 @@ func mapError(err error) *s3err.Error {
 		return s3err.EntityTooSmall
 	case errors.Is(err, storage.ErrPreconditionFailed):
 		return s3err.PreconditionFailed
+	case errors.Is(err, storage.ErrChecksumMismatch):
+		return s3err.BadDigest
 	case errors.Is(err, kms.ErrNotConfigured):
 		return errKMSNotConfigured
 	case errors.Is(err, storage.ErrObjectLocked):

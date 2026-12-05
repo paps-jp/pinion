@@ -4,7 +4,6 @@ package erasure
 
 import (
 	"crypto/md5"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +13,10 @@ import (
 
 // Shard file format (bitrot protected):
 //
-//	repeat for every block: sha256(shard block) [32 bytes] || shard block
+//	repeat for every block: hash(shard block) || shard block
 //
+// The hash is the CRC-32C (4 bytes) or, in older files, the SHA-256 (32
+// bytes) of the shard block; the object metadata records which (Hash).
 // Data is cut into blocks of BlockSize bytes (the last block may be
 // shorter); every block is split into k shards of ceil(len/k) bytes and
 // encoded into m parity shards. Shard i of every block is appended to shard
@@ -25,9 +26,6 @@ import (
 // BlockSize is the default erasure block size.
 const BlockSize = 1 << 20
 
-// HashSize is the size of the per-block hash.
-const HashSize = sha256.Size
-
 // ErrBitrot reports a shard block whose hash does not match.
 var ErrBitrot = errors.New("erasure: shard block hash mismatch (bitrot)")
 
@@ -36,6 +34,7 @@ type Layout struct {
 	Size      int64
 	K         int
 	BlockSize int64
+	Hash      Hash
 }
 
 // Blocks returns the number of blocks.
@@ -62,7 +61,7 @@ func (l Layout) ShardLen(b int64) int64 {
 // ShardOffset returns the offset of block b in a shard file.
 func (l Layout) ShardOffset(b int64) int64 {
 	full := (l.BlockSize + int64(l.K) - 1) / int64(l.K)
-	return b * (HashSize + full)
+	return b * (int64(l.Hash.Size()) + full)
 }
 
 // ShardFileSize returns the size of each shard file.
@@ -71,7 +70,7 @@ func (l Layout) ShardFileSize() int64 {
 	if n == 0 {
 		return 0
 	}
-	return l.ShardOffset(n-1) + HashSize + l.ShardLen(n-1)
+	return l.ShardOffset(n-1) + int64(l.Hash.Size()) + l.ShardLen(n-1)
 }
 
 // EncodeResult is returned by EncodeStream.
@@ -122,7 +121,7 @@ func (c *Coder) getJob(blockSize int) *encodeJob {
 		p, _ = jobPools.LoadOrStore(key, &sync.Pool{New: func() any {
 			return &encodeJob{
 				data:    make([]byte, blockSize),
-				backing: make([]byte, (HashSize+shardMax)*n),
+				backing: make([]byte, (MaxHashSize+shardMax)*n),
 				frames:  make([][]byte, n),
 				shards:  make([][]byte, n),
 			}
@@ -138,14 +137,15 @@ func (c *Coder) putJob(blockSize int, j *encodeJob) {
 	}
 }
 
-// layout points the shards of j at its backing for a block of got bytes and
-// copies the data shards in (zero padded).
-func (j *encodeJob) layout(c *Coder, got int) {
+// layout points the shards of j at its backing for a block of got bytes,
+// with hs bytes for the hash in front of each, and copies the data shards
+// in (zero padded).
+func (j *encodeJob) layout(c *Coder, got, hs int) {
 	size := c.ShardSize(got)
-	frame := HashSize + size
+	frame := hs + size
 	for i := range j.frames {
 		j.frames[i] = j.backing[i*frame : (i+1)*frame : (i+1)*frame]
-		j.shards[i] = j.frames[i][HashSize:]
+		j.shards[i] = j.frames[i][hs:]
 	}
 	// Parity shards and hashes are overwritten; only the padding of the
 	// data shards past the end of the block needs zeroing.
@@ -159,7 +159,8 @@ func (j *encodeJob) layout(c *Coder, got int) {
 	}
 }
 
-// EncodeStream reads r to EOF and appends shard i of every block to ws[i].
+// EncodeStream reads r to EOF and appends shard i of every block, preceded
+// by its hash h, to ws[i].
 // A nil writer counts as failed; a writer that fails is not used again.
 // Reading errors abort the encoding and are returned as is; write errors are
 // reported in the result. When fewer than minHealthy writers remain usable,
@@ -169,8 +170,9 @@ func (j *encodeJob) layout(c *Coder, got int) {
 // so the drives are written in parallel; the next block is read, hashed
 // (MD5) and encoded meanwhile. EncodeStream returns only after every writer
 // goroutine has finished.
-func (c *Coder) EncodeStream(r io.Reader, ws []io.Writer, blockSize int, minHealthy int) (EncodeResult, error) {
+func (c *Coder) EncodeStream(r io.Reader, ws []io.Writer, blockSize int, minHealthy int, h Hash) (EncodeResult, error) {
 	n := c.k + c.m
+	hs := h.Size()
 	if len(ws) != n {
 		return EncodeResult{}, fmt.Errorf("erasure: got %d writers, want %d", len(ws), n)
 	}
@@ -203,8 +205,7 @@ func (c *Coder) EncodeStream(r io.Reader, ws []io.Writer, blockSize int, minHeal
 			for j := range jobs {
 				if res.Errs[i] == nil {
 					f := j.frames[i]
-					sum := sha256.Sum256(f[HashSize:])
-					copy(f, sum[:])
+					h.put(f[:hs], f[hs:])
 					if _, err := w.Write(f); err != nil {
 						res.Errs[i] = err
 						failed.Add(1)
@@ -245,7 +246,7 @@ func (c *Coder) EncodeStream(r io.Reader, ws []io.Writer, blockSize int, minHeal
 		}
 	}
 
-	h := md5.New()
+	sum := md5.New()
 	var err error
 	for {
 		var j *encodeJob
@@ -268,10 +269,10 @@ func (c *Coder) EncodeStream(r io.Reader, ws []io.Writer, blockSize int, minHeal
 			res.Size += int64(got)
 			md5Done := make(chan struct{})
 			go func() {
-				h.Write(data)
+				sum.Write(data)
 				close(md5Done)
 			}()
-			j.layout(c, got)
+			j.layout(c, got, hs)
 			e := c.Encode(j.shards)
 			<-md5Done
 			if e != nil {
@@ -305,7 +306,7 @@ func (c *Coder) EncodeStream(r io.Reader, ws []io.Writer, blockSize int, minHeal
 	if res.Healthy() < minHealthy {
 		return res, ErrTooFewShards
 	}
-	res.MD5 = h.Sum(nil)
+	res.MD5 = sum.Sum(nil)
 	return res, nil
 }
 
@@ -348,9 +349,10 @@ func (c *Coder) NewReader(o ReadOptions) (io.ReadCloser, error) {
 		r.last = (o.Offset + o.Length - 1) / l.BlockSize
 		r.skip = o.Offset - r.block*l.BlockSize
 		r.remaining = o.Length
-		frame := HashSize + l.ShardLen(r.block)
+		hs := int64(l.Hash.Size())
+		frame := hs + l.ShardLen(r.block)
 		if r.last > r.block {
-			frame = max(frame, HashSize+l.ShardLen(r.block+1))
+			frame = max(frame, hs+l.ShardLen(r.block+1))
 		}
 		r.sets[0] = getReadSet(n, int(frame))
 		if r.last > r.block {
@@ -517,6 +519,7 @@ func (r *reader) decode(b int64, set *readSet) decodedBlock {
 	l := r.o.Layout
 	k, n := r.c.k, r.c.k+r.c.m
 	slen := l.ShardLen(b)
+	hs := int64(l.Hash.Size())
 	var d decodedBlock
 	for i := range r.shards {
 		r.shards[i] = nil
@@ -536,7 +539,7 @@ func (r *reader) decode(b int64, set *readSet) decodedBlock {
 		}
 		var wg sync.WaitGroup
 		for _, i := range batch {
-			buf := set.frameBuf(i)[:HashSize+slen]
+			buf := set.frameBuf(i)[:hs+slen]
 			errs[i] = nil
 			wg.Add(1)
 			go func() {
@@ -555,7 +558,7 @@ func (r *reader) decode(b int64, set *readSet) decodedBlock {
 				d.bad = append(d.bad, badShard{i, err})
 				continue
 			}
-			r.shards[i] = set.frames[i][HashSize : HashSize+slen]
+			r.shards[i] = set.frames[i][hs : hs+slen]
 			have++
 		}
 	}
@@ -576,9 +579,10 @@ func (r *reader) decode(b int64, set *readSet) decodedBlock {
 // it, opening the shard stream on first use.
 func (r *reader) readShard(i int, b int64, buf []byte) error {
 	l := r.o.Layout
+	hs := l.Hash.Size()
 	if r.streams[i] == nil {
 		off := l.ShardOffset(b)
-		end := l.ShardOffset(r.last) + HashSize + l.ShardLen(r.last)
+		end := l.ShardOffset(r.last) + int64(hs) + l.ShardLen(r.last)
 		s, err := r.o.Open(i, off, end-off)
 		if err != nil {
 			return err
@@ -591,8 +595,7 @@ func (r *reader) readShard(i int, b int64, buf []byte) error {
 		}
 		return err
 	}
-	sum := sha256.Sum256(buf[HashSize:])
-	if string(sum[:]) != string(buf[:HashSize]) {
+	if !l.Hash.ok(buf[:hs], buf[hs:]) {
 		return ErrBitrot
 	}
 	return nil
@@ -620,13 +623,13 @@ func (r *reader) Close() error {
 // VerifyShard reads a whole shard file and checks every block hash. It
 // returns ErrBitrot (wrapped with the block number) on the first mismatch.
 func VerifyShard(rd io.Reader, l Layout) error {
+	hs := int64(l.Hash.Size())
 	for b := int64(0); b < l.Blocks(); b++ {
-		buf := make([]byte, HashSize+l.ShardLen(b))
+		buf := make([]byte, hs+l.ShardLen(b))
 		if _, err := io.ReadFull(rd, buf); err != nil {
 			return fmt.Errorf("block %d: %w", b, err)
 		}
-		sum := sha256.Sum256(buf[HashSize:])
-		if string(sum[:]) != string(buf[:HashSize]) {
+		if !l.Hash.ok(buf[:hs], buf[hs:]) {
 			return fmt.Errorf("block %d: %w", b, ErrBitrot)
 		}
 	}
@@ -677,7 +680,8 @@ func (c *Coder) RebuildShards(o RebuildOptions) error {
 		}
 	}
 	shards := make([][]byte, n)
-	var hdr [HashSize]byte
+	hs := int64(l.Hash.Size())
+	hdr := make([]byte, hs)
 	for b := int64(0); b < l.Blocks(); b++ {
 		slen := l.ShardLen(b)
 		for i := range shards {
@@ -697,17 +701,16 @@ func (c *Coder) RebuildShards(o RebuildOptions) error {
 				}
 				streams[i] = s
 			}
-			buf := make([]byte, HashSize+slen)
+			buf := make([]byte, hs+slen)
 			if _, err := io.ReadFull(streams[i], buf); err != nil {
 				bad(i, err)
 				continue
 			}
-			sum := sha256.Sum256(buf[HashSize:])
-			if string(sum[:]) != string(buf[:HashSize]) {
+			if !l.Hash.ok(buf[:hs], buf[hs:]) {
 				bad(i, ErrBitrot)
 				continue
 			}
-			shards[i] = buf[HashSize:]
+			shards[i] = buf[hs:]
 			have++
 		}
 		if have < c.k {
@@ -717,8 +720,8 @@ func (c *Coder) RebuildShards(o RebuildOptions) error {
 			return err
 		}
 		for i, w := range o.Targets {
-			hdr = sha256.Sum256(shards[i])
-			if _, err := w.Write(hdr[:]); err != nil {
+			l.Hash.put(hdr, shards[i])
+			if _, err := w.Write(hdr); err != nil {
 				return err
 			}
 			if _, err := w.Write(shards[i]); err != nil {

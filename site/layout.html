@@ -8,11 +8,16 @@
 <meta property="og:title" content="{{.Page.Title}}">
 {{with .Page.Description}}<meta property="og:description" content="{{.}}">{{end}}
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Pinion">
+<meta property="og:locale" content="{{if eq .Page.Lang "ja"}}ja_JP{{else}}en_US{{end}}">
 <meta property="og:url" content="{{.Origin}}{{.URL}}">
 <link rel="canonical" href="{{.Origin}}{{.URL}}">
 <link rel="alternate" hreflang="ja" href="{{.Origin}}{{.JaURL}}">
 <link rel="alternate" hreflang="en" href="{{.Origin}}{{.EnURL}}">
 <link rel="alternate" hreflang="x-default" href="{{.Origin}}{{.EnURL}}">
+{{with .MarkdownURL}}<link rel="alternate" type="text/markdown" href="{{.}}">{{end}}
+{{with .LLMs}}<link rel="help" type="text/plain" href="{{.}}" title="llms.txt">{{end}}
+{{with .LD}}<script type="application/ld+json">{{.}}</script>{{end}}
 <link rel="icon" href="{{.Base}}assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{{.Base}}assets/style.css">
 <script src="{{.Base}}assets/site.js" defer></script>

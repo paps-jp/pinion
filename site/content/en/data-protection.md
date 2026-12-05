@@ -288,7 +288,7 @@ Expiration behaves as in S3:
 - Versions protected by Object Lock are never removed, even when a rule matches.
 
 > [!NOTE]
-> Storage class transitions (`Transition`, `NoncurrentVersionTransition`) are not supported. Pinion has a single storage class, so a configuration that contains them is rejected.
+> A `Transition` moves keys to `COLD`, the cold tier of pools (HDDs), with all their versions ([SSDs and HDDs](/distributed/#ssds-and-hdds-the-cold-tier)). Other storage classes and `NoncurrentVersionTransition` are rejected.
 
 ### When rules run
 
@@ -362,7 +362,7 @@ All checked data is intact.
 | Setup | What is checked | When something is damaged |
 |---|---|---|
 | Single drive | That the file of every version exists and has the right size. By default (deep) the MD5 is recomputed and compared with the ETag. For encrypted objects only the size is checked (their content is authenticated with AES-GCM when it is read) | Cannot be repaired. Restore it from a copy elsewhere |
-| Multiple drives | The SHA-256 of every block, and missing shards | `pinion admin heal` rebuilds it from the other drives |
+| Multiple drives | The CRC-32C (SHA-256 in older objects) of every block, and missing shards | `pinion admin heal` rebuilds it from the other drives |
 
 When damaged objects are found, they are listed and the command exits with code 1. Run it regularly and hook it into your monitoring. On multi-drive servers, the server itself also checks and repairs data every `PINION_HEAL_INTERVAL` (default `24h`; see [Distributed setup](/distributed/)). Comparing with a replica (`pinion verify --replica`) is covered in [Replication](/replication/).
 
@@ -419,7 +419,7 @@ Keep what is not included somewhere else. In particular, losing the KMS master k
 | `--ago: time: unknown unit "d"` | `--ago` does not accept days (`d`). Write hours, such as `48h` |
 | Old versions are still there after their due date | Scans run every `PINION_SCANNER_INTERVAL`; run `pinion lifecycle run` to scan now. Versions under Object Lock retention or legal hold are never removed |
 | The trash shows `trash off` | Replacing the lifecycle configuration (for example with `pinion lifecycle set`) also removed the trash rules. Run `pinion trash enable` again |
-| `storage class transitions are not supported` | `Transition` is not supported. Remove it from the configuration |
+| `storage class "GLACIER" is not available` | Transitions go to `COLD` only, the pools of the cold tier (`pinion admin pool tier ALIAS N cold`) |
 | `pinion verify` reports `damaged` | A single drive cannot repair it; restore from a copy. On multiple drives, run `pinion admin heal local --deep` |
 
 ## Related

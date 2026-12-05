@@ -3,15 +3,16 @@ title: Distributed deployments
 description: Spread data over several drives and nodes with erasure coding, and keep reading and writing when disks or nodes fail.
 ---
 
-With a single drive, losing that disk loses the data. Give Pinion two or more drives and it stores objects with erasure coding (data is split into fragments, parity fragments are added, and each fragment goes to a different drive), so reads and writes continue while up to a chosen number of drives are down. The drives can sit in one server or be spread over several nodes. This page explains how to choose a layout, how to start it, how much capacity you get, how healing works, how to replace a drive, and how to rehearse failures.
+With a single drive, losing that disk loses the data. Give Pinion two or more drives and it stores objects with erasure coding (data is split into fragments, parity fragments are added, and each fragment goes to a different drive), so reads and writes continue while up to a chosen number of drives are down. The drives can sit in one server or be spread over several nodes. This page explains how to choose a layout, how to start it, how much capacity you get, how healing works, how to replace a drive, and how to rehearse failures. The Console's Cluster page shows the nodes, drives and pools and runs heal, verify and decommission ([Console](/console/#cluster)).
 
 ## How it works
 
 - **Erasure sets**: drives are grouped into erasure sets (sets) of 2 to 16 drives. The set size is the largest number from 2 to 16 that divides the drive count: 8 drives make one set of 8, 32 drives make two sets of 16.
 - **Placement**: each object goes to one set chosen from its key, and its fragments are written to every drive of that set.
-- **Encoding**: data is Reed–Solomon encoded in 1 MiB blocks. With a set of N drives and parity P, each block becomes N − P data fragments and P parity fragments.
-- **Corruption detection**: every block of a fragment carries a SHA-256. When a read finds a corrupt block (bitrot), Pinion rebuilds the data from the other fragments, returns it, and queues the object for healing.
-- **Read quorum**: N − P drives of the set must be readable.
+- **Encoding**: data is Reed–Solomon encoded in 1 MiB blocks. With a set of N drives and parity P, each block becomes N − P data fragments and P parity fragments. On amd64 CPUs with AVX2 (most x86-64 servers since 2013), encoding and rebuilding use vector instructions and are about 7 to 9 times as fast per core.
+- **Small objects**: an object of at most 128 KiB ÷ N (between 4 KiB and 32 KiB; 32 KiB on 4 drives) is not encoded. A full copy is stored inside `meta.json` on every drive of the set, so a write creates one file per drive instead of two and a read opens no data file. A CRC-32C and the comparison of the copies between drives detect damage, and healing copies `meta.json` to the drives that lack it. `PINION_INLINE_MAX` changes the limit, and `0` turns it off.
+- **Corruption detection**: every block of a fragment carries a CRC-32C (a SHA-256 in objects written before v1.0.0-rc.13, which keep it). When a read finds a corrupt block (bitrot), Pinion rebuilds the data from the other fragments, returns it, and queues the object for healing.
+- **Read quorum**: N − P drives of the set must be readable. A HEAD or GET reads `meta.json` from every drive but answers as soon as the answer is certain (enough drives agree that the rest cannot change it), so one slow drive does not delay it; the remaining copies are still compared in the background and a stale one is queued for healing.
 - **Write quorum**: N − P drives, or N − P + 1 when data and parity are equal (N = 2P).
 
 Below quorum the request fails with `ServiceUnavailable` ("Not enough drives are online to serve the request (quorum lost)").
@@ -71,7 +72,7 @@ pinion server /mnt/disk{1...4} /mnt/disk{5...8}
 - **Where data goes**: every key lives in one pool with all its versions. Existing keys stay where they are; a new key goes to a pool picked by free space (pools with more free space get more keys). Reads find the key in whichever pool holds it.
 - **The banner and `pinion admin pool ls ALIAS`** list the pools, their states, their objects and the progress of a decommission.
 - **On-disk format**: adding the first extra pool writes `.pinion.sys/pools.json` on every drive and raises the format to version 4. Builds older than this one refuse to start on these drives instead of misreading them, so upgrade every node before adding a pool, and do not downgrade afterwards.
-- Pools are supported on a single server with local drives. Adding a pool to a distributed deployment (`http://node{1...4}/...`, `pinion cluster`), to a single-drive server or to a MinIO takeover is not supported yet. Capacity is not rebalanced between pools.
+- A distributed deployment adds pools too, while it runs (see [Add nodes to a distributed deployment](#add-nodes-to-a-distributed-deployment)). Adding a pool to a single-drive server or to a MinIO takeover is not supported yet. Capacity is not rebalanced between pools.
 
 ### Decommission a pool
 
@@ -88,6 +89,10 @@ pinion admin pool cancel local 0         # stop: the pool takes data again (move
 - It finishes when a pass finds nothing left and no multipart upload is open on the pool (it waits for open uploads to complete or be aborted). The state then becomes `decommissioned`, and the server state kept on the first drive (IAM, configuration, event queues) is copied to the next pool when the first drive belongs to the decommissioned pool.
 - Then remove the pool's drives from the command line and restart. A pool that is not decommissioned cannot be left out: the server refuses to start without it. The last pool taking data cannot be decommissioned.
 - The admin API has `GET /pinion/admin/v1/pools` and `POST /pinion/admin/v1/pools/N/decommission` (and `/cancel`), with the permissions `admin:ServerInfo` and `admin:Decommission`.
+- **In a distributed deployment**, whichever node gets the request, the cluster metadata (Raft) leader runs the decommission, and a new leader continues it. When it ends:
+  - the lock service moves to the nodes of the remaining pools (once every node took the new group);
+  - the nodes that held only this pool leave the metadata group and can be turned off;
+  - the other nodes remove the pool from `cluster.json` and start without it from then on. Nodes started with a hand-written list need the pool removed from that list.
 
 ## Choose the parity
 
@@ -110,7 +115,7 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
 
 ## Plan the capacity
 
-Usable capacity is raw capacity × (N − P) ÷ N, a little less in practice because of metadata.
+Usable capacity is raw capacity × (N − P) ÷ N, a little less in practice because of metadata. Small objects kept inside `meta.json` take a full copy on every drive, up to 128 KiB per object across the set.
 
 With the default parity (failures are counted per set):
 
@@ -251,10 +256,15 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
 | Command | What it does |
 |---|---|
 | `pinion cluster init --advertise https://HOST:PORT ENDPOINT...` | creates the CA and this node's certificate and prints a join token; `--advertise` must be `https://` and one of the listed nodes |
+| `pinion cluster init --advertise https://HOST:PORT DIR...` | makes a server that runs alone node 1 of a cluster, with its drives and data ([Turn a single server into a cluster](#turn-a-single-server-into-a-cluster)) |
 | `pinion cluster join TOKEN --advertise https://HOST:PORT` | checks the CA named in the token, joins and receives a node certificate |
 | `pinion cluster token` | issues a new join token (only on the node with the CA); the previous token stops working |
 | `pinion cluster status ALIAS` | shows the nodes and their role in the metadata (Raft) group |
 | `pinion cluster remove ALIAS NODE_URL` | removes a node from the metadata membership |
+| `pinion cluster add ALIAS --nodes N [--drives PATH...]` | opens a request for new machines and prints `pinion join TOKEN` ([Add nodes to a distributed deployment](#add-nodes-to-a-distributed-deployment)); `--status` shows its progress, `--cancel` closes it |
+| `pinion cluster add ALIAS --witness` | opens a request for a witness, a machine with no drive that votes and holds locks ([A witness for two machines](#a-witness-for-two-machines)) |
+| `pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash]` | lays the pools out again as one pool over every machine ([Protect data across machines](#protect-data-across-machines)); `--status`, `--cancel` |
+| `pinion join TOKEN [--drives PATH...] [--advertise https://HOST:PORT] [--address :PORT]` | makes this machine a node of a new pool and runs the server |
 
 - Every subcommand accepts `--cluster-dir DIR` (`PINION_CLUSTER_DIR`, default `~/.pinion/cluster`); so does `pinion server --cluster-dir DIR`.
 - The directory holds `cluster.json`, `ca.crt`, `node.crt` and `node.key`. `ca.key`, the CA's private key, exists only on the node that ran `init`.
@@ -262,6 +272,216 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
 
 > [!WARNING]
 > A join token stays valid, for any number of joins, until `pinion cluster token` replaces it. Once every node has joined, run `pinion cluster token` to invalidate the old token. `ca.key` can issue node certificates: back it up and keep it unreadable for others.
+
+## Add nodes to a distributed deployment
+
+New machines can be added to a running cluster as a group: their drives become a new pool. Existing data stays where it is, and new objects are spread by free space. S3 keeps serving throughout.
+
+### From the Console: new servers on the network (simplest)
+
+1. On the new server, run `pinion join` with no token. With Docker:
+
+   ```sh
+   docker run -d --name pinion --restart unless-stopped --network host \
+     -v pinion:/home/nonroot/.pinion -v /data1:/data1 -v /data2:/data2 \
+     ghcr.io/paps-jp/pinion:{{version}} join
+   ```
+
+   ```text
+   Waiting to be added to a cluster (2 drive(s): /data1 /data2).
+   In the cluster's Console, open Cluster → New servers, choose "new-box" and enter the code:  482 913
+   ```
+
+2. In the cluster's Console, open Cluster → New servers. The server shows there within seconds. Tick it, enter the code it shows, and choose Add as a pool (or Add as a witness). It then joins as with `pinion join TOKEN` below, and the pool is added once every chosen server runs.
+
+- The drives are the ones given with `--drives` (or `PINION_JOIN_DRIVES`), else the empty directories `/data`, `/data1`... or `/mnt/disk1`... A server without drives can only be a witness. The servers of one pool use the same drive paths.
+- Servers announce themselves by UDP multicast (group 239.255.80.73, port 9078) on the local network; open UDP 9078 and TCP 9000 in the firewall. A container needs `--network host`. A server the Console does not list (another network) is found with Find by address.
+- The code is derived from the new server's own certificate and the cluster checks it before it sends anything: another machine claiming to be that server shows another code. The join token goes to the server only over that certificate. After five wrong codes, the server pauses for a minute.
+- In a container that runs `pinion server`, `PINION_JOIN=discover` waits the same way.
+- The servers must run the same version as the cluster.
+- Without the Console: `pinion cluster discover local` lists the waiting servers (`--address HOST` finds one by address) and `pinion cluster adopt local ID:CODE...` adds them (`--witness` for a witness).
+
+### Clusters created with pinion cluster (recommended)
+
+Each new machine needs one command.
+
+1. On the cluster, say how many machines you add. The Console does the same under Cluster → Add nodes, and also shows how much space the pool adds and whether it survives a machine stopping.
+
+   ```sh
+   pinion cluster add local --nodes 2
+   ```
+
+   ```text
+   New pool: 2 nodes with 4 drives each (/data1 /data2 /data3 /data4).
+
+   On each new machine, run:
+
+     pinion join pinion-join-eyJ1Ijoi...
+
+   or with Docker:
+
+     docker run -d --name pinion --restart unless-stopped --network host --user 0:0 -v pinion:/home/nonroot/.pinion -v /data1:/data1 ... ghcr.io/paps-jp/pinion:{{version}} join pinion-join-eyJ1Ijoi...
+
+   Joined: 0 of 2
+   ```
+
+2. Install Pinion on each new machine and run the line it printed:
+
+   ```sh
+   pinion join pinion-join-eyJ1Ijoi...
+   ```
+
+   - It asks any node of the cluster to join, then runs the server, which waits.
+   - The drives are the paths the existing nodes use; give others with `--drives /mnt/disk{1...4}` (as many as the existing nodes have). They must be empty.
+   - The machine's address is the one its request comes from; behind NAT or on another interface, give `--advertise https://HOST:9000`. `--address :9000` changes the port.
+   - On a Docker network other than `--network host` (Docker Compose, for example), give the container's name: `... join pinion-join-... --advertise https://node5:9000`. A container's address may change when it restarts; its name does not.
+   - From then on, `pinion server` alone starts it. The Docker line keeps the same membership when the container is recreated.
+
+3. Once all the machines joined, the cluster adds them as a pool by itself:
+   - every node first opens the pool, without placing new data on it;
+   - once all of them have it, new objects go to it;
+   - the request then closes. `pinion cluster add local --status` shows the progress.
+
+```sh
+pinion cluster add local --status   # the machines that joined and whether they answer
+pinion cluster add local --cancel   # close the request (the machines that joined leave the cluster)
+```
+
+> [!WARNING]
+> With the token, a new machine receives the root credentials (and the KMS master key). Keep it as secret as the root password. It stops working once the pool is added or the request canceled.
+
+- The new machines' drives are interleaved over them (machine 1's first drive, machine 2's first drive, ...), so an erasure set spreads over the machines and survives the loss of one whenever its parity allows. A pool of one machine cannot be read while that machine is down.
+- Any node accepts a join: the node that ran `pinion cluster init` puts the cluster CA, encrypted with the root password, in the cluster metadata.
+- New machines enter the metadata group (Raft) as learners and become voters while fewer than five vote.
+- Every node records the new pool in `cluster.json`, so `pinion server` alone restarts any of them; a node that was down opens the pool from `pools.json` when it starts.
+- In a container that runs `pinion server` instead of `pinion join`, set `PINION_JOIN` to the token (and `PINION_JOIN_DRIVES`, `PINION_ADVERTISE` as needed).
+
+### Turn a single server into a cluster
+
+A server that runs alone with two drives or more becomes the first node of a cluster, with its data, users and settings. Machines are then added as above. The Console shows the same steps under Cluster → Add machines, with this server's drives filled in.
+
+1. On the server, run `pinion cluster init` with the address the other machines reach it at and the drives it runs with, in the same order. The server may keep running: the drives are only read.
+
+   ```sh
+   pinion cluster init --advertise https://node1:9000 /data{1...4}
+   ```
+
+   ```text
+   This server (4 drives, 1 pool(s), 12 bucket(s)) is now node 1 of cluster 3f0c..., as https://node1:9000.
+   Its data stays on its drives. Its users, KMS keys and replication targets move into the cluster metadata when it starts.
+   ```
+
+2. Restart the server. `pinion server` alone works, and so does the command it ran with (`pinion server /data{1...4}`), so a service file or a container needs no change.
+3. Add machines: `pinion cluster add local --nodes 2`, then the printed line on each new machine.
+
+> [!IMPORTANT]
+> After the restart, S3 is served over HTTPS with the cluster certificate on the same port. Point the applications to `https://node1:9000` and have them trust `ca.crt` of the cluster directory (`~/.pinion/cluster/ca.crt`). A server started with its own certificate (`~/.pinion/certs`) keeps it.
+
+- The drives keep their format: the objects, the bucket settings (versioning, lifecycle, Object Lock, policies, quotas, ...) and the pools stay as they are, without copying.
+- On its first start as a cluster node, the server moves its users, groups, policies, access keys, KMS key names, replication targets and pending approvals into the cluster metadata. `pinion cluster add` waits until that is done, so new machines receive them.
+- Keep the root password and `PINION_KMS_SECRET_KEY`: the moved configuration is encrypted with them.
+- The first pool stays on this server: while it is down, the objects of that pool cannot be read. To spread them over the new machines, decommission the first pool once the new pool is added ([Decommission a pool](#decommission-a-pool)); its objects move to the other pools while S3 keeps serving.
+- In Docker, run the command inside the container (`docker exec pinion pinion cluster init --advertise https://HOST:9000 /data1 /data2 ...`), then recreate it with `--network host` (or publish the port and give the host's address) so that the other machines reach it.
+
+A server with one drive (`pinion server` without arguments, or the default `docker run ... server /data`) keeps every object as a whole file, which a cluster cannot use as a pool, so `pinion cluster init` refuses it. Create a cluster on the new machines instead, copy the data with [`pinion migrate`](/migration/), then point the applications to the cluster.
+
+### Clusters started with a hand-written node list
+
+1. Start the new nodes with the current list followed by their own drives. They wait until the pool is added.
+
+   ```sh
+   pinion server http://node{1...4}:9000/data{1...4} http://node{5...8}:9000/data{1...4}
+   ```
+
+2. On a running node, add the pool. It is formatted, opened on every node and put to use while the deployment runs.
+
+   ```sh
+   pinion admin pool add local http://node{5...8}:9000/data{1...4}
+   ```
+
+3. Start the existing nodes with the longer list the next time they restart; with the old list they open the new pool from `pools.json` anyway.
+
+Restarting every node with the longer list works too: the first node formats the new pool and the others wait for it. The admin API is `POST /pinion/admin/v1/pools` with `{"endpoints": [...]}`.
+
+### How it works
+
+- **`pools.json`** records the drives (endpoints) and the state of every pool, on every drive of every pool. In a distributed deployment only the metadata leader writes it; the other nodes read it again when the leader announces a revision (Raft) or a peer reports a newer one at the next ping.
+- **Two steps**: a new pool is first `adding` (every node opens it, no new key goes to it), then `active` once every node has it, so no key is written to two pools while the nodes switch over.
+- **Locks**: the writers of a key are serialized across pools by the lock service of the first pool's nodes, so adding a pool does not pause writes.
+
+## Protect data across machines
+
+A pool added with new machines lives on those machines only: when one of them stops, the data of its pool cannot be read, and when it breaks, that data is lost. A re-layout turns the pools into one pool over every machine, so that any one machine can be lost. It works like a RAID over machines: with two machines, one machine's worth of space holds data; with three, two; with N, N−1.
+
+```sh
+pinion cluster relayout local --dry-run     # what it would do
+pinion cluster relayout local --rate 100MB  # start it, at most 100 MB/s
+pinion cluster relayout local --status      # progress (--cancel stops it)
+```
+
+```text
+Data on one machine only (lost with it): 1.2TiB
+
+New pool: 8 drives over 2 machines, 1 set(s) of 8, EC:4 (50% of the space holds data)
+  A machine that stops: no data is lost and reads go on; writes wait until it is back.
+  Data: 1.2TiB, taking 2.4TiB now and 2.4TiB after (pools [0 1] move).
+
+MACHINE                             DRIVES         FREE        NEEDS       WRITES
+https://node1:9000                       4       3.1TiB       1.2TiB       1.2TiB (300.0GiB per drive)
+https://node2:9000                       4       3.6TiB       1.2TiB       1.2TiB (300.0GiB per drive)
+```
+
+The Console shows the same under Cluster → Protect across machines, with the speed limit and a Start button.
+
+- The new pool's drives are directories on the disks the machines use already (`/data1/.pinion-pool2`, ...), the machines interleaved; its parity is the most drives one machine holds in a set.
+- The old pools then drain into it, all at once, so that no object moves twice; S3 keeps serving. When they are empty they are decommissioned. Do not delete the old drive directories (`/data1`): the new pool is inside them.
+- **Writes to the SSDs**: each machine writes its share of the data once (the WRITES column); removing the old shards writes nothing. A consumer SSD rated for a few hundred TBW spends well under 1% of it on a re-layout. `--rate` bounds the speed (the total written stays the same) to keep the drives cool and responsive; `--clean-trash` empties the expired trash first, so that less moves.
+- It refuses when a machine lacks room, or when the data already sits in one pool over every machine (nothing would change but the drives would be rewritten), and leaves cold pools out ([SSDs and HDDs](#ssds-and-hdds-the-cold-tier)).
+- `--cancel` stops it: the data moved so far stays in the new pool and stays readable.
+
+What a machine that stops leaves:
+
+| Machines | Reads | Writes | Settings (users, pools) |
+|---|---|---|---|
+| 2 | go on | wait until it is back | wait, unless a [witness](#a-witness-for-two-machines) runs |
+| 3 or more | go on | go on | go on |
+
+With two machines, a set has as many shards on each machine as it has parity; a write needs one more than half of them, so it waits for the machine to return. Nothing is lost either way.
+
+### A witness for two machines
+
+A witness is a third machine that holds no data: a small VM or a Raspberry Pi. It votes in the cluster metadata and holds locks, so that the machine left still has a majority: users, settings and pool operations go on while the other machine is down. It never becomes the metadata leader.
+
+```sh
+pinion cluster add local --witness   # prints `pinion join TOKEN`
+pinion join pinion-join-...          # on the witness machine
+```
+
+`pinion cluster status local` lists it, and the lock service takes it in. The token gives the witness the root credentials: keep it secret.
+
+## SSDs and HDDs: the cold tier
+
+Pools of slower drives (HDDs) can hold the data that is rarely read, while new objects stay on the fast pools.
+
+1. Put the HDD pool in the cold tier. New objects then go to the other pools.
+
+   ```sh
+   pinion admin pool tier local 1 cold      # pinion admin pool tier local 1 standard undoes it
+   ```
+
+2. Move old objects there with a lifecycle rule that transitions them to `COLD`:
+
+   ```xml
+   <LifecycleConfiguration>
+     <Rule><ID>to-hdd</ID><Status>Enabled</Status><Filter><Prefix>logs/</Prefix></Filter>
+       <Transition><Days>30</Days><StorageClass>COLD</StorageClass></Transition></Rule>
+   </LifecycleConfiguration>
+   ```
+
+- A key moves with all its versions once its current version is old enough; reads find it where it is, and GET and HEAD answer `x-amz-storage-class: COLD`.
+- A key written again stays in the pool it is in.
+- The last standard pool cannot go cold; when every standard pool is full or draining, new objects go to the cold tier rather than nowhere.
+- Typical layouts: two SSD machines laid out as one pool plus an HDD machine as the witness and the cold tier; or an SSD and HDD machine plus an SSD machine, the SSDs laid out together and the HDDs as a cold pool (a cold pool on one machine is unreadable while that machine is down).
 
 ## Cluster metadata (Raft)
 
@@ -275,6 +495,8 @@ Small settings that must be identical across the cluster are replicated with Pin
 ## Locks
 
 Two nodes writing the same key at once could leave different results behind. Before a write, Pinion takes a lock (a lease) from a majority of the nodes, so writes to the same key happen one after another. A lease lasts 30 seconds and is refreshed while it is held; if the holder dies, the lease expires and another node can take it.
+
+The lock service is the nodes of the first pool; adding pools does not change it. When the first pool is decommissioned (also by a re-layout), it moves to the nodes of the remaining pools and the witnesses (at most five): first a lock needs a majority of both the old and the new nodes, and once every node took that step, a majority of the new ones. A key is never locked in two places. `pinion cluster status ALIAS` shows the lock service.
 
 ## Healing
 
@@ -302,7 +524,7 @@ heal finished: 7 objects checked (healed=7)
 | Flag | Meaning |
 |---|---|
 | `--dry-run` | report only, repair nothing |
-| `--deep` | read every block and check its SHA-256; without it, only the presence and size of files are checked |
+| `--deep` | read every block and check its hash; without it, only the presence and size of files are checked |
 | `--no-wait` | return as soon as the job starts; follow it with `--status` |
 | `--status` | show the running or last job |
 
@@ -429,7 +651,7 @@ A server with one drive (`pinion server /data`) uses a format of its own (format
   .pinion.sys/config/          IAM, KMS, replication, approvals and other settings
   buckets/bkt-<name>/bucket.json                          bucket settings
   buckets/bkt-<name>/objects/<h2>/<sha256(key)>/meta.json  every version of a key
-  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>     data
+  buckets/bkt-<name>/objects/<h2>/<sha256(key)>/d-<id>     data (objects of up to 32 KiB are inside meta.json)
   buckets/bkt-<name>/index/                               key index
 ```
 

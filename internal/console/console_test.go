@@ -393,3 +393,178 @@ func TestUsersAndPermissions(t *testing.T) {
 		t.Fatalf("after delete: %v", users)
 	}
 }
+
+// The console forwards /api/admin/... to the admin API with the user's own
+// key: groups, policies and service accounts work for an administrator, a
+// user keeps only its own rights, and other admin resources are not reached.
+func TestAdminForwarding(t *testing.T) {
+	b, _ := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+
+	doc := []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::logs/*"]}]}`)
+	if p := b.ok("PUT", "/admin/policies/logs-read", doc); p["name"] != "logs-read" {
+		t.Fatalf("put policy: %v", p)
+	}
+	if st, out := b.call("PUT", "/admin/policies/broken", []byte(`{"Statement":`), true); st != 400 || errCode(out) == "" {
+		t.Fatalf("invalid policy: %d %v", st, out)
+	}
+	created := b.ok("POST", "/admin/users", map[string]any{"accessKey": "dev", "policies": []string{"readonly"}})
+	secret, _ := created["secretKey"].(string)
+	b.ok("PATCH", "/admin/users/dev", map[string]any{"policies": []string{"readonly", "logs-read"}})
+	if u := b.ok("GET", "/admin/users/dev", nil); fmt.Sprint(u["policies"]) != "[readonly logs-read]" {
+		t.Fatalf("user policies: %v", u)
+	}
+	b.ok("POST", "/admin/groups", map[string]any{"name": "devs", "members": []string{"dev"}, "policies": []string{"logs-read"}})
+	b.ok("PATCH", "/admin/groups/devs", map[string]any{"status": "disabled"})
+	if g := b.ok("GET", "/admin/groups/devs", nil); g["status"] != "disabled" || fmt.Sprint(g["members"]) != "[dev]" {
+		t.Fatalf("group: %v", g)
+	}
+	sa := b.ok("POST", "/admin/service-accounts", map[string]any{"parent": "dev", "name": "ci"})
+	if sa["secretKey"] == nil || sa["parent"] != "dev" {
+		t.Fatalf("service account: %v", sa)
+	}
+	if list := b.ok("GET", "/admin/service-accounts?parent=dev", nil)["serviceAccounts"].([]any); len(list) != 1 {
+		t.Fatalf("service accounts: %v", list)
+	}
+	// The cluster page: a verify job, and the answers of a single node
+	// with one pool.
+	if j := b.ok("POST", "/admin/verify", nil); j["kind"] != "verify" {
+		t.Fatalf("verify: %v", j)
+	}
+	if j := b.ok("GET", "/admin/heal", nil); j["kind"] != "verify" {
+		t.Fatalf("heal status: %v", j)
+	}
+	if st, out := b.call("GET", "/admin/cluster", nil, true); st != 404 || errCode(out) != "NotClustered" {
+		t.Fatalf("cluster on one node: %d %v", st, out)
+	}
+	if st, out := b.call("GET", "/admin/pools", nil, true); st != 404 || errCode(out) != "OnePool" {
+		t.Fatalf("pools with one pool: %d %v", st, out)
+	}
+
+	// Resources outside the list, and paths that climb, are not forwarded.
+	for _, p := range []string{"/admin/chaos", "/admin/kms", "/admin/../users", "/admin/users/../chaos"} {
+		if st, _ := b.call("GET", p, nil, true); st != 404 {
+			t.Fatalf("GET %s: %d", p, st)
+		}
+	}
+	if st, out := b.call("POST", "/admin/groups", map[string]any{"name": "x"}, false); st != 403 || errCode(out) != "CSRF" {
+		t.Fatalf("missing CSRF header: %d %v", st, out)
+	}
+
+	// The user keeps its own rights: no groups, but its own service accounts.
+	r := newBrowser(t, b.base)
+	r.ok("POST", "/login", map[string]string{"accessKey": "dev", "secretKey": secret})
+	if st, out := r.call("GET", "/admin/groups", nil, true); st != 403 || errCode(out) != "AccessDenied" {
+		t.Fatalf("user lists groups: %d %v", st, out)
+	}
+	own := r.ok("POST", "/admin/service-accounts", map[string]any{"name": "laptop"})
+	if own["parent"] != "dev" {
+		t.Fatalf("own service account: %v", own)
+	}
+	if list := r.ok("GET", "/admin/service-accounts?parent=dev", nil)["serviceAccounts"].([]any); len(list) != 2 {
+		t.Fatalf("own service accounts: %v", list)
+	}
+	r.ok("DELETE", "/admin/service-accounts/"+own["accessKey"].(string), nil)
+
+	// A policy still attached is refused with a hint, then removed.
+	if st, out := b.call("DELETE", "/admin/policies/logs-read", nil, true); st != 409 || errCode(out) != "PolicyInUse" {
+		t.Fatalf("delete attached policy: %d %v", st, out)
+	}
+	b.ok("DELETE", "/admin/groups/devs", nil)
+	b.ok("DELETE", "/admin/users/dev", nil)
+	b.ok("DELETE", "/admin/policies/logs-read", nil)
+}
+
+// The bucket settings page: versioning, Object Lock, lifecycle rules (the
+// trash rules stay), replication to a registered target and the policy.
+func TestBucketSettings(t *testing.T) {
+	b, inst := setup(t)
+	b.ok("POST", "/login", map[string]string{"accessKey": rootUser, "secretKey": rootPass})
+	b.ok("POST", "/buckets", map[string]string{"name": "src"})
+	b.ok("POST", "/buckets", map[string]string{"name": "dr-site"})
+
+	settings := func() map[string]any { return b.ok("GET", "/buckets/src/settings", nil) }
+	if s := settings(); s["versioning"] != "" || s["lock"].(map[string]any)["enabled"] != false || len(s["lifecycle"].([]any)) != 0 || s["policy"] != "" {
+		t.Fatalf("new bucket: %v", s)
+	}
+	b.ok("POST", "/buckets/src/versioning", map[string]string{"status": "Suspended"})
+	if s := settings(); s["versioning"] != "Suspended" {
+		t.Fatalf("suspended: %v", s)
+	}
+	if st, _ := b.call("POST", "/buckets/src/versioning", map[string]string{"status": "Off"}, true); st != 400 {
+		t.Fatalf("bad versioning status: %d", st)
+	}
+
+	// The trash and a rule of the user's own live side by side.
+	b.ok("POST", "/buckets/src/trash", map[string]int{"days": 7})
+	b.ok("POST", "/buckets/src/lifecycle", map[string]any{"id": "logs", "prefix": "logs/", "expireDays": 30, "abortDays": 3})
+	b.ok("POST", "/buckets/src/lifecycle", map[string]any{"id": "logs", "prefix": "logs/", "expireDays": 60})
+	lc := settings()["lifecycle"].([]any)
+	if len(lc) != 3 {
+		t.Fatalf("lifecycle: %v", lc)
+	}
+	var own map[string]any
+	for _, x := range lc {
+		if r := x.(map[string]any); r["id"] == "logs" {
+			own = r
+		} else if r["trash"] != true {
+			t.Fatalf("trash rule: %v", r)
+		}
+	}
+	if own == nil || own["expireDays"] != float64(60) || own["abortDays"] != nil || own["prefix"] != "logs/" {
+		t.Fatalf("own rule: %v", own)
+	}
+	for _, bad := range []map[string]any{{"id": "x"}, {"id": "pinion-trash", "expireDays": 1}, {"id": "x", "keepVersions": 2}} {
+		if st, _ := b.call("POST", "/buckets/src/lifecycle", bad, true); st != 400 {
+			t.Fatalf("bad rule %v: %d", bad, st)
+		}
+	}
+	b.ok("DELETE", "/buckets/src/lifecycle?id=logs", nil)
+	if lc := settings()["lifecycle"].([]any); len(lc) != 2 {
+		t.Fatalf("after delete: %v", lc)
+	}
+
+	// Object Lock: enabling it turns versioning on; the default can go.
+	b.ok("POST", "/buckets/src/lock", map[string]any{"mode": "governance", "days": 30})
+	if s := settings(); s["versioning"] != "Enabled" || fmt.Sprint(s["lock"]) != "map[days:30 enabled:true mode:GOVERNANCE years:0]" {
+		t.Fatalf("lock: %v", s)
+	}
+	b.ok("POST", "/buckets/src/lock", map[string]any{})
+	if s := settings(); fmt.Sprint(s["lock"]) != "map[days:0 enabled:true mode: years:0]" {
+		t.Fatalf("lock cleared: %v", s)
+	}
+	if st, _ := b.call("POST", "/buckets/src/lock", map[string]any{"mode": "GOVERNANCE"}, true); st != 400 {
+		t.Fatalf("lock without days: %d", st)
+	}
+
+	// Replication to a target registered through the admin API.
+	dst := httptest.NewServer(inst.Handler)
+	t.Cleanup(dst.Close)
+	if st, out := b.call("POST", "/buckets/src/replication", map[string]any{"target": "dr"}, true); st != 400 {
+		t.Fatalf("unknown target: %d %v", st, out)
+	}
+	b.ok("POST", "/admin/replication/targets", map[string]any{"id": "dr", "endpoint": dst.URL, "bucket": "dr-site", "accessKey": rootUser, "secretKey": rootPass})
+	b.ok("POST", "/buckets/src/replication", map[string]any{"target": "dr", "prefix": "docs/", "deleteMarkers": true})
+	reps := settings()["replication"].([]any)
+	if len(reps) != 1 || fmt.Sprint(reps[0]) != "map[deleteMarkers:true destBucket:dr-site id:to-dr prefix:docs/ status:Enabled target:dr]" {
+		t.Fatalf("replication: %v", reps)
+	}
+	b.ok("DELETE", "/buckets/src/replication?rule=to-dr", nil)
+	if reps := settings()["replication"].([]any); len(reps) != 0 {
+		t.Fatalf("replication removed: %v", reps)
+	}
+
+	// The bucket policy.
+	pol := []byte(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::src/*"]}]}`)
+	b.ok("PUT", "/buckets/src/policy", pol)
+	if s := settings(); !strings.Contains(s["policy"].(string), "s3:GetObject") {
+		t.Fatalf("policy: %v", s)
+	}
+	if st, _ := b.call("PUT", "/buckets/src/policy", []byte(`{"Statement":`), true); st != 400 {
+		t.Fatalf("broken policy: %d", st)
+	}
+	b.ok("DELETE", "/buckets/src/policy", nil)
+	if s := settings(); s["policy"] != "" {
+		t.Fatalf("policy removed: %v", s)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,8 @@ import (
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/oidc"
 	"github.com/paps-jp/pinion/internal/otel"
+	"github.com/paps-jp/pinion/internal/replication"
+	"github.com/paps-jp/pinion/internal/search"
 	"github.com/paps-jp/pinion/internal/server"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/topology"
@@ -191,17 +194,34 @@ func localURL(addr string) string {
 }
 
 // registerLocalAlias points the "local" alias at this server unless the user
-// already uses that name for a different URL.
-func (a *App) registerLocalAlias(url, user, pass, caFile string) (bool, error) {
+// already uses that name for a different URL. An alias at one of replaces
+// (earlier URLs of this server) is updated.
+func (a *App) registerLocalAlias(url, user, pass, caFile string, replaces ...string) (bool, error) {
 	cf, err := a.loadConfig()
 	if err != nil {
 		return false, err
 	}
-	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url {
+	if cur, ok := cf.Aliases["local"]; ok && cur.URL != url && !slices.Contains(replaces, cur.URL) {
 		return false, nil
 	}
 	cf.Aliases["local"] = Alias{URL: url, AccessKey: user, SecretKey: pass, CAFile: caFile}
 	return true, a.saveConfig(cf)
+}
+
+// sameDrives reports whether args (drive paths, possibly with ellipses) are
+// the paths local, in the same order.
+func sameDrives(args, local []string) bool {
+	exp, err := topology.ExpandEllipses(args)
+	if err != nil || len(exp) != len(local) || len(local) == 0 {
+		return false
+	}
+	for i, p := range exp {
+		abs, err := filepath.Abs(p)
+		if err != nil || filepath.Clean(abs) != filepath.Clean(local[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // clusterDir returns the cluster directory: the flag, or ~/.pinion/cluster.
@@ -250,13 +270,39 @@ func runServer(a *App, args []string) error {
 	// the listen port and the node certificates.
 	var cdir *clusterdir.Dir
 	var ccfg clusterdir.Config
+	if tok := a.env("PINION_JOIN"); tok != "" && len(pos) == 0 && !a.clusterDir(*clusterDirFlag).Exists() {
+		// A new node of a pool (containers): join, then run. "discover"
+		// waits to be added from a cluster's Console instead of a token.
+		d := a.clusterDir(*clusterDirFlag)
+		if tok == "discover" {
+			var err error
+			if tok, err = a.waitForAdoption(splitList(a.env("PINION_JOIN_DRIVES")), *addr); err != nil {
+				return err
+			}
+		}
+		if err := a.joinPool(d, tok, splitList(a.env("PINION_JOIN_DRIVES")), a.env("PINION_ADVERTISE"), *addr); err != nil {
+			return err
+		}
+	}
+	var groups []int
+	var standby []string
 	if d := a.clusterDir(*clusterDirFlag); d.Exists() {
 		if ccfg, err = d.Load(); err != nil {
 			return err
 		}
 		cdir = &d
+		if len(pos) > 0 && !strings.Contains(pos[0], "://") {
+			// The drive paths a server ran with before `pinion cluster init`
+			// made it the first node of a cluster stand for the cluster's list.
+			if !sameDrives(pos, ccfg.LocalDrives) {
+				return fmt.Errorf("this machine is a node of cluster %s (%s): start it with `pinion server` and no drive arguments", ccfg.ClusterID, d.Path)
+			}
+			pos = nil
+		}
 		if len(pos) == 0 {
 			pos = ccfg.Pool
+			groups = ccfg.Groups
+			standby = ccfg.Drives
 		}
 		if *addr == "" {
 			if u, err := url.Parse(ccfg.Self); err == nil {
@@ -290,9 +336,10 @@ func runServer(a *App, args []string) error {
 	if len(drives) == 0 {
 		drives = splitList(a.env("PINION_VOLUMES", "MINIO_VOLUMES"))
 	}
-	groups, err := driveGroups(drives)
-	if err != nil {
-		return usagef("%v", err)
+	if groups == nil {
+		if groups, err = driveGroups(drives); err != nil {
+			return usagef("%v", err)
+		}
 	}
 	drives, err = topology.ExpandEllipses(drives)
 	if err != nil {
@@ -313,13 +360,46 @@ func runServer(a *App, args []string) error {
 	if cleanup != nil {
 		defer cleanup()
 	}
-	user, pass, credSource, err := a.rootCredentials(*dev)
-	if err != nil {
-		return err
+	kmsKey := a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY")
+	var user, pass, credSource string
+	if cdir != nil && a.env("PINION_ROOT_USER", "MINIO_ROOT_USER", "MINIO_ACCESS_KEY") == "" {
+		// A node that joined with `pinion join` received the deployment's
+		// root credentials (and KMS key).
+		s, ok, err := cdir.Secrets()
+		if err != nil {
+			return err
+		}
+		if ok {
+			user, pass, credSource = s.RootUser, s.RootPassword, filepath.Join(cdir.Path, "secrets.json")
+			if kmsKey == "" {
+				kmsKey = s.KMSSecretKey
+			}
+		}
+	}
+	if user == "" {
+		if user, pass, credSource, err = a.rootCredentials(*dev); err != nil {
+			return err
+		}
 	}
 	fsync := !*dev
 	if v := a.env("PINION_FSYNC"); v != "" {
 		fsync = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "on")
+	}
+	noMetaLog, err := parseMetaLog(a.env("PINION_META_LOG"))
+	if err != nil {
+		return err
+	}
+	pack, err := parsePack(a.env("PINION_PACK"))
+	if err != nil {
+		return err
+	}
+	inlineMax, err := parseInlineMax(a.env("PINION_INLINE_MAX"))
+	if err != nil {
+		return err
+	}
+	bitrotSHA256, err := parseBitrotHash(a.env("PINION_BITROT_HASH"))
+	if err != nil {
+		return err
 	}
 
 	trashDays := 0
@@ -342,6 +422,17 @@ func runServer(a *App, args []string) error {
 	if v := a.env("PINION_HEAL_INTERVAL"); v != "" {
 		if healEvery, err = time.ParseDuration(v); err != nil {
 			return usagef("PINION_HEAL_INTERVAL: %v", err)
+		}
+	}
+	replWorkers, replQueue := 0, 0
+	if v := a.env("PINION_REPLICATION_WORKERS"); v != "" {
+		if replWorkers, err = strconv.Atoi(v); err != nil || replWorkers < 1 || replWorkers > replication.MaxShards {
+			return usagef("PINION_REPLICATION_WORKERS: expected a number from 1 to %d", replication.MaxShards)
+		}
+	}
+	if v := a.env("PINION_REPLICATION_QUEUE_LIMIT"); v != "" {
+		if replQueue, err = strconv.Atoi(v); err != nil || replQueue < 1 {
+			return usagef("PINION_REPLICATION_QUEUE_LIMIT: expected a number of 1 or more")
 		}
 	}
 	parity := 0
@@ -401,15 +492,37 @@ func runServer(a *App, args []string) error {
 		}
 		errc <- mainSrv.Serve(ln)
 	}()
+	if ccfg.Witness {
+		// A witness: the metadata group and the lock service, no storage.
+		wit, err := server.NewWitness(ctx, server.Config{Drives: drives, DriveGroups: groups, Witness: ccfg.Self, Address: ln.Addr().String(),
+			Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, RootUser: user, RootPassword: pass, Fsync: fsync, Log: log})
+		if err != nil {
+			_ = mainSrv.Close()
+			return err
+		}
+		defer wit.Close()
+		a.emit(map[string]any{"status": "ready", "witness": ccfg.Self, "version": version.Version},
+			fmt.Sprintf("Pinion %s: witness %s of cluster %s.\nIt holds no data: it votes in the cluster metadata and holds locks, so that the other machines keep a majority when one stops.",
+				version.Version, ccfg.Self, ccfg.ClusterID))
+		select {
+		case err := <-errc:
+			return err
+		case <-ctx.Done():
+		}
+		sctx, cancel := context.WithTimeout(context.Background(), server.ShutdownTimeout)
+		defer cancel()
+		return mainSrv.Shutdown(sctx)
+	}
 	idp := a.openID()
 	inst, err := server.New(ctx, server.Config{
 		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, BundledPluginsDir: a.bundledPluginsDir(), KMSPlugin: a.env("PINION_KMS_PLUGIN"),
-		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap,
+		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, Standby: standby, Converted: ccfg.Converted,
 		Telemetry:    a.telemetry(log),
-		KMSSecretKey: a.env("PINION_KMS_SECRET_KEY", "MINIO_KMS_SECRET_KEY"), AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
+		KMSSecretKey: kmsKey, AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",
 		Parity: parity, Chaos: *dev || a.env("PINION_CHAOS") == "1", HealInterval: healEvery, RootUser: user, RootPassword: pass, RootPasswordOld: a.env("PINION_ROOT_PASSWORD_OLD", "MINIO_ROOT_PASSWORD_OLD"), Region: *region,
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
-		Fsync: fsync, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		Fsync: fsync, InlineMax: inlineMax, BitrotSHA256: bitrotSHA256, NoMetaLog: noMetaLog, Pack: pack, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
+		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
 		MetricsToken:  a.env("PINION_PROMETHEUS_TOKEN"),
@@ -417,16 +530,28 @@ func runServer(a *App, args []string) error {
 	})
 	if err != nil {
 		_ = mainSrv.Close()
-		return err
+		return explainPermission(err)
 	}
+	// After the HTTP servers stop: the storage flushes its indexes and,
+	// with the meta log, checkpoints it, so the next start has nothing to
+	// replay.
+	defer inst.Close()
 	gate.Ready(inst.Handler)
-	url := localURL(ln.Addr().String())
+	loopback := localURL(ln.Addr().String())
+	url := loopback
 	if tlsCfg != nil {
 		url = "https" + strings.TrimPrefix(url, "http")
 	}
+	if cdir != nil && caFile == cdir.CAFile() && ccfg.Self != "" {
+		// The cluster certificate names the node's advertised address, not
+		// 127.0.0.1.
+		url = ccfg.Self
+	}
 	aliasSet := false
 	if !*noAlias {
-		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile); err != nil {
+		// The alias this server registered under another scheme or address
+		// (before TLS or the cluster certificate) is replaced.
+		if aliasSet, err = a.registerLocalAlias(url, user, pass, caFile, loopback, "https"+strings.TrimPrefix(loopback, "http")); err != nil {
 			log.Warn("could not register the \"local\" alias", "err", err)
 		}
 	}
@@ -806,4 +931,59 @@ func (a *App) telemetry(log *slog.Logger) *otel.Telemetry {
 		return nil
 	}
 	return otel.New(cfg, log)
+}
+
+// parseMetaLog parses PINION_META_LOG: empty or on for the default (the
+// meta log where it is supported), off to sync each meta.json on its own.
+// It returns whether the meta log is off.
+func parseMetaLog(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "on", "1", "true":
+		return false, nil
+	case "off", "0", "false":
+		return true, nil
+	}
+	return false, fmt.Errorf("PINION_META_LOG=%q: use on or off", v)
+}
+
+// parsePack parses PINION_PACK: empty or off for the default (a directory
+// and meta.json per key), on to keep the metadata of new small keys in the
+// key index's log (single drive; the drive becomes format v5 for good).
+func parsePack(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "off", "0", "false":
+		return false, nil
+	case "on", "1", "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("PINION_PACK=%q: use on or off", v)
+}
+
+// parseInlineMax parses PINION_INLINE_MAX: empty for the default, 0 or off
+// to store every object in data files, or a size (16KiB, 4096).
+func parseInlineMax(v string) (int64, error) {
+	switch v = strings.TrimSpace(v); {
+	case v == "":
+		return 0, nil
+	case v == "0" || strings.EqualFold(v, "off"):
+		return -1, nil
+	}
+	n, err := search.ParseSize(v)
+	if err != nil || n < 1 || n > 1<<20 {
+		return 0, fmt.Errorf("PINION_INLINE_MAX: %q is not a size between 1 byte and 1MiB (or 0 to turn inline data off)", v)
+	}
+	return int64(n), nil
+}
+
+// parseBitrotHash parses PINION_BITROT_HASH: empty or crc32c for CRC-32C
+// (the default), sha256 for the hash older builds read. It returns whether
+// new shard files use SHA-256.
+func parseBitrotHash(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "crc32c":
+		return false, nil
+	case "sha256":
+		return true, nil
+	}
+	return false, fmt.Errorf("PINION_BITROT_HASH=%q: use crc32c or sha256", v)
 }

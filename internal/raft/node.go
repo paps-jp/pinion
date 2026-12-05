@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math/rand"
 	"sync"
 	"time"
 )
@@ -40,6 +39,8 @@ type NodeConfig struct {
 	// SnapshotEvery compacts the log after that many applied entries.
 	SnapshotEvery uint64
 	Log           *slog.Logger
+	// NoCampaign: the node votes but never stands for election (Options).
+	NoCampaign bool
 }
 
 // ErrDropped reports a proposal that was overwritten by another leader.
@@ -106,8 +107,11 @@ func StartNode(cfg NodeConfig) (*Node, error) {
 			return nil, err
 		}
 	}
-	core := NewCore(cfg.ID, Restore{Hard: hs, Snapshot: snap, Entries: ents, Bootstrap: cfg.Bootstrap},
-		Options{Rand: rand.New(rand.NewSource(time.Now().UnixNano()))})
+	// The core seeds its election timeouts from a random source. A seed
+	// from the clock is the same for nodes started at the same moment
+	// (in-process clusters, a coarse clock): they would time out together
+	// and split every vote.
+	core := NewCore(cfg.ID, Restore{Hard: hs, Snapshot: snap, Entries: ents, Bootstrap: cfg.Bootstrap}, Options{NoCampaign: cfg.NoCampaign})
 	n := &Node{cfg: cfg, core: core, store: st, recvc: make(chan Message, 4096), propc: make(chan proposal),
 		stop: make(chan struct{}), done: make(chan struct{}), waiters: map[uint64]waiter{}, appliedC: make(chan struct{})}
 	if snap != nil {

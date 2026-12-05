@@ -378,6 +378,14 @@ func TestCLITLSDoctorApply(t *testing.T) {
 	if code, _, errs := run(t, env, "wait", "--ca", ca, "--timeout", "5s", url); code != 0 {
 		t.Fatalf("wait --ca: %s", errs)
 	}
+	// An alias's CA is trusted by wait (the image's health check waits on the
+	// "local" alias).
+	if code, _, errs := run(t, env, "alias", "set", "tl", url, devUser, devPassword, "--ca", ca); code != 0 {
+		t.Fatalf("alias set: %s", errs)
+	}
+	if code, _, errs := run(t, env, "wait", "--timeout", "5s", "tl"); code != 0 {
+		t.Fatalf("wait ALIAS with the alias's CA: %s", errs)
+	}
 
 	// doctor
 	_, out, errs := run(t, env, "--insecure", "doctor", "t", "--data-dir", t.TempDir(), "-o", "json")
@@ -733,12 +741,22 @@ func TestCLIVerifySingleDrive(t *testing.T) {
 	if code, out, errs := run(t, env, "verify", "t"); code != 0 {
 		t.Fatalf("verify: %s %s", out, errs)
 	}
+	// The small object is stored inline in meta.json: damage its data
+	// ("hello verify" in base64 becomes "hello VERIFY").
+	damaged := 0
 	filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
-		if err == nil && strings.HasPrefix(fi.Name(), "d-") {
-			os.WriteFile(p, []byte("hello VERIFY"), 0o644)
+		if err == nil && fi.Name() == "meta.json" {
+			raw, _ := os.ReadFile(p)
+			if bad := strings.Replace(string(raw), "aGVsbG8gdmVyaWZ5", "aGVsbG8gVkVSSUZZ", 1); bad != string(raw) {
+				os.WriteFile(p, []byte(bad), 0o644)
+				damaged++
+			}
 		}
 		return nil
 	})
+	if damaged != 1 {
+		t.Fatalf("inline data found in %d meta.json files", damaged)
+	}
 	if code, out, errs := run(t, env, "verify", "t"); code != ExitError || !strings.Contains(errs, "damaged") {
 		t.Fatalf("verify bitrot on a single drive: %d %s %s", code, out, errs)
 	}
@@ -894,6 +912,58 @@ func TestCLIReplication(t *testing.T) {
 	}
 	if code, out, _ := run(t, env, "replicate", "ls", "src/prod"); code != 0 || !strings.Contains(out, "target dst-drsite bucket drsite") {
 		t.Fatalf("ls: %s", out)
+	}
+
+	// resync: the options reach the server, and a short one answers with
+	// what it queued.
+	if code, out, errs := run(t, env, "replicate", "resync", "src/prod", "--status", "pending,failed", "--prefix", "r", "--since", "1h"); code != 0 ||
+		!strings.Contains(out, "0 version(s) of `src/prod` queued") {
+		t.Fatalf("resync of what is not sent yet: %d %s %s", code, out, errs)
+	}
+	if code, out, errs := run(t, env, "replicate", "resync", "src/prod", "--all", "--since", "2000-01-01"); code != 0 ||
+		!strings.Contains(out, "1 version(s) of `src/prod` queued") {
+		t.Fatalf("resync --all: %d %s %s", code, out, errs)
+	}
+	if code, out, errs := run(t, env, "replicate", "resync", "src/prod", "--all", "--prefix", "elsewhere/", "-o", "json"); code != 0 {
+		t.Fatalf("resync -o json: %d %s %s", code, out, errs)
+	} else if l := jsonLines(t, out); l[0]["bucket"] != "prod" || l[0]["state"] != "finished" || l[0]["queued"].(float64) != 0 || l[0]["prefix"] != "elsewhere/" {
+		t.Fatalf("resync -o json: %s", out)
+	}
+	if code, out, errs := run(t, env, "replicate", "status", "src"); code != 0 || !strings.Contains(out, "resync of prod: finished, 0 key(s) looked at, 0 version(s) queued") {
+		t.Fatalf("status after a resync: %s %s", out, errs)
+	}
+	for _, bad := range [][]string{{"--status", "sent"}, {"--since", "soon"}, {"--since", "-3h"}} {
+		if code, _, errs := run(t, env, append([]string{"replicate", "resync", "src/prod"}, bad...)...); code != ExitUsage {
+			t.Fatalf("resync %v: %d %s, want a usage error", bad, code, errs)
+		}
+	}
+	if code, _, errs := run(t, env, "replicate", "resync", "src/prod", "--all", "--status", "failed"); code != ExitError || !strings.Contains(errs, "cannot be used together") {
+		t.Fatalf("resync --all --status: %d %s", code, errs)
+	}
+	if code, _, errs := run(t, env, "replicate", "resync", "src/prod", "--stop"); code != ExitError || !strings.Contains(errs, "no resync of bucket prod is running") {
+		t.Fatalf("resync --stop without a resync: %d %s", code, errs)
+	}
+	if code, _, errs := run(t, env, "replicate", "resync", "src"); code != ExitUsage {
+		t.Fatalf("resync without a bucket: %d %s", code, errs)
+	}
+}
+
+func TestSinceTime(t *testing.T) {
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
+	for in, want := range map[string]time.Time{
+		"2026-01-31T08:00:00+09:00": time.Date(2026, 1, 30, 23, 0, 0, 0, time.UTC),
+		"2026-01-31":                time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC),
+		"72h":                       time.Date(2026, 3, 7, 12, 0, 0, 0, time.UTC),
+		"90m":                       time.Date(2026, 3, 10, 10, 30, 0, 0, time.UTC),
+	} {
+		if got, err := sinceTime(in, now); err != nil || !got.Equal(want) {
+			t.Errorf("sinceTime(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "soon", "-3h", "0s", "3 days", "2026-13-01"} {
+		if got, err := sinceTime(in, now); err == nil {
+			t.Errorf("sinceTime(%q) = %v, want an error", in, got)
+		}
 	}
 }
 

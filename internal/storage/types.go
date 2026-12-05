@@ -39,6 +39,10 @@ var (
 	ErrPreconditionFailed = errors.New("precondition failed")
 	ErrUnsupportedFormat  = errors.New("unsupported on-disk format")
 	ErrVersionNotFound    = errors.New("version not found")
+	// ErrChecksumMismatch reports that the object checksum declared with
+	// CompleteMultipartUpload differs from the computed one. Nothing was
+	// committed and the upload is kept.
+	ErrChecksumMismatch = errors.New("object checksum mismatch")
 	// ErrReadQuorum and ErrWriteQuorum report that too few drives of an
 	// erasure set are online to read or write consistently.
 	ErrReadQuorum  = errors.New("read quorum not reached: too few drives online")
@@ -255,6 +259,12 @@ type PutOptions struct {
 	ChecksumAlgorithm string
 	ChecksumType      string
 	Tags              map[string]string
+	// WantChecksums is for CompleteMultipartUpload: the checksum of the
+	// whole object that the client declared (algorithm -> base64; a
+	// composite checksum with or without its "-N" suffix). The backend
+	// compares it with the checksum it computes for the upload's algorithm
+	// and returns ErrChecksumMismatch before anything is committed.
+	WantChecksums map[string]string
 	// Object Lock settings of the new version.
 	Retention *Retention
 	LegalHold bool

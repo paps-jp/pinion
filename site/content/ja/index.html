@@ -91,7 +91,7 @@ go build -o pinion ./cmd/pinion
     <a class="card" href="/encryption/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
       <h3>暗号化</h3><p>SSE-S3・SSE-KMS・SSE-C。オブジェクトごとに別の鍵で AES-256-GCM。外部の KMS にもつなげます。</p></a>
     <a class="card" href="/distributed/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></div>
-      <h3>分散構成</h3><p>イレイジャーコーディングで複数のドライブ・ノードに保存。壊れたデータは自動で修復します。</p></a>
+      <h3>分散構成</h3><p>イレイジャーコーディングで複数のドライブ・ノードに保存。壊れたデータは自動で修復します。ドライブはプール単位で足し、古いディスクは止めずに撤去できます。</p></a>
     <a class="card" href="/replication/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M7 7h10l-3-3M17 17H7l3 3"/></svg></div>
       <h3>レプリケーション</h3><p>別の Pinion・MinIO・AWS S3・R2 へ非同期で複製。災害対策のコピーを簡単に作れます。</p></a>
     <a class="card" href="/iam/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 11h4M19 9v4"/></svg></div>
@@ -105,7 +105,7 @@ go build -o pinion ./cmd/pinion
     <a class="card" href="/migration/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h12M12 6l6 6-6 6"/></svg></div>
       <h3>MinIO から移行</h3><p>S3 経由のコピー、止めたドライブの直接取り込み、その場での引き継ぎ。数億件の移行にも。</p></a>
     <a class="card" href="/operations/"><div class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
-      <h3>運用しやすい</h3><p>TLS、Prometheus、OpenTelemetry、<code>pinion doctor</code> による診断、宣言的な設定ファイル。</p></a>
+      <h3>運用しやすい</h3><p>TLS、Prometheus、OpenTelemetry、バケットのクォータ、<code>pinion doctor</code> による診断、宣言的な設定ファイル。小さなオブジェクトはメタデータと一緒に置き、速く読み書きします。</p></a>
   </div>
 </section>
 

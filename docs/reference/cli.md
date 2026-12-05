@@ -260,7 +260,8 @@ One-way replication of new versions to another S3 server (Pinion, MinIO, AWS S3,
 
 ```
 pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2 [--id NAME] [--prefix P] [--delete-markers]
-       pinion replicate ls ALIAS[/BUCKET] | rm ALIAS/BUCKET | status ALIAS | resync ALIAS/BUCKET [--all]
+       pinion replicate ls ALIAS[/BUCKET] | rm ALIAS/BUCKET | status ALIAS
+       pinion replicate resync ALIAS/BUCKET [--all] [--prefix P] [--since TIME|DURATION] [--status pending,failed] [--stop]
        pinion replicate target rm ALIAS ID
 ```
 

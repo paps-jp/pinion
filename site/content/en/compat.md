@@ -36,7 +36,7 @@ Unsupported operations return a `NotImplemented` error that names the reason and
 | Setting ACLs (PutBucketAcl, PutObjectAcl, canned ACLs other than `private`) | Not planned | Use bucket policies and IAM policies. GetBucketAcl and GetObjectAcl return an owner-only ACL |
 | Signature Version 2 | Not planned (accepted only for POST Object policies) | Use SigV4 |
 | Bucket access logging (PutBucketLogging) | Not planned | The audit log is exported with OpenTelemetry (OTLP) |
-| Storage class transitions (lifecycle Transition) | Not supported | Use lifecycle expiration and replication to another S3 server |
+| Storage class transitions (lifecycle Transition) | To `COLD` only | A cold tier of pools (HDDs) in the same deployment; other classes and `NoncurrentVersionTransition` are refused. See [SSDs and HDDs](/distributed/#ssds-and-hdds-the-cold-tier) |
 | Static website configuration (PutBucketWebsite) | Not supported | |
 | GetObjectAttributes, BitTorrent | Not supported | Use HeadObject |
 | MFA Delete | Not supported | Use Object Lock |
@@ -110,7 +110,7 @@ Differences to know about when coming from MinIO:
 - **On-disk format**: Pinion's on-disk format differs from MinIO's `xl.meta`. A MinIO drive cannot be used as a Pinion data directory as it is. Instead, the drives of a stopped MinIO can be imported with `pinion migrate import` or served in place with `pinion server --minio-takeover` ([Migrate from MinIO](/migration/)). Pinion reads MinIO's `xl-single` and `xl` layouts with xl.meta 1.3.
 - **ACLs**: ACLs other than `private` cannot be set. AWS also disables ACLs on new buckets (the Object Ownership default). Use bucket policies for public or shared access.
 - **Signature Version 2**: not accepted; AWS has not accepted it since 2019 either. Only POST Object policies may be signed with V2, for existing form-building libraries.
-- **Transition**: storage class transitions (moving data to another tier or a cloud) are not supported. Only the expiration rules of a lifecycle take effect.
+- **Transition**: a lifecycle Transition moves keys to `COLD`, the pools of the cold tier (HDDs) in the same deployment, with all their versions; GET and HEAD then answer `x-amz-storage-class: COLD`. Other storage classes, cloud tiers and `NoncurrentVersionTransition` are not supported.
 - **`mc admin`**: MinIO's admin API is not supported. Manage users, policies, healing and so on with `pinion admin`. (`mc`'s S3 operations should work, as Pinion is tested with minio-go, but they are not checked in CI.)
 - **Pools**: adding a pool (`minio server /data{1...4} /data{5...8}`) and decommissioning one (`pinion admin pool decommission`) work on a single server; rebalancing between pools is not available, and a distributed deployment cannot get a second pool yet ([Distributed deployments](/distributed/#grow-with-pools)).
 - **Replication**: one-way, asynchronous bucket replication only. MinIO's site replication and active-active (two-way) replication are not available.

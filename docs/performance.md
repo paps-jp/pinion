@@ -157,3 +157,163 @@ What remains (next candidates):
 - A single-stream PUT is capped by MD5 (the ETag, which can only be computed serially) and by S3's body checks (CRC64NVME, plus MD5 again when `Content-MD5` is present). This is why `S3/Put/16MiB` does not change.
 - The speed of the multiplication itself (about 1.5 GB/s on 1 CPU) is the limit of table lookups in pure Go. Going further needs SIMD (assembly, or waiting for `simd/archsimd` to become official).
 - Reading from parity instead of waiting for a slow drive (hedging) and read timeouts are not implemented yet.
+
+### 2026-12-03: small objects inside meta.json (inline data)
+
+Changes:
+
+- An object of at most 32 KiB (on sets of up to 4 drives; 128 KiB ÷ drives on wider sets, at least 4 KiB) is stored inside `meta.json` instead of a data file. A PUT writes and fsyncs one file per drive instead of two, and a GET reads the data together with the metadata. On an erasure set every drive keeps a full copy (see `docs/disk-format.md`).
+- `PINION_BENCH_INLINE=0` turns inline data off in the benchmarks, for comparisons like the one below. The shared suite gained a 16 KiB size.
+
+Medians of `-count 5`, inline off → on, on the same machine (Windows, NTFS, the 4 drives are directories on one NVMe SSD):
+
+| Benchmark | Single drive | Erasure 2+2 (4 drives) |
+|---|---|---|
+| `Put/4KiB/fsync` | 5.73 → 2.85 ms (−50%) | 10.04 → 3.20 ms (−68%) |
+| `Put/16KiB/fsync` | 5.37 → 3.09 ms (−42%) | 9.09 → 3.42 ms (−62%) |
+| `Put/4KiB/nosync` | 3.38 → 1.44 ms (−57%) | 4.34 → 2.20 ms (−49%) |
+| `PutParallel/4KiB/fsync` | 1.49 → 0.98 ms (−34%) | 3.67 → 1.86 ms (−49%) |
+| `Get/4KiB` | 199 → 107 µs (−46%) | 488 → 223 µs (−54%) |
+| `GetParallel/4KiB` | 64.7 → 36.5 µs (−44%) | 173 → 111 µs (−36%) |
+| Allocations, `Put/4KiB` | 77 → 59 | 376 → 173 |
+| `Put/64KiB/fsync` (over the limit, data files either way) | 5.84 → 5.24 ms | 10.4 → 8.3 ms |
+
+The 64 KiB rows take the same path in both runs; their differences show the run-to-run variance of fsync on this machine, not an effect of the change.
+
+warp (Docker Desktop, concurrency 20, 30 seconds, one run each). A first run showed GET and STAT of 4 KiB on 4 drives 30% slower with inline data: every read compared the copies of `meta.json`, now about 5.5 KiB instead of 0.5 KiB, by converting each to a string map key, and every PUT allocated a 32 KiB read buffer. The vote now compares the copies in place and the buffer comes from a pool (STAT allocations 69 → 39 KB). The second run, off → on:
+
+| Workload | 1 drive | 4 drives (EC 2+2) |
+|---|---|---|
+| PUT 4 KiB | 1,666 → 2,002 obj/s (p50 12.0 → 8.9 ms) | 753 → 787 obj/s (p50 27.1 → 25.4 ms) |
+| GET 4 KiB | 23,252 → 33,054 obj/s | 13,927 → 16,240 obj/s |
+| STAT 4 KiB | 16,690 → 36,007 obj/s | 24,789 → 22,735 obj/s |
+
+Single warp runs on Docker Desktop vary widely: the same configuration measured 460 and 1,430 obj/s for PUT 16 KiB on one drive, and 1,518 and 787 obj/s for PUT 4 KiB on 4 drives with inline data, in the two runs. The Go benchmarks above are the reliable comparison; measure concurrent PUTs on a Linux host with real drives before deciding on the next step.
+
+What remains: a small PUT still fsyncs once per drive and request. Batching the fsyncs of concurrent writes (group commit, or a per-drive log of `meta.json` records with CRCs that is fsynced once per batch before the requests are acknowledged) is the next candidate; see the warp results with concurrency first. The rename of `meta.json` into place is not followed by an fsync of the directory.
+
+### 2026-12-04: the meta log (one shared fsync per small write)
+
+A small PUT on a single drive fsynced twice: the key index's WAL (one fsync shared by concurrent writers) and its own `meta.json` (one per request). Measured on the production host (Linux, btrfs on SSD, shared with live load; `PutParallel/4KiB/fsync`, `-cpu` = concurrent writers), per second:
+
+| Writers | `meta.json` fsynced (before) | `meta.json` not fsynced (ceiling) |
+|---|---|---|
+| 1 | 10–27 | 46–60 |
+| 64 | 489–539 | 1,124–1,455 |
+
+Two ways to remove the second fsync were tried:
+
+- **A shared `syncfs` instead of the file's fsync** (writers wait for one file system sync together): 1–58 per second with 64 writers. On btrfs a `syncfs` commits the whole 22 TB file system, other writers' data included, and takes about a second. Rejected.
+- **The meta log** (kept): the WAL record carries the new `meta.json`, so the WAL's group commit alone makes the write durable; `meta.json` is written without its own fsync, and a checkpoint every 30 seconds (or 256 MiB of records) runs `syncfs` in the background and rewrites the covered segments as plain key records. A start after a crash replays the log (see `docs/disk-format.md`).
+
+Meta log off → on, same host and benchmark (`PINION_BENCH_META_LOG=0` turns it off):
+
+| Run | 1 writer | 16 writers | 64 writers |
+|---|---|---|---|
+| 3 s (no checkpoint during the run) | 21–31 → 57–61 | 186–248 → 431–487 | 236–451 → 1,397–1,520 |
+| 15 s | 29 → 36–44 | 208 → 241–382 | 390 → 784–991 |
+| 40 s, with a checkpoint | | | 417 → 680 |
+
+The checkpoint's `syncfs` stalls writers while btrfs commits, so the sustained gain (1.6 times with 64 writers over 40 seconds) is lower than the short runs. Checkpoints every 5 seconds did worse than every 15 or 30 seconds; 30 seconds matches btrfs's own commit interval.
+
+What remains: erasure sets still fsync `meta.json` on each drive per request; the same log would need a per-drive WAL there.
+
+### 2026-12-04: erasure reads answer once the vote is decided
+
+A HEAD or GET on an erasure set read `meta.json` from every drive and waited for all of them before comparing the copies, so it was as slow as the slowest drive. It now answers as soon as enough drives agree that the others cannot change the outcome: a content held by at least the read quorum and by more drives than any other content could still reach. That is the full vote's answer in every case (a randomized test compares the two for 4, 5, 6 and 8 drives). The late copies are still compared in the background, and a stale one is queued for healing as before.
+
+Windows, NVMe, 4 drives (EC 2+2) on the same disk, 4 KiB objects, three interleaved runs each:
+
+| Benchmark | Wait for every drive | Answer when decided |
+|---|---|---|
+| HEAD, 24 in parallel (per operation) | 128–140 µs | 113–157 µs (within noise) |
+| HEAD, one at a time | 319–394 µs | 296–348 µs |
+| HEAD, one at a time, one drive 1 ms late (`BenchmarkStatSlowDrive`) | 1,560–1,584 µs | 363–385 µs |
+
+Throughput does not change: every drive is still read. The gain is in latency when the drives differ, such as a busy or failing disk, or remote drives in distributed mode.
+
+### 2026-12-04: CRC-32C block hashes on erasure sets
+
+A CPU profile of 16 MiB PUTs and GETs on 4 drives (Windows) split the time as: system calls (file I/O) 61%, the ETag's MD5 14%, the shards' SHA-256 10%, Reed–Solomon 7%. SHA-256 looks small, but a single GET hashes its data shards in a few goroutines while the client waits: 16 MiB at 2.2 GB/s per core (with the CPU's SHA instructions) is about 3.6 ms of a 7 ms GET.
+
+One core, a 512 KiB shard block:
+
+| CPU | SHA-256 | CRC-32C |
+|---|---|---|
+| i9-12900F (this machine) | 2.2 GB/s | 31 GB/s |
+| i3-N305 (the production host) | 1.7–1.9 GB/s | 16–20 GB/s |
+
+Erasure set, 4 drives (EC 2+2), MB/s, three interleaved runs each (`PINION_BENCH_BITROT_HASH=sha256` selects the old hash):
+
+| Benchmark | SHA-256 | CRC-32C |
+|---|---|---|
+| `Get/16MiB` (one at a time) | 2,175–2,475 | 4,406–4,783 |
+| `Get/1MiB` | 1,325–1,528 | 1,582–1,876 |
+| `GetParallel/16MiB` | 5,331–5,510 | 4,958–5,555 |
+| `Put/16MiB/nosync` | 583–658 | 566–670 |
+
+PUT is bound by the MD5 of the ETag, which runs over the whole object in one stream; parallel GETs by the disk and memory copies. The single-drive backend has no shard hashes, so it is not affected.
+
+### 2026-12-04: per-key files vs an append-only pack (prototype, not built)
+
+A throwaway program compared, on the production host (btrfs on SSD, 22 TB, 65% full, with the live server writing), 200,000 objects of 4 KiB written by 64 writers in two ways: the meta log path (a log record with a shared fsync, then a key directory and `meta.json` written and renamed, and `syncfs` every 30 seconds) and an append-only pack (the log record only).
+
+| | Key directory + `meta.json` | Pack |
+|---|---|---|
+| Writes per second (whole run) | 750 | 1,271 (about 1,450 when steady) |
+| Latency p50 / p99 | 59 / 166 ms | 38 / 101 ms |
+| Space | 2.72 GB (13.6 KB per object) | 1.12 GB (5.6 KB per object) |
+| Reads, page cache dropped, p50 / p99 | 0.10 / 2.5 ms | 0.13 / 2.1 ms |
+
+- The only `syncfs` of the file run took **4 minutes 30 seconds**: it commits every dirty page of the file system, the live server's included. The meta log's checkpoint has the same cost on a busy volume (it runs in the background, but writes slowed to 0–213 per second at times in this run).
+- Reading 2,000 random `meta.json` files of the live bucket (236 million keys): p50 56–67 µs, p99 0.6–3.3 ms. Directory lookups stay cached (27 GB of page cache), so reads are no reason for packs.
+- The design of a pack store (per-record sequence numbers, segments deleted only by a compactor, format v5) was then built as `PINION_PACK=on` (off by default; see `docs/disk-format.md`). Before that, the takeover's conversion was changed to store small versions inline (one file per key instead of two). The built store was measured afterwards (below).
+
+### 2026-12-04: the meta log on the production host, and its stop and start
+
+The disk backend itself (`PutObject` of 4 KiB, 64 writers, 150 seconds, a fresh bucket on the production volume with the live server writing):
+
+| | Meta log on | Meta log off |
+|---|---|---|
+| Puts per second | 1,056 | 685 |
+| Latency p50 / p99 / p99.9 | 45 / 112 / 5,246 ms | 74 / 193 / 5,413 ms |
+
+Both runs fell close to 0 writes per second in the same 10-second windows (around 35, 75 and 115 seconds): btrfs's own periodic commits or the live load, not the checkpoint. Each checkpoint's `syncfs` took about 2 minutes; writers did not wait for it, but a stop did (`Close` ran a last checkpoint) and took 2 minutes 15 seconds, more than `docker stop` waits. After the changes (the stop waits at most 5 seconds for the sync, the start replays without one):
+
+| | Before | After |
+|---|---|---|
+| Stop | 2 min 15 s | 5.0 s |
+| The start after it (replaying 72,000 records) | 38 s | 7.5 s |
+
+### 2026-12-04: Reed–Solomon with AVX2
+
+A CPU profile of the shard pipeline (`EncodeStream`, 64 MiB) put Reed–Solomon at 26% (EC 4+2) to 43% (EC 12+4) of the CPU of a PUT, behind the ETag's MD5; a degraded read spent about 28% in it. The multiplication by a constant looked up a 256-byte table per byte. On amd64 with AVX2 it now looks up the products of the low and the high 4 bits of 32 bytes at once (`VPSHUFB`, Go assembly in `internal/erasure`); other CPUs and `-tags purego` keep the table code, and the tests compare the two for every coefficient, length and offset. The production host (i3-N305) has AVX2 but is a single drive, so it does not use this code.
+
+i9-12900F (Windows), MB/s of data, medians of interleaved runs (`-tags purego` → AVX2):
+
+| Benchmark | Table | AVX2 |
+|---|---|---|
+| `CodecEncode/4+2`, one core | 1,457–1,917 | 15,216–18,624 |
+| `CodecEncode/12+4`, one core | 841–861 | 6,334–6,776 |
+| `CodecReconstruct/12+4`, one core | 606–854 | 5,787–7,252 |
+| `EncodeStream/4+2` (MD5, RS, CRC-32C) | 514–578 | 725–864 |
+| `DecodeStream/12+4/degraded` | 765–1,222 | 3,857–4,578 |
+| Set EC 2+2 `Put/16MiB/nosync` | 384–421 | 449–555 |
+| Set EC 12+4 `Put/16MiB/nosync` | 260–356 | 451–496 |
+| Set EC 12+4 `GetDegraded/16MiB` | 2,206–2,455 | 3,894–4,400 |
+
+A single PUT is still bound by the ETag's MD5 (one stream); small objects and healthy reads (no Reed–Solomon) do not change.
+
+### 2026-12-04: the pack store on the production host
+
+The disk backend (`Set/PutParallel/4KiB/fsync`, new keys, `PINION_BENCH_PACK=1` for the pack store) in a throwaway directory on the production volume (btrfs on SSD, 66% full, the live server writing; load average 11), at the lowest CPU and I/O priority, the two modes interleaved twice. Puts per second:
+
+| Writers | Meta log (key directory + `meta.json`) | Pack store |
+|---|---|---|
+| 1 (5 s) | 46–52 | 52–55 |
+| 16 (5 s) | 367–400 | 364–374 |
+| 64 (40 s, including a checkpoint) | 640–709 | 1,088–1,200 |
+
+- Up to 16 writers both are bound by the shared fsync of the log, which the two modes have in common.
+- With 64 writers the pack store does about 1.7 times as many writes: a write creates no directory and no file, and its checkpoint has no `syncfs` to run (the log alone is the record). The prototype measured 750 → 1,271 under the same kind of load.
+- Space and cold reads were not measured again (the prototype: 13.6 → 5.6 KB per 4 KiB object, reads alike).

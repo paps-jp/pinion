@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -65,7 +66,15 @@ func (s *Set) Heal(ctx context.Context, o storage.HealOptions, fn func(storage.H
 func (s *Set) verifyKey(bucketName, key string, deep bool) storage.HealItem {
 	it := storage.HealItem{Bucket: bucketName, Key: key, State: storage.HealOK}
 	dir := s.objDir(bucketName, key)
-	m, err := readMeta(dir)
+	b, err := s.getBucket(bucketName)
+	var m *objMeta
+	ok := false
+	if err == nil {
+		m, ok, err = s.readKey(b, key)
+	}
+	if err == nil && !ok {
+		err = fs.ErrNotExist
+	}
 	if err != nil {
 		it.State, it.Detail = storage.HealDamaged, "metadata unreadable: "+err.Error()
 		return it
@@ -77,6 +86,12 @@ func (s *Set) verifyKey(bucketName, key string, deep bool) storage.HealItem {
 		// (MD5 of the part MD5s, "-", part count) instead.
 		var sums []byte
 		unknown := 0
+		if v.IsInline() {
+			if _, err := v.InlineData(); err != nil {
+				problems = append(problems, err.Error())
+			}
+			continue
+		}
 		for _, p := range v.Parts {
 			path := filepath.Join(dir, p.File)
 			fi, err := os.Stat(path)

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"os"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -25,7 +26,16 @@ type Open func(b *testing.B, fsync bool) storage.SetBackend
 // Sizes are the object sizes of the PUT and GET benchmarks: small objects
 // (CI artefacts, metadata), the inline-candidate boundary, one erasure block
 // and a large object.
-var Sizes = []int{4 << 10, 64 << 10, 1 << 20, 16 << 20}
+var Sizes = []int{4 << 10, 16 << 10, 64 << 10, 1 << 20, 16 << 20}
+
+// InlineMax is the backends' inline limit for the benchmarks: the default,
+// or off with PINION_BENCH_INLINE=0 (to compare with data files).
+func InlineMax() int64 {
+	if os.Getenv("PINION_BENCH_INLINE") == "0" {
+		return -1
+	}
+	return 0
+}
 
 const bucket = "bench"
 

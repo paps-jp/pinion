@@ -21,6 +21,7 @@
 package erasure
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -57,6 +58,14 @@ type Options struct {
 	Parity int
 	// BlockSize overrides the erasure block size (tests).
 	BlockSize int
+	// InlineMax is the largest object stored inside meta.json (a full copy
+	// on every drive) instead of erasure-coded data files: 0 is the default
+	// (objmeta.DefaultInlineMax for the set's drive count), negative off.
+	InlineMax int64
+	// SHA256 makes new shard files use the SHA-256 block hash, which older
+	// builds read, instead of CRC-32C (meta.json v4). Existing objects keep
+	// the hash they were written with either way.
+	SHA256 bool
 	// Now overrides the clock (tests).
 	Now func() time.Time
 	Log *slog.Logger
@@ -79,10 +88,11 @@ type Options struct {
 
 // Set is an erasure-coded storage.SetBackend.
 type Set struct {
-	index  int
-	drives []drive.Drive
-	opts   Options
-	coders sync.Map // "k+m" -> *ec.Coder
+	inlineMax int64 // resolved Options.InlineMax (0: off)
+	index     int
+	drives    []drive.Drive
+	opts      Options
+	coders    sync.Map // "k+m" -> *ec.Coder
 
 	mu      sync.RWMutex
 	buckets map[string]*bucket
@@ -101,6 +111,38 @@ type bucket struct {
 
 	cfgMu sync.RWMutex
 	cfg   storage.BucketConfig
+
+	// While ReloadAll builds a new bucket from the drives, the keys changed
+	// in this one are recorded in dirty (and read again into the new one);
+	// once it is replaced, changes also go to fwd.
+	trackMu sync.Mutex
+	dirty   map[string]struct{}
+	fwd     *bucket
+}
+
+// put adds or replaces a key in the listing index.
+func (b *bucket) put(e objmeta.Entry) {
+	b.idx.Put(e)
+	if f := b.track(e.Key); f != nil {
+		f.put(e)
+	}
+}
+
+// del removes a key from the listing index.
+func (b *bucket) del(key string) {
+	b.idx.Del(key)
+	if f := b.track(key); f != nil {
+		f.del(key)
+	}
+}
+
+func (b *bucket) track(key string) *bucket {
+	b.trackMu.Lock()
+	defer b.trackMu.Unlock()
+	if b.dirty != nil {
+		b.dirty[key] = struct{}{}
+	}
+	return b.fwd
 }
 
 func (b *bucket) versioning() string {
@@ -126,7 +168,8 @@ func Open(ctx context.Context, index int, drives []drive.Drive, opts Options) (*
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.DiscardHandler)
 	}
-	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{}}
+	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{},
+		inlineMax: objmeta.InlineLimit(opts.InlineMax, n)}
 	s.heal.init()
 	s.each(ctx, func(_ int, d drive.Drive) error {
 		if err := d.Remove(ctx, tmpDir); err != nil {
@@ -200,7 +243,21 @@ func (s *Set) ecFor(key string) objmeta.EC {
 	for p := range dist {
 		dist[p] = (p + rot) % n
 	}
-	return objmeta.EC{K: n - s.opts.Parity, M: s.opts.Parity, BlockSize: int64(s.opts.BlockSize), Dist: dist}
+	h := ec.HashCRC32C
+	if s.opts.SHA256 {
+		h = ec.HashSHA256
+	}
+	return objmeta.EC{K: n - s.opts.Parity, M: s.opts.Parity, BlockSize: int64(s.opts.BlockSize), Dist: dist, Hash: h.Name()}
+}
+
+// layoutOf returns the shard layout of a data file of size bytes coded
+// with e.
+func layoutOf(e objmeta.EC, size int64) (ec.Layout, error) {
+	h, err := ec.ParseHash(e.Hash)
+	if err != nil {
+		return ec.Layout{}, fmt.Errorf("%w: %v", storage.ErrUnsupportedFormat, err)
+	}
+	return ec.Layout{Size: size, K: e.K, BlockSize: e.BlockSize, Hash: h}, nil
 }
 
 // each runs fn on every drive in parallel and returns the errors by position.
@@ -342,29 +399,57 @@ func (s *Set) ReloadKey(ctx context.Context, bucketName, key string) {
 	if !ok {
 		return
 	}
-	st, err := s.readMeta(ctx, bucketName, key)
+	m, err := s.readMetaEarly(ctx, bucketName, key)
 	if err != nil {
 		return
 	}
-	if len(st.m.Versions) == 0 {
-		b.idx.Del(key)
+	if len(m.Versions) == 0 {
+		b.del(key)
 	} else {
-		b.idx.Put(objmeta.EntryOf(st.m))
+		b.put(objmeta.EntryOf(m))
 	}
 }
 
 // ReloadAll rebuilds every cached bucket and index from the drives (after
 // this node was cut off from its peers and may have missed changes).
+// Writes that run meanwhile are not lost: the keys they change in the old
+// buckets are read again into the new ones.
 func (s *Set) ReloadAll(ctx context.Context) error {
+	s.mu.RLock()
+	old := make(map[string]*bucket, len(s.buckets))
+	for n, b := range s.buckets {
+		old[n] = b
+	}
+	s.mu.RUnlock()
+	for _, b := range old {
+		b.trackMu.Lock()
+		b.dirty = map[string]struct{}{}
+		b.trackMu.Unlock()
+	}
 	fresh := &Set{index: s.index, drives: s.drives, opts: s.opts, buckets: map[string]*bucket{}}
 	fresh.heal.init()
-	if err := fresh.loadBuckets(ctx); err != nil {
-		return err
+	err := fresh.loadBuckets(ctx)
+	if err == nil {
+		s.mu.Lock()
+		s.buckets = fresh.buckets
+		s.mu.Unlock()
 	}
-	s.mu.Lock()
-	s.buckets = fresh.buckets
-	s.mu.Unlock()
-	return nil
+	for name, b := range old {
+		b.trackMu.Lock()
+		keys := b.dirty
+		b.dirty = nil
+		if err == nil {
+			b.fwd = fresh.buckets[name]
+		}
+		b.trackMu.Unlock()
+		if err != nil {
+			continue
+		}
+		for k := range keys {
+			s.ReloadKey(ctx, name, k)
+		}
+	}
+	return err
 }
 
 func (s *Set) partial(bucket, key string) {
@@ -403,28 +488,38 @@ func (s *Set) vote(ctx context.Context, path string) fileVote {
 		return err
 	})
 	v.errs = errs
-	counts := map[string]int{}
+	// Group identical contents without copying them (a set has at most 16
+	// drives, and the copies usually all agree): rep is the first drive of
+	// each distinct content, count how many drives hold it.
+	var rep, count []int
 	for p, err := range errs {
 		switch {
 		case err == nil:
 			v.present[p] = true
-			counts[string(v.raws[p])]++
+			g := 0
+			for g < len(rep) && !bytes.Equal(v.raws[rep[g]], v.raws[p]) {
+				g++
+			}
+			if g == len(rep) {
+				rep, count = append(rep, p), append(count, 0)
+			}
+			count[g]++
 		case drive.IsNotFound(err):
 			v.missing++
 		default:
 			v.failed++
 		}
 	}
-	best, bestN := "", 0
-	for c, k := range counts {
-		if k > bestN || k == bestN && c > best {
-			best, bestN = c, k
+	best := -1
+	for g := range rep {
+		if best < 0 || count[g] > count[best] || count[g] == count[best] && bytes.Compare(v.raws[rep[g]], v.raws[rep[best]]) > 0 {
+			best = g
 		}
 	}
-	if bestN > 0 {
-		v.raw = []byte(best)
+	if best >= 0 {
+		v.raw = v.raws[rep[best]]
 		for p := range v.raws {
-			v.have[p] = v.present[p] && string(v.raws[p]) == best
+			v.have[p] = v.present[p] && bytes.Equal(v.raws[p], v.raw)
 		}
 	}
 	return v
@@ -471,6 +566,124 @@ func (s *Set) readMeta(ctx context.Context, bucketName, key string) (metaState, 
 		return metaState{m: &objmeta.Meta{V: objmeta.MetaVersion, Key: key}, vote: v}, nil
 	}
 	return metaState{}, storage.ErrReadQuorum
+}
+
+// readMetaEarly resolves the metadata of a key for a reader (no write
+// follows): it answers as soon as the full vote of readMeta is decided,
+// without waiting for the slowest drives, and returns the same result. The
+// remaining reads finish in the background and queue the key for healing
+// when the drives disagree, as readMeta does.
+func (s *Set) readMetaEarly(ctx context.Context, bucketName, key string) (*objmeta.Meta, error) {
+	dir := objDir(bucketName, key)
+	n := len(s.drives)
+	rq := s.readQuorum()
+	type answer struct {
+		p   int
+		raw []byte
+		err error
+	}
+	answers := make(chan answer, n)
+	// The reads outlive a cancelled request: their results still tell
+	// whether the key needs healing.
+	rctx := context.WithoutCancel(ctx)
+	for p, d := range s.drives {
+		go func(p int, d drive.Drive) {
+			raw, err := d.ReadFile(rctx, dir+"/"+metaFile)
+			answers <- answer{p, raw, err}
+		}(p, d)
+	}
+	type outcome struct {
+		raw []byte // the winning content; nil: no quorum holds the key
+		err error
+	}
+	decided := make(chan outcome, 1)
+	go func() {
+		var reps [][]byte // distinct contents
+		var count []int
+		missing, failed, answered := 0, 0, 0
+		sent := false
+		decide := func(o outcome) {
+			if !sent {
+				sent = true
+				decided <- o
+			}
+		}
+		for answered < n {
+			a := <-answers
+			answered++
+			switch {
+			case a.err == nil:
+				g := 0
+				for g < len(reps) && !bytes.Equal(reps[g], a.raw) {
+					g++
+				}
+				if g == len(reps) {
+					reps, count = append(reps, a.raw), append(count, 0)
+				}
+				count[g]++
+			case drive.IsNotFound(a.err):
+				missing++
+			default:
+				failed++
+			}
+			if sent {
+				continue
+			}
+			pending := n - answered
+			best, other := -1, 0
+			for g := range reps {
+				if best < 0 || count[g] > count[best] {
+					if best >= 0 {
+						other = max(other, count[best])
+					}
+					best = g
+				} else {
+					other = max(other, count[g])
+				}
+			}
+			switch {
+			case best >= 0 && count[best] >= rq && count[best] > other+pending:
+				// No other content can reach (or tie) it: the full vote
+				// picks it.
+				decide(outcome{raw: reps[best]})
+			case n-missing < rq:
+				// No content can reach a quorum any more.
+				decide(outcome{})
+			}
+		}
+		if !sent {
+			// A tie: the full vote's rule (the greater content wins).
+			best := -1
+			for g := range reps {
+				if best < 0 || count[g] > count[best] || count[g] == count[best] && bytes.Compare(reps[g], reps[best]) > 0 {
+					best = g
+				}
+			}
+			if best < 0 || count[best] < rq {
+				decide(outcome{err: storage.ErrReadQuorum})
+				return
+			}
+			decide(outcome{raw: reps[best]})
+		}
+		// Every drive answered: queue the key for healing when they do not
+		// all hold the same metadata (readMeta's rule).
+		agree := len(reps) == 1 && count[0] == n
+		if !agree && missing < n {
+			s.partial(bucketName, key)
+		}
+	}()
+	select {
+	case o := <-decided:
+		if o.err != nil {
+			return nil, o.err
+		}
+		if o.raw == nil {
+			return &objmeta.Meta{V: objmeta.MetaVersion, Key: key}, nil
+		}
+		return objmeta.Parse(o.raw, dir)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // writeMeta stores m on every drive (removing the object directory when no

@@ -83,6 +83,35 @@ type Handler struct {
 		Remove(ctx context.Context, node string) error
 	}
 
+	// PoolRequests asks for the nodes of a new pool, which join with
+	// `pinion join TOKEN` (deployments created with `pinion cluster
+	// init`).
+	// Discover lists the new servers waiting on the network (`pinion join`
+	// without a token) and adds them (GET /cluster/discover, POST
+	// /cluster/discover/probe and /cluster/discover/adopt).
+	Discover Discoverer
+
+	// Relayout turns the pools of a distributed deployment into one pool
+	// over every machine (GET/POST/PATCH/DELETE /cluster/relayout).
+	Relayout interface {
+		Status(ctx context.Context) (any, error)
+		Start(ctx context.Context, rate int64, cleanTrash bool, by string) (any, error)
+		SetRate(ctx context.Context, rate int64) error
+		Cancel(ctx context.Context) error
+	}
+
+	PoolRequests interface {
+		Request(ctx context.Context, nodes int, drives []string, by string) (any, error)
+		// RequestWitness opens a request for a witness: a machine with no
+		// drive that votes and holds locks (two machines).
+		RequestWitness(ctx context.Context, by string) (any, error)
+		RequestStatus(ctx context.Context) any // nil: no open request
+		CancelRequest(ctx context.Context) error
+		// Defaults reports whether new nodes can join this deployment and
+		// the drive paths they use unless told otherwise.
+		Defaults() (joinable bool, drives []string)
+	}
+
 	// Pools reports the pools of a deployment with several and runs their
 	// decommissions (nil: one pool).
 	Pools interface {
@@ -367,6 +396,12 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		case name == "" && m == http.MethodGet:
 			writeJSON(w, http.StatusOK, h.Cluster.Status(r.Context()))
 			return nil
+		case name == "add":
+			return h.poolRequest(w, r, id)
+		case name == "relayout":
+			return h.relayout(w, r, id)
+		case name == "discover" || strings.HasPrefix(name, "discover/"):
+			return h.discover(w, r, id, strings.TrimPrefix(strings.TrimPrefix(name, "discover"), "/"))
 		case name == "remove" && m == http.MethodPost:
 			node := r.URL.Query().Get("node")
 			if node == "" {

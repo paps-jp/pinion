@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -286,9 +289,9 @@ func (t *raftTransport) sender(cl *rpc.Client, q chan []byte) {
 
 // clientFor returns the RPC client of a Raft member (its node URL).
 func (c *cluster) clientFor(id string) *rpc.Client {
-	for i, n := range c.nodes {
+	for i, n := range c.view().nodes {
 		if n == id {
-			return c.clients[i]
+			return c.view().clients[i]
 		}
 	}
 	c.mu.Lock()
@@ -296,7 +299,14 @@ func (c *cluster) clientFor(id string) *rpc.Client {
 	if cl, ok := c.extra[id]; ok {
 		return cl
 	}
-	return nil
+	if !strings.HasPrefix(id, "http://") && !strings.HasPrefix(id, "https://") {
+		return nil
+	}
+	// A member that holds no drive (a witness) is not in the endpoint
+	// list.
+	cl := rpc.NewClient(id, c.key, c.rpcT)
+	c.extra[id] = cl
+	return cl
 }
 
 // startRaft runs the metadata Raft group of this node. It starts before the
@@ -312,8 +322,8 @@ func (c *cluster) startRaft(dir string, boot raft.Config, fsync bool) error {
 	}}
 	c.transport = &raftTransport{c: c, queues: map[string]chan []byte{}, stop: make(chan struct{})}
 	node, err := raft.StartNode(raft.NodeConfig{
-		ID: c.nodes[c.self], Dir: filepath.Join(dir, ".pinion.sys", "raft"), Fsync: fsync,
-		Bootstrap: boot, FSM: c.meta, Transport: c.transport, Log: c.log,
+		ID: c.selfURL, Dir: filepath.Join(dir, ".pinion.sys", "raft"), Fsync: fsync,
+		Bootstrap: boot, FSM: c.meta, Transport: c.transport, Log: c.log, NoCampaign: c.witness,
 	})
 	if err != nil {
 		return fmt.Errorf("start the metadata log: %w", err)
@@ -439,6 +449,44 @@ func (c *cluster) changeConfig(ctx context.Context, cf raft.Config) error {
 	}
 }
 
+// addListed adds a node of the endpoint list that is not a member yet (the
+// nodes of a pool added to the command line) as a learner; promote then
+// turns it into a voter while fewer than five vote. It reports whether it
+// proposed a change.
+func (c *cluster) addListed(ctx context.Context, st raft.Status) bool {
+	var inUse []string
+	if in := c.inst.Load(); in != nil {
+		if m := in.poolMgr(); m != nil && m.cl != nil {
+			inUse = m.nodesInUse() // not the nodes of a decommissioned pool
+		}
+	}
+	for _, n := range c.view().nodes {
+		if st.Config.IsMember(n) || inUse != nil && !slices.Contains(inUse, n) {
+			continue
+		}
+		cf := raft.Config{Voters: st.Config.Voters, Learners: append(append([]string(nil), st.Config.Learners...), n)}
+		if err := c.raft.ProposeConfig(ctx, cf); err != nil {
+			c.log.Debug("adding a node to the metadata group deferred", "node", n, "err", err)
+		} else {
+			c.log.Info("node added to the metadata group", "node", n)
+		}
+		return true
+	}
+	return false
+}
+
+// bootNodes returns the nodes of the first drive group: the nodes that form
+// the metadata group of a new deployment. Nodes of pools added later start
+// without a membership and are added by the leader (addListed).
+func (c *cluster) bootNodes(cfg Config) []string {
+	groups := groupSizes(cfg, len(c.view().eps))
+	last := 0
+	for _, e := range c.view().eps[:groups[0]] {
+		last = max(last, e.node)
+	}
+	return c.view().nodes[:last+1]
+}
+
 // staticConfig is the Raft membership of a pool given on the command line:
 // the first five nodes vote, the others are learners.
 func staticConfig(nodes []string) raft.Config {
@@ -455,11 +503,17 @@ func staticConfig(nodes []string) raft.Config {
 
 // applyMeta applies one replicated value to the instance.
 func (c *cluster) applyMeta(in *Instance, key string, val []byte, info applyInfo) {
+	if key == metaPoolsRev {
+		if rev, err := strconv.ParseInt(string(val), 10, 64); err == nil && rev > c.rev.Load() {
+			go c.reloadPools(in) // reads drives: not on the apply path
+		}
+		return
+	}
 	if key != "iam" || len(val) == 0 {
 		return
 	}
 	r := in.iamRepl
-	if info.cas && info.proposer == c.nodes[c.self] && r != nil && r.ownCommit(info.rev) {
+	if info.cas && info.proposer == c.selfURL && r != nil && r.ownCommit(info.rev) {
 		return // our own change: the local store already has it (or newer)
 	}
 	if _, err := in.IAM.ImportSealed(val, true); err != nil {
@@ -529,7 +583,13 @@ func (c *cluster) promote(ctx context.Context) {
 		case <-t.C:
 		}
 		st := c.raft.Status()
-		if st.State != "leader" || len(st.Config.Voters) >= 5 || len(st.Config.Learners) == 0 {
+		if st.State != "leader" {
+			continue
+		}
+		if c.static && c.addListed(ctx, st) {
+			continue
+		}
+		if len(st.Config.Voters) >= 5 || len(st.Config.Learners) == 0 {
 			continue
 		}
 		prog := c.raft.Progress()
@@ -576,10 +636,16 @@ func (a clusterAdmin) Status(ctx context.Context) map[string]any {
 	for k, v := range c.meta.prefix("members/") {
 		members[k[len("members/"):]] = v
 	}
+	var locks [][]string
+	if g := c.locker.cur.Load(); g != nil {
+		locks = g.nodes
+	}
 	return map[string]any{
-		"self":    c.nodes[c.self],
-		"nodes":   c.status(),
-		"members": members,
+		"self":      c.selfURL,
+		"nodes":     c.status(),
+		"members":   members,
+		"lockNodes": locks,
+		"witnesses": c.witnessNodes(),
 		"metadata": map[string]any{
 			"state": st.State, "leader": st.Leader, "term": st.Term, "commit": st.Commit,
 			"applied": st.Applied, "voters": st.Config.Voters, "learners": st.Config.Learners,
@@ -589,7 +655,7 @@ func (a clusterAdmin) Status(ctx context.Context) map[string]any {
 
 func (a clusterAdmin) Remove(ctx context.Context, node string) error {
 	base := node
-	for _, n := range a.c.nodes {
+	for _, n := range a.c.view().nodes {
 		if n == node || n == "https://"+node || n == "http://"+node {
 			base = n
 		}

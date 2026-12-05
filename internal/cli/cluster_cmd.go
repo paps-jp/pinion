@@ -8,20 +8,34 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 
 	"github.com/paps-jp/pinion/internal/clusterdir"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
 const clusterUsage = `cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
+       pinion cluster init --advertise https://HOST:PORT DIR...   (this server's drives become node 1)
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
-       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL`
+       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
+       pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --witness | add ALIAS --status | add ALIAS --cancel
+       pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | relayout ALIAS --status [--rate R] | --cancel
+       pinion cluster discover ALIAS [--address HOST] | adopt ALIAS ID:CODE... [--witness]`
 
 // runCluster creates and inspects multi-node clusters.
 func runCluster(a *App, args []string) error {
 	fl := newFlags()
 	advertise := fl.String("advertise", "")
 	dirFlag := fl.String("cluster-dir", a.env("PINION_CLUSTER_DIR"))
+	nodesFlag := fl.String("nodes", "")
+	drivesFlag := fl.String("drives", "")
+	statusFlag := fl.Bool("status")
+	cancelFlag := fl.Bool("cancel")
+	dryRunFlag := fl.Bool("dry-run")
+	cleanTrashFlag := fl.Bool("clean-trash")
+	rateFlag := fl.String("rate", "")
+	witnessFlag := fl.Bool("witness")
+	addressFlag := fl.String("address", "")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
@@ -38,6 +52,10 @@ func runCluster(a *App, args []string) error {
 		pool, err := topology.ExpandEllipses(pos[1:])
 		if err != nil {
 			return usagef("%v", err)
+		}
+		if !strings.Contains(pool[0], "://") {
+			// Local paths: the drives of this server become node 1.
+			return a.clusterConvert(d, *advertise, pool)
 		}
 		tok, err := clusterdir.Init(d, *advertise, pool)
 		if err != nil {
@@ -71,6 +89,32 @@ func runCluster(a *App, args []string) error {
 		a.emit(map[string]any{"clusterId": c.ClusterID, "dir": d.Path, "self": c.Self},
 			fmt.Sprintf("Joined cluster %s as %s. Start the node with: pinion server", c.ClusterID, c.Self))
 		return nil
+	case "add":
+		if len(pos) != 2 {
+			return usagef("expected `pinion cluster add ALIAS --nodes N [--drives /data{1...4}]`")
+		}
+		n := 0
+		if *nodesFlag != "" {
+			if _, err := fmt.Sscanf(*nodesFlag, "%d", &n); err != nil || n < 1 {
+				return usagef("--nodes must be a number of machines, not %q", *nodesFlag)
+			}
+		}
+		return a.clusterAdd(pos[1], n, *drivesFlag, *statusFlag, *cancelFlag, *witnessFlag)
+	case "discover":
+		if len(pos) != 2 {
+			return usagef("expected `pinion cluster discover ALIAS [--address HOST]`")
+		}
+		return a.clusterDiscover(pos[1], *addressFlag)
+	case "adopt":
+		if len(pos) < 3 {
+			return usagef("expected `pinion cluster adopt ALIAS ID:CODE... [--witness]`")
+		}
+		return a.clusterAdopt(pos[1], pos[2:], *witnessFlag)
+	case "relayout":
+		if len(pos) != 2 {
+			return usagef("expected `pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | --status | --cancel`")
+		}
+		return a.clusterRelayout(pos[1], *dryRunFlag, *statusFlag, *cancelFlag, *cleanTrashFlag, *rateFlag)
 	case "status":
 		if len(pos) != 2 {
 			return usagef("expected ALIAS")
@@ -87,8 +131,10 @@ func runCluster(a *App, args []string) error {
 				Self   bool   `json:"self"`
 				Raft   string `json:"raft"`
 			} `json:"nodes"`
-			Metadata map[string]any             `json:"metadata"`
-			Members  map[string]json.RawMessage `json:"members"`
+			Metadata  map[string]any             `json:"metadata"`
+			Members   map[string]json.RawMessage `json:"members"`
+			LockNodes [][]string                 `json:"lockNodes"`
+			Witnesses []string                   `json:"witnesses"`
 		}
 		if err := c.Admin(a.Ctx, http.MethodGet, "/cluster", nil, nil, &st); err != nil {
 			return err
@@ -109,7 +155,17 @@ func runCluster(a *App, args []string) error {
 			}
 			fmt.Fprintf(a.Stdout, "%-34s %-8v %-9s%s\n", n.URL, n.Online, role, mark)
 		}
+		for _, w := range st.Witnesses {
+			fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s  (witness: votes and locks, no data)\n", w, "-", "voter")
+		}
 		fmt.Fprintf(a.Stdout, "\nmetadata log: leader %v, term %v, commit %v\n", st.Metadata["leader"], st.Metadata["term"], st.Metadata["commit"])
+		for i, g := range st.LockNodes {
+			label := "lock service:"
+			if i > 0 {
+				label = "  moving to: "
+			}
+			fmt.Fprintf(a.Stdout, "%s %s\n", label, strings.Join(g, " "))
+		}
 		return nil
 	case "remove", "leave":
 		if len(pos) != 3 {

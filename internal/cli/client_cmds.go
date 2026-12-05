@@ -599,6 +599,7 @@ func runWait(a *App, args []string) error {
 		return usagef("invalid --interval: %v", err)
 	}
 	endpoint := pos[0]
+	ca, insecure := *caFile, a.Insecure
 	if !strings.Contains(endpoint, "://") {
 		al, ok, err := a.lookupAlias(strings.TrimSuffix(endpoint, "/"))
 		if err != nil {
@@ -608,12 +609,16 @@ func runWait(a *App, args []string) error {
 			return usagef("%q is neither a URL nor a known alias", endpoint)
 		}
 		endpoint = al.URL
+		if ca == "" {
+			ca = al.CAFile
+		}
+		insecure = insecure || al.Insecure
 	}
 	c, err := client.New(endpoint, "", "", "")
 	if err != nil {
 		return usagef("%v", err)
 	}
-	if err := c.SetTLS(*caFile, a.Insecure); err != nil {
+	if err := c.SetTLS(ca, insecure); err != nil {
 		return err
 	}
 	start := time.Now()

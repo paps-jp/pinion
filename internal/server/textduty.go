@@ -83,7 +83,7 @@ func (d *textDuty) watch(ctx context.Context, f *textindex.Feeder) {
 }
 
 func (d *textDuty) step(ctx context.Context, f *textindex.Feeder) {
-	self := d.c.nodes[d.c.self]
+	self := d.c.selfURL
 	leads := d.c.raft.Status().State == "leader"
 	if !leads {
 		d.mu.Lock()

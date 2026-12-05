@@ -104,7 +104,7 @@ func (r *iamReplicator) run(ctx context.Context) {
 				continue
 			}
 		}
-		err := r.c.propose(ctx, encodeCASCmd("iam", val, base, rev, r.c.nodes[r.c.self]))
+		err := r.c.propose(ctx, encodeCASCmd("iam", val, base, rev, r.c.selfURL))
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -119,7 +119,7 @@ func (r *iamReplicator) run(ctx context.Context) {
 			continue
 		}
 		backoff = 100 * time.Millisecond
-		res := r.c.meta.casResult(r.c.nodes[r.c.self])
+		res := r.c.meta.casResult(r.c.selfURL)
 		r.mu.Lock()
 		if r.pendRev == rev {
 			r.pending = nil

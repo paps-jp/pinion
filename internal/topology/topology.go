@@ -23,10 +23,11 @@ import (
 )
 
 // FormatVersion is the newest on-disk format version this build reads.
-// Single-drive deployments write v2; erasure-coded pools write v3, and v4
-// once a deployment has more than one pool (pools.json). Readers must refuse
-// formats newer than this value.
-const FormatVersion = 4
+// Single-drive deployments write v3 (v4 while the meta log runs, v5 once
+// small keys live in the key index's log); erasure-coded pools write v3,
+// and v4 once a deployment has more than one pool (pools.json). Readers
+// must refuse formats newer than the ones they know.
+const FormatVersion = 5
 
 // Drive is one storage location.
 type Drive struct {

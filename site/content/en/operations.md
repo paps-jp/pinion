@@ -95,7 +95,7 @@ readinessProbe:
     scheme: HTTPS
 ```
 
-The Docker image of this repository has a `HEALTHCHECK` that runs `pinion wait --timeout 2s http://127.0.0.1:9000`. Scripts can wait for a server the same way with `pinion wait URL`.
+The Docker image of this repository has a `HEALTHCHECK` that runs `pinion --insecure wait --timeout 2s local` (the alias the server points at itself). Scripts can wait for a server the same way with `pinion wait URL`.
 
 ## Metrics (Prometheus)
 
@@ -422,7 +422,11 @@ A Pinion deployment consists of the following parts; protect each one in its own
 
 - The on-disk format is versioned. A newer Pinion reads older formats; an older Pinion refuses drives written in a newer format ("written by a newer Pinion ... upgrade Pinion").
 - When the format version goes up (for example single drives from v2 to v3), the drive is converted once and cannot go back. If you might downgrade, copy the data before upgrading.
+- From v1.0.0-rc.13, new objects on erasure sets are written with CRC-32C block hashes and `meta.json` v4, which v1.0.0-rc.12 and older refuse to read. Set `PINION_BITROT_HASH=sha256` while you may still need to go back.
+- From v1.0.0-rc.13, a single drive on Linux says format v4 in `format.json` while the server runs with the meta log (`PINION_META_LOG`, on by default), and older builds refuse it. A stop puts it back to v3 once its last checkpoint has finished; a stop waits at most 5 seconds for it, so on a busy volume the drive can stay at v4, as it does after a crash. Before going back to an older build, check `format.json`: if it still says 4, start v1.0.0-rc.13 or later once with `PINION_META_LOG=off`, which replays the log, waits for the sync and sets v3, and stop it.
+- A single drive also goes to format v5 for good the first time it starts with `PINION_PACK=on`, even with the same build. Try the setting on a copy if you may need older builds.
 - On a cluster, run the same version on every node. Replacing nodes one at a time (a rolling upgrade) is not a documented procedure in this release.
+- From v1.0.0-rc.14, a distributed deployment can add and decommission pools ([Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment)). `pools.json` then records the drives of each pool, the `adding` state and the lock service's nodes, which v1.0.0-rc.13 and older do not know: once a pool was added or decommissioned, run v1.0.0-rc.14 or later on every node.
 
 ## Bucket quotas
 
@@ -485,12 +489,20 @@ Every command also accepts `--output json` (one JSON document per line) and `--i
 | `PINION_HEAL_INTERVAL` | `24h` | period of the full background heal; `0` turns it off |
 | `PINION_KMS_SECRET_KEY` | none | SSE master key (`name:base64 of 32 bytes`), the same on every node ([Encryption](/encryption/)) |
 | `PINION_FSYNC` | on outside dev mode | `1` / `0` forces fsync on or off |
+| `PINION_INLINE_MAX` | 128 KiB ÷ drives of a set, 4–32 KiB | largest object stored inside `meta.json` instead of a data file (a size such as `16KiB`, up to `1MiB`); `0` stores every object in data files |
+| `PINION_BITROT_HASH` | `crc32c` | block hash of new shard files on erasure sets; `sha256` keeps them readable by builds before CRC-32C (set it on every node until all run the new version). Existing objects keep their hash |
+| `PINION_META_LOG` | on | single drive on Linux with fsync: the key index's WAL carries each new `meta.json`, so a write needs one shared fsync; `off` syncs each `meta.json` on its own. While it is on, the drive's format is v4 (v3 again after a clean stop) |
+| `PINION_PACK` | off | single drive: `on` keeps the metadata of new small keys (all versions inline) in the key index's log instead of a directory and `meta.json` each, so a write creates no file. The first start with `on` makes the drive format v5 for good (older builds refuse it); existing keys are not rewritten |
 | `PINION_SCANNER_INTERVAL` | `1h` | lifecycle scan period |
+| `PINION_REPLICATION_WORKERS` | `16` | senders per replication target (1 to 256); versions of one key always use the same sender |
+| `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | most replications kept queued per target; beyond it new versions stay `PENDING` until `pinion replicate resync` |
 | `PINION_PROMETHEUS_TOKEN`, `PINION_PROMETHEUS_AUTH_TYPE` | none | metrics authentication |
 | `PINION_LOG_FORMAT` | text | `json` for JSON logs |
 | `PINION_IDENTITY_OPENID_*` | none | OpenID Connect ([Identity and access](/iam/)) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | OpenTelemetry collector |
 | `PINION_CHAOS` | none | `1` allows fault injection; never set it in production |
+| `PINION_JOIN` | none | A token from `pinion cluster add`: without a cluster directory, `pinion server` first joins as a node of a new pool (containers; [Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment)) |
+| `PINION_JOIN_DRIVES`, `PINION_ADVERTISE` | the existing nodes' paths, the request's address | The drives and this node's URL (`https://HOST:PORT`) when joining with `pinion join` or `PINION_JOIN` |
 
 The complete list is in the [environment variable reference](/reference/environment/). Most MinIO names (`MINIO_*`) work as well.
 

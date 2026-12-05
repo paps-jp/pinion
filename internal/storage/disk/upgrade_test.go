@@ -67,7 +67,8 @@ func TestOpenP0Drive(t *testing.T) {
 		t.Fatalf("versions: %+v", vs)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "meta.json"))
-	if !strings.Contains(string(raw), `"v":2`) {
-		t.Fatalf("meta not rewritten as v2: %s", raw)
+	// v3: the new version is small and stored inline.
+	if !strings.Contains(string(raw), `"v":3`) {
+		t.Fatalf("meta not rewritten as v3: %s", raw)
 	}
 }

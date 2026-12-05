@@ -9,7 +9,7 @@
 - Features for CI are built in from the start (dev mode, creating buckets at startup, `pinion wait`, a GitHub Action, JSON output).
 - The license is `MIT OR Apache-2.0`. Anyone may use it freely and fork it.
 
-> Status: **v1.0.0-rc.11 (P2: a release candidate for 1.0, with multi-drive and distributed deployments, Object Lock, encryption, replication, OIDC/STS, plugins and SDKs)**. S3 compatibility details are in [docs/compat.md](docs/compat.md), and the design and future plans are in [docs/design-study.md](docs/design-study.md).
+> Status: **v1.0.0-rc.15 (P2: a release candidate for 1.0, with multi-drive and distributed deployments, Object Lock, encryption, replication, OIDC/STS, plugins and SDKs)**. S3 compatibility details are in [docs/compat.md](docs/compat.md), and the design and future plans are in [docs/design-study.md](docs/design-study.md).
 
 ## Quickstart
 
@@ -27,10 +27,10 @@ Docker (the same command line as the MinIO image):
 
 ```sh
 docker run -p 9000:9000 -p 9001:9001 -e MINIO_ROOT_USER=admin -e MINIO_ROOT_PASSWORD=change-me-please \
-  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.11 server /data
+  -v pinion-data:/data ghcr.io/paps-jp/pinion:v1.0.0-rc.15 server /data
 ```
 
-The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v1.0.0-rc.11`).
+The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v1.0.0-rc.15`).
 
 ## Web Console
 
@@ -38,8 +38,9 @@ The same image is on Docker Hub as `papsjp/pinion` (`docker pull papsjp/pinion:v
 
 - Setup wizard: pick a use (CI artifacts, backups, static hosting, data lake) and get a bucket with recommended settings
 - List, create and delete buckets; browse, upload (drag and drop), download and delete objects, and see version history
-- Configure the trash per bucket, and see the protection level (0–4) and what to do next
-- Add, disable and delete users (only for users with admin rights)
+- Configure each bucket (versioning, the trash, Object Lock, lifecycle rules, replication, quota, bucket policy), and see the protection level (0–4) and what to do next
+- Manage users, groups, policies and access keys (administrators; other users manage their own access keys)
+- For administrators: replication destinations and the configuration backup, and a Cluster page with the nodes, drives, heal and verify, pools (decommission) and Add nodes
 
 Every Console action is an S3 or admin API request signed with the signed-in user's own keys, so permissions, hooks, notifications and metrics apply just as they do for any other client. Change the port with `--console-address` (`PINION_CONSOLE_ADDRESS`), or disable the Console with `off`.
 
@@ -181,7 +182,7 @@ pinion status local                          # show the protection level and the
   pinion verify --replica local/prod                                   # compare with the replica
   ```
 
-  Supports S3 Put, Get and DeleteBucketReplication (filtering by prefix and tags, replicating delete markers) and `x-amz-replication-status` (PENDING, COMPLETED, FAILED, REPLICA). Target credentials are stored encrypted with the root secret. The queue is kept on disk, so sending resumes after a restart. While a target is down, retries continue, and the lag and failure count are also visible in the metrics (`pinion_replication_*`). With several drives (protection level 1 or higher), enabling the trash and replication on every bucket gives protection level 3, and also using Object Lock gives protection level 4.
+  Supports S3 Put, Get and DeleteBucketReplication (filtering by prefix and tags, replicating delete markers) and `x-amz-replication-status` (PENDING, COMPLETED, FAILED, REPLICA). Target credentials are stored encrypted with the root secret. The queue is kept on disk, so sending resumes after a restart. Each target has 16 senders (`PINION_REPLICATION_WORKERS`); the versions of one key always use the same sender, so they arrive in order. While a target is down, retries continue, and the lag and failure count are also visible in the metrics (`pinion_replication_*`). With several drives (protection level 1 or higher), enabling the trash and replication on every bucket gives protection level 3, and also using Object Lock gives protection level 4.
 - **Server-side encryption (SSE)**: creates a separate key for each object and stores the data encrypted with AES-256-GCM in 64 KiB chunks (range reads are supported).
 
   ```sh
@@ -211,7 +212,7 @@ pinion chaos revive local d3
 
 - The drives are divided into sets of 2 to 16 drives (erasure sets) based on the drive count. Change the parity with `PINION_STORAGE_CLASS_STANDARD=EC:N` (`MINIO_STORAGE_CLASS_STANDARD` works too).
 - Grow by pools: add drives after the existing ones (`pinion server /data{1...4} /data{5...8}`) and the new group becomes a second pool on the next start; new keys go to the pool with more free space. `pinion admin pool decommission ALIAS 0` moves every key of a pool, with its versions unchanged, to the other pools while the server keeps serving, so old disks can be removed ([Distributed deployments](https://paps-jp.github.io/pinion/distributed/#grow-with-pools)).
-- Data is Reed–Solomon encoded in 1 MiB blocks, and each block is stored with a SHA-256. When a read finds a corrupt block, Pinion rebuilds it from the remaining drives, returns it, and adds it to the automatic healing queue.
+- Data is Reed–Solomon encoded in 1 MiB blocks, and each block is stored with a CRC-32C (a SHA-256 in objects written before v1.0.0-rc.13). When a read finds a corrupt block, Pinion rebuilds it from the remaining drives, returns it, and adds it to the automatic healing queue.
 - When a drive goes down in the middle of a write, or a drive is replaced with an empty disk, automatic healing (Heal) restores the data. A full check runs every `PINION_HEAL_INTERVAL` (default 24 hours).
 - To run on several nodes, give every node the same list of endpoints in the same order (the same form as MinIO).
 
@@ -234,6 +235,11 @@ pinion chaos revive local d3
   ```
 
   Cluster-wide settings such as IAM are replicated to every node with a built-in Raft implementation (up to 5 voting nodes; the rest are learners). Object data and bucket settings are stored on the erasure-coded drives.
+- Add machines from the Console: run `pinion join` (no token) on a new server; it shows up under Cluster → New servers, and entering the code it displays adds it as a pool or a witness ([From the Console](https://paps-jp.github.io/pinion/distributed/#from-the-console-new-servers-on-the-network-simplest)).
+- Add machines to a running cluster with one command each: `pinion cluster add local --nodes 2` (or Add nodes on the Console's Cluster page) prints `pinion join TOKEN`; run it on each new machine, and once all of them run, their drives become a new pool without a restart. A pool of a distributed deployment can also be decommissioned; its nodes then leave the cluster ([Add nodes to a distributed deployment](https://paps-jp.github.io/pinion/distributed/#add-nodes-to-a-distributed-deployment)).
+- A server that runs alone with two drives or more becomes node 1 of a cluster with its data, users and settings: `pinion cluster init --advertise https://node1:9000 /data{1...4}`, a restart, then `pinion cluster add` ([Turn a single server into a cluster](https://paps-jp.github.io/pinion/distributed/#turn-a-single-server-into-a-cluster)).
+- `pinion cluster relayout` lays the pools out again as one pool over every machine, like a RAID over machines (N machines keep N−1 machines' worth of data, any one can be lost), with an estimate of what each machine writes and a speed limit; a witness (a small machine with no drive) keeps two machines' metadata going when one stops ([Protect data across machines](https://paps-jp.github.io/pinion/distributed/#protect-data-across-machines)).
+- A cold tier for HDDs: `pinion admin pool tier ALIAS N cold`, and lifecycle Transitions to `COLD` move old objects there ([SSDs and HDDs](https://paps-jp.github.io/pinion/distributed/#ssds-and-hdds-the-cold-tier)).
 - `pinion dev --nodes 4 --drives 4` starts a cluster of 4 nodes × 4 drives inside one process (each node uses its own port and they talk over the same internal RPC as a real cluster). Cause failures with `pinion chaos kill-drive local node2/d3` and watch the repair with `pinion verify` and `pinion admin heal`.
 - Check the state of the drives and the progress of healing with `pinion admin info`, the "Protection level" page of the Console, and the metrics (`pinion_drive_online`). A single-drive server can also check for corruption with MD5 using `pinion verify` (it cannot repair, so restore from a copy kept elsewhere).
 

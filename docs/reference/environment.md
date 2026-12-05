@@ -18,7 +18,14 @@
 | `PINION_SEED` | | Directory to load at startup: `<dir>/<bucket>/<key...>`. |
 | `PINION_DEV` | | `1` behaves like `--dev` (temporary data, fixed dev credentials, no fsync). |
 | `PINION_FSYNC` | | `1`/`0` overrides fsync (on by default outside dev mode). |
-| `PINION_CLUSTER_DIR` | | Cluster directory created by `pinion cluster init/join` (default `~/.pinion/cluster`); `pinion server` takes the pool, port and node certificates from it. |
+| `PINION_INLINE_MAX` | | Largest object stored inside `meta.json` instead of a data file (a size such as `16KiB`, up to `1MiB`; default 128 KiB ÷ the drives of a set, between 4 KiB and 32 KiB). `0` stores every object in data files, which keeps the metadata readable by builds before inline data. |
+| `PINION_BITROT_HASH` | | Block hash of new shard files on erasure sets: `crc32c` (default) or `sha256`, which keeps them and their metadata readable by builds before CRC-32C (meta.json v2 instead of v4). Existing objects keep their hash. |
+| `PINION_META_LOG` | | `off` syncs each `meta.json` on its own instead of logging it in the key index's WAL (single drive, Linux, with fsync). The log is on by default; a log left by a crash is replayed either way. |
+| `PINION_PACK` | | `on` keeps the metadata of new small keys (every version inline or a delete marker, `meta.json` at most 256 KiB) in the key index's log instead of a directory and `meta.json` each (single drive). Off by default. The first start with `on` makes the drive format v5 for good, which builds before the pack store refuse; existing keys stay as they are. `off` on a v5 drive only stops making new pack keys. See `docs/disk-format.md`. |
+| `PINION_CLUSTER_DIR` | | Cluster directory created by `pinion cluster init/join` or `pinion join` (default `~/.pinion/cluster`); `pinion server` takes the pools, port, node certificates and, for a node that joined with `pinion join`, the root credentials from it. |
+| `PINION_JOIN` | | A token from `pinion cluster add`: `pinion server` without a cluster directory joins the cluster as a node of a new pool first (containers). |
+| `PINION_JOIN_DRIVES` | | Drives of a node joining with `pinion join` or `PINION_JOIN` (default: the drive paths of the existing nodes). |
+| `PINION_ADVERTISE` | | URL of a node joining with `pinion join` (`https://HOST:PORT`; default: the address its request comes from). |
 | `PINION_KMS_SECRET_KEY` | `MINIO_KMS_SECRET_KEY` | Master key for SSE-S3 / SSE-KMS: `name:base64-of-32-bytes` (e.g. `my-key:$(openssl rand -base64 32)`). Use the same value on every node. |
 | `PINION_SSEC_INSECURE` | | `1` accepts SSE-C keys over plain HTTP (tests only; always allowed with `--dev`). |
 | `PINION_HEAL_INTERVAL` | | Period of the background integrity check of erasure pools (Go duration, default `24h`; `0` disables it — partial writes are still healed). |
@@ -27,6 +34,8 @@
 | `PINION_TRASH_DEFAULT` | | Enable the trash (e.g. `7d`) on every new bucket. |
 | `PINION_MINIO_TAKEOVER` | | Drives of a stopped MinIO deployment to serve in place (`--minio-takeover`; ellipses such as `/minio{1...4}` allowed). Changes go to the Pinion data directory; the MinIO files are only read. |
 | `PINION_SCANNER_INTERVAL` | | Lifecycle scan period (Go duration, default `1h`). |
+| `PINION_REPLICATION_WORKERS` | | Senders per replication target, 1 to 256 (default `16`). Versions of one key always use the same sender, so they arrive in order. Raise it when `pinion replicate status` shows the queue growing. |
+| `PINION_REPLICATION_QUEUE_LIMIT` | | Most replications kept queued per target (default `1000000`). Beyond it new versions stay `PENDING` and are replicated by `pinion replicate resync`. |
 | `PINION_CORS_ALLOW_ALL` | | `1` answers every cross-origin request (development only). |
 | `PINION_PROMETHEUS_TOKEN` | | Bearer token required by the metrics endpoints. |
 | `PINION_PROMETHEUS_AUTH_TYPE` | `MINIO_PROMETHEUS_AUTH_TYPE` | `public` disables metrics authentication. |

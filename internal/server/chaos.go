@@ -22,10 +22,10 @@ type chaosControl struct{ in *Instance }
 func (c chaosControl) resolve(spec string) (node, index int, err error) {
 	in := c.in
 	s := strings.TrimSpace(spec)
-	for i, d := range in.Drives {
+	for i, d := range in.driveList() {
 		if s == d {
 			if in.cluster != nil {
-				return in.cluster.eps[i].node, i, nil
+				return in.cluster.view().eps[i].node, i, nil
 			}
 			return 0, i, nil
 		}
@@ -39,7 +39,7 @@ func (c chaosControl) resolve(spec string) (node, index int, err error) {
 		v, err := strconv.Atoi(strings.TrimPrefix(n, "node"))
 		nodes := 1
 		if in.cluster != nil {
-			nodes = len(in.cluster.nodes)
+			nodes = len(in.cluster.view().nodes)
 		}
 		if err != nil || v < 1 || v > nodes {
 			return 0, 0, fmt.Errorf("unknown node %q (node1..node%d)", n, nodes)
@@ -51,13 +51,13 @@ func (c chaosControl) resolve(spec string) (node, index int, err error) {
 		return 0, 0, fmt.Errorf("unknown drive %q (use dK, nodeN/dK or an endpoint)", spec)
 	}
 	if in.cluster == nil {
-		if k > len(in.Drives) {
-			return 0, 0, fmt.Errorf("unknown drive %q (d1..d%d)", spec, len(in.Drives))
+		if k > len(in.driveList()) {
+			return 0, 0, fmt.Errorf("unknown drive %q (d1..d%d)", spec, len(in.driveList()))
 		}
 		return 0, k - 1, nil
 	}
 	seen := 0
-	for i, e := range in.cluster.eps {
+	for i, e := range in.cluster.view().eps {
 		if e.node == node {
 			seen++
 			if seen == k {
@@ -75,14 +75,14 @@ func (c chaosControl) Apply(ctx context.Context, action, spec string, delay time
 	}
 	in := c.in
 	if in.cluster != nil && node != in.cluster.self {
-		return in.cluster.forwardChaos(ctx, node, action, in.Drives[i], delay, count)
+		return in.cluster.forwardChaos(ctx, node, action, in.driveList()[i], delay, count)
 	}
 	ci, ok := in.localDrives[i]
 	if !ok || ci >= len(in.chaos) {
-		return nil, fmt.Errorf("drive %s is not on this node", in.Drives[i])
+		return nil, fmt.Errorf("drive %s is not on this node", in.driveList()[i])
 	}
 	d := in.chaos[ci]
-	res := map[string]any{"action": action, "drive": c.name(i), "endpoint": in.Drives[i]}
+	res := map[string]any{"action": action, "drive": c.name(i), "endpoint": in.driveList()[i]}
 	switch action {
 	case "kill-drive", "kill":
 		err = d.SetMode(drive.ChaosOffline, 0)
@@ -94,15 +94,15 @@ func (c chaosControl) Apply(ctx context.Context, action, spec string, delay time
 		res["delay"] = delay.String()
 	case "revive":
 		err = d.SetMode(drive.ChaosOK, 0)
-		for _, s := range in.sets {
+		for _, s := range in.setList() {
 			s.Kick()
 		}
 	case "corrupt":
 		if count <= 0 {
 			count = 10
 		}
-		size := in.Erasure.SetSize
-		n, cerr := in.sets[i/size].CorruptDrive(ctx, i%size, count)
+		size := in.erasureInfo().SetSize
+		n, cerr := in.setList()[i/size].CorruptDrive(ctx, i%size, count)
 		res["corruptedFiles"] = n
 		err = cerr
 	default:
@@ -122,9 +122,9 @@ func (c chaosControl) name(i int) string {
 	if in.cluster == nil {
 		return fmt.Sprintf("node1/d%d", i+1)
 	}
-	node, k := in.cluster.eps[i].node, 0
+	node, k := in.cluster.view().eps[i].node, 0
 	for j := 0; j <= i; j++ {
-		if in.cluster.eps[j].node == node {
+		if in.cluster.view().eps[j].node == node {
 			k++
 		}
 	}
@@ -137,7 +137,7 @@ func (c chaosControl) Status(ctx context.Context) []map[string]any {
 	in := c.in
 	var out []map[string]any
 	for i, ds := range in.DriveStatus(ctx) {
-		m := map[string]any{"drive": c.name(i), "endpoint": in.Drives[i], "online": ds.Online}
+		m := map[string]any{"drive": c.name(i), "endpoint": in.driveList()[i], "online": ds.Online}
 		if ci, ok := in.localDrives[i]; ok && ci < len(in.chaos) {
 			mode, delay := in.chaos[ci].Mode()
 			m["mode"] = mode

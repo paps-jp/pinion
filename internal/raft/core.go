@@ -135,6 +135,9 @@ type Options struct {
 	// MaxBatch bounds the entries per append message.
 	MaxBatch int
 	Rand     *rand.Rand
+	// NoCampaign makes a voter that never starts an election: it votes and
+	// counts in the quorum but never leads (a witness that holds no data).
+	NoCampaign bool
 }
 
 // Core is the Raft state machine of one node.
@@ -191,6 +194,7 @@ func NewCore(id string, r Restore, o Options) *Core {
 		o.MaxBatch = 256
 	}
 	if o.Rand == nil {
+		// The global source is seeded randomly, never from the clock.
 		o.Rand = rand.New(rand.NewSource(rand.Int63()))
 	}
 	c := &Core{id: id, opts: o, term: r.Hard.Term, vote: r.Hard.Vote, conf: r.Bootstrap.clone()}
@@ -486,6 +490,13 @@ func (c *Core) Tick() {
 	default:
 		c.elapsed++
 		if c.elapsed >= c.timeout {
+			if c.opts.NoCampaign {
+				// The leader is gone as far as this node knows: it votes
+				// for the node that stands, but does not stand itself.
+				c.lead = ""
+				c.elapsed = c.timeout
+				return
+			}
 			c.campaign(true)
 		}
 	}

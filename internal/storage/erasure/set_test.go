@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"os"
@@ -13,15 +14,18 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/drive"
 )
 
-// flaky wraps a drive and fails every call while off is set.
+// flaky wraps a drive and fails every call while off is set; ReadFile
+// waits slow nanoseconds first.
 type flaky struct {
 	drive.Drive
-	off atomic.Bool
+	off  atomic.Bool
+	slow atomic.Int64
 }
 
 func (f *flaky) check() error {
@@ -32,6 +36,9 @@ func (f *flaky) check() error {
 }
 
 func (f *flaky) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	if d := f.slow.Load(); d > 0 {
+		time.Sleep(time.Duration(d))
+	}
 	if err := f.check(); err != nil {
 		return nil, err
 	}
@@ -86,11 +93,17 @@ type rig struct {
 	drives []*flaky
 	set    *Set
 	parity int
+	// inlineMax is Options.InlineMax. The rig turns inline data off by
+	// default so that small test objects exercise the erasure-coded data
+	// files; inline_test.go turns it on.
+	inlineMax int64
+	// sha256 is Options.SHA256 (new shard files hashed with SHA-256).
+	sha256 bool
 }
 
 func newRig(t *testing.T, n, parity int) *rig {
 	t.Helper()
-	r := &rig{t: t, parity: parity}
+	r := &rig{t: t, parity: parity, inlineMax: -1}
 	base := t.TempDir()
 	for i := 0; i < n; i++ {
 		r.dirs = append(r.dirs, filepath.Join(base, "d"+string(rune('a'+i))))
@@ -116,7 +129,7 @@ func (r *rig) open() {
 	if _, err := LoadPool(ctx, ds, len(ds), r.parity); err != nil {
 		r.t.Fatal(err)
 	}
-	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000})
+	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax, SHA256: r.sha256})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -383,5 +396,48 @@ func TestSetSize(t *testing.T) {
 	}
 	if _, err := SetSize(17); err == nil {
 		t.Fatal("17 drives accepted")
+	}
+}
+
+// ReloadAll rebuilds the listing from the drives while writes go on: a key
+// written meanwhile must stay in the listing.
+func TestReloadAllKeepsConcurrentWrites(t *testing.T) {
+	r := newRig(t, 4, 2)
+	ctx := context.Background()
+	if err := r.set.MakeBucket(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		r.put("b", fmt.Sprintf("seed/%03d", i), []byte("x"))
+	}
+	// A fixed number of writes, with reloads until they are done: an
+	// unbounded writer makes every reload slower than the last (it reads all
+	// the keys), which took minutes under -race.
+	const n = 400
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < n; i++ {
+			if _, err := r.set.PutObject(ctx, "b", fmt.Sprintf("live/%05d", i), strings.NewReader("y"), storage.PutOptions{}); err != nil {
+				t.Errorf("put: %v", err)
+			}
+		}
+	}()
+	for writing := true; writing; {
+		if err := r.set.ReloadAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+			writing = false
+		default:
+		}
+	}
+	keys, err := r.set.ListKeys(ctx, "b", "live/", "", n+10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != n {
+		t.Fatalf("the listing has %d of the %d keys written during the reloads", len(keys), n)
 	}
 }

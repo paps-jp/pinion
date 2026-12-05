@@ -95,7 +95,7 @@ readinessProbe:
     scheme: HTTPS
 ```
 
-このリポジトリの Docker イメージには、`pinion wait --timeout 2s http://127.0.0.1:9000` を使う `HEALTHCHECK` が入っています。スクリプトから起動を待つときも `pinion wait URL` が使えます。
+このリポジトリの Docker イメージには、`pinion --insecure wait --timeout 2s local`（サーバーが自分自身に向ける別名）を使う `HEALTHCHECK` が入っています。スクリプトから起動を待つときも `pinion wait URL` が使えます。
 
 ## メトリクス（Prometheus）
 
@@ -422,7 +422,11 @@ Pinion の状態は、次のものからできています。それぞれ別の�
 
 - ディスク上の形式には版があります。新しい Pinion は古い形式を読めます。古い Pinion は、新しい版で書かれたドライブを開くのを拒みます（「written by a newer Pinion ... upgrade Pinion」）。
 - 形式が上がるとき（1 ドライブ構成の v2 から v3 など）は、一度だけ変換し、元には戻りません。古い版に戻すつもりがあるなら、上げる前にデータの写しを取ってください。
+- v1.0.0-rc.13 からは、erasure set に書く新しいオブジェクトはブロックのハッシュが CRC-32C になり、`meta.json` が v4 になります。v1.0.0-rc.12 以前の版はこれを読めません。古い版に戻す可能性があるうちは、`PINION_BITROT_HASH=sha256` を設定してください。
+- v1.0.0-rc.13 からは、Linux の 1 ドライブ構成では、サーバーがメタログ（`PINION_META_LOG`、既定でオン）を使って動いている間、`format.json` の形式が v4 になり、古い版は開くのを拒みます。止めたときに最後のチェックポイントが終われば v3 に戻ります。止めるときにチェックポイントを待つのは 5 秒までなので、忙しいボリュームでは、異常終了したときと同じく v4 のまま残ることがあります。古い版に戻す前に `format.json` を確かめ、4 のままなら、v1.0.0-rc.13 以降を `PINION_META_LOG=off` で一度起動して止めてください。このときログを再生し、同期を待って v3 にします。
+- 1 ドライブ構成は、`PINION_PACK=on` で最初に起動したときにも形式が v5 になり、元には戻りません（版を変えなくても）。古い版を使う可能性があるなら、写しで試してください。
 - 複数ノードでは、全ノードを同じ版にそろえます。ノードを 1 台ずつ入れ替える手順（ローリングアップグレード）は、今の版では手順として示していません。
+- v1.0.0-rc.14 からは、分散構成でもプールを足したり撤去したりできます（[分散構成にノードを足す](/distributed/#分散構成にノードを足す)）。そのとき `pools.json` に、プールごとのドライブ、追加中の状態（`adding`）、ロックを受け持つノードを書きます。v1.0.0-rc.13 以前の版はこれを知らないので、プールを足すか撤去したあとは、全ノードを v1.0.0-rc.14 以降で動かしてください。
 
 ## バケットの容量の上限（クォータ）
 
@@ -485,12 +489,20 @@ pinion quota clear local/uploads               # 上限をなくす
 | `PINION_HEAL_INTERVAL` | `24h` | 定期的な全体の修復の間隔。`0` で止めます |
 | `PINION_KMS_SECRET_KEY` | なし | SSE のマスター鍵（`名前:32 バイトの base64`）。全ノードで同じ値（[暗号化](/encryption/)） |
 | `PINION_FSYNC` | 開発モード以外はオン | `1` / `0` で fsync を強制的にオン・オフします |
+| `PINION_INLINE_MAX` | 128 KiB ÷ set のドライブ数（4〜32 KiB） | データのファイルではなく `meta.json` の中に置くオブジェクトの上限（`16KiB` などの大きさ、`1MiB` まで）。`0` ですべてデータのファイルに置きます |
+| `PINION_BITROT_HASH` | `crc32c` | erasure セットで新しく書く断片ファイルの、ブロックごとのハッシュ。`sha256` にすると、CRC-32C より前の版でも読めます（全ノードを新しい版にするまで、すべてのノードで指定します）。今あるオブジェクトのハッシュは変わりません |
+| `PINION_META_LOG` | オン | 1 ドライブ・Linux・fsync ありのとき、索引の WAL に新しい `meta.json` を書き、書き込みごとの fsync を同時の書き込みでまとめた 1 回にします。`off` で `meta.json` ごとに fsync します。オンの間、ドライブの形式は v4 です（きれいに止めると v3 に戻ります） |
+| `PINION_PACK` | オフ | 1 ドライブのとき、`on` で新しい小さなキー（すべてのバージョンがインライン）のメタデータを、キーごとのディレクトリと `meta.json` ではなく索引のログに書きます。書き込みでファイルを作りません。`on` で最初に起動したときにドライブの形式が v5 になり、元には戻りません（古い版は開けなくなります）。今あるキーは書き換えません |
 | `PINION_SCANNER_INTERVAL` | `1h` | ライフサイクルの走査の間隔 |
+| `PINION_REPLICATION_WORKERS` | `16` | レプリケーションの送り先ごとの送信の並列数（1〜256）。同じキーのバージョンは必ず同じ送り手を通ります |
+| `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | 送り先ごとに待ち行列へ置く件数の上限。超えた分は `PENDING` のまま残り、`pinion replicate resync` で送ります |
 | `PINION_PROMETHEUS_TOKEN`、`PINION_PROMETHEUS_AUTH_TYPE` | なし | メトリクスの認証 |
 | `PINION_LOG_FORMAT` | テキスト | `json` で JSON のログ |
 | `PINION_IDENTITY_OPENID_*` | なし | OpenID Connect（[ユーザーと権限](/iam/)） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | なし | OpenTelemetry の送り先 |
 | `PINION_CHAOS` | なし | `1` で障害の注入を許可します。本番では設定しません |
+| `PINION_JOIN` | なし | `pinion cluster add` のトークン。クラスタのディレクトリがなければ、`pinion server` が先に新しいプールのノードとして参加します（コンテナ向け。[分散構成にノードを足す](/distributed/#分散構成にノードを足す)） |
+| `PINION_JOIN_DRIVES`、`PINION_ADVERTISE` | 今のノードと同じパス、送信元のアドレス | `pinion join` と `PINION_JOIN` で参加するときのドライブと、このノードの URL（`https://HOST:PORT`） |
 
 全部の一覧は [環境変数のリファレンス](/reference/environment/) にあります。MinIO の名前（`MINIO_*`）も多くがそのまま使えます。
 

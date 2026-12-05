@@ -19,7 +19,10 @@ const registryPath = ".pinion.sys/pools.json"
 
 // Pool states.
 const (
-	PoolActive          = "active"
+	PoolActive = "active"
+	// PoolAdding is a pool being added to a running distributed deployment:
+	// the nodes open it but place no new key on it until every node has it.
+	PoolAdding          = "adding"
 	PoolDecommissioning = "decommissioning"
 	PoolDecommissioned  = "decommissioned"
 )
@@ -30,6 +33,11 @@ type Registry struct {
 	DeploymentID string      `json:"deploymentId"`
 	Revision     int64       `json:"revision"`
 	Pools        []PoolEntry `json:"pools"`
+	// LockNodes is the lock service of a distributed deployment (node URLs;
+	// empty: the nodes of the first pool). While it moves to other nodes,
+	// LockNodesNext is the new group and a lock needs both.
+	LockNodes     []string `json:"lockNodes,omitempty"`
+	LockNodesNext []string `json:"lockNodesNext,omitempty"`
 }
 
 // PoolEntry describes one pool. Its index never changes, even after other
@@ -45,7 +53,18 @@ type PoolEntry struct {
 	State        string            `json:"state"`
 	Added        time.Time         `json:"added"`
 	Decommission *DecommissionInfo `json:"decommission,omitempty"`
+	// Endpoints are the drives of the pool in a distributed deployment
+	// (http(s)://node/path), so that a node can open a pool that was added
+	// while it was down.
+	Endpoints []string `json:"endpoints,omitempty"`
+	// Tier is the kind of storage: "" for the pools that take new objects,
+	// TierCold for slower ones (HDDs) that take the objects a lifecycle
+	// Transition moves there.
+	Tier string `json:"tier,omitempty"`
 }
+
+// TierCold marks a pool for data that is rarely read.
+const TierCold = "cold"
 
 // DecommissionInfo is the progress of a decommission, saved so that it
 // resumes after a restart.

@@ -58,6 +58,35 @@ type Config struct {
 	Bootstrap []string `json:"bootstrap,omitempty"`
 	// JoinSecret is the SHA-256 of the current join secret (CA node only).
 	JoinSecret string `json:"joinSecret,omitempty"`
+	// Groups are the drive counts of the pools in Pool (empty: one pool).
+	Groups []int `json:"groups,omitempty"`
+	// Drives are this node's drives while it waits to be added to the
+	// deployment as part of a new pool (`pinion join`).
+	Drives []string `json:"drives,omitempty"`
+	// Converted marks a cluster made from the drives of a server that ran
+	// alone (`pinion cluster init` with local paths): its first start puts
+	// the server's configuration into the cluster metadata.
+	Converted bool `json:"converted,omitempty"`
+	// LocalDrives are the paths that server ran with: given to `pinion
+	// server` again, they stand for Pool.
+	LocalDrives []string `json:"localDrives,omitempty"`
+	// MetaDir is the directory that holds this node's metadata log
+	// (.pinion.sys/raft), fixed on the first start: the pools of the node
+	// may change, its log stays.
+	MetaDir string `json:"metaDir,omitempty"`
+	// Witness marks a node that holds no drive: it votes in the metadata
+	// group and holds locks (`pinion cluster add ALIAS --witness`).
+	Witness bool `json:"witness,omitempty"`
+}
+
+// SetMetaDir records the directory of this node's metadata log.
+func (d Dir) SetMetaDir(dir string) error {
+	c, err := d.Load()
+	if err != nil {
+		return err
+	}
+	c.MetaDir = dir
+	return d.save(c)
 }
 
 // Dir is a cluster directory.
@@ -211,6 +240,21 @@ func Fingerprint(der []byte) string {
 // configuration. self is this node's URL (scheme://host:port), pool the
 // drive endpoints of every node. It returns a join token.
 func Init(d Dir, self string, pool []string) (string, error) {
+	return InitWith(d, self, pool, InitOptions{})
+}
+
+// InitOptions configures InitWith.
+type InitOptions struct {
+	// Groups are the drive counts of the pools in pool (empty: one pool).
+	Groups []int
+	// LocalDrives are the paths of a server that ran alone with these drives
+	// (pool are the same drives as URLs of this node): the cluster is made
+	// from that server.
+	LocalDrives []string
+}
+
+// InitWith is Init with options.
+func InitWith(d Dir, self string, pool []string, o InitOptions) (string, error) {
 	if d.Exists() {
 		return "", fmt.Errorf("%s already holds a cluster; remove it to start over", d.Path)
 	}
@@ -269,7 +313,8 @@ func Init(d Dir, self string, pool []string) (string, error) {
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	c := Config{ClusterID: hex.EncodeToString(id[:]), Self: base, Pool: pool, Bootstrap: []string{base}}
+	c := Config{ClusterID: hex.EncodeToString(id[:]), Self: base, Pool: pool, Bootstrap: []string{base},
+		Groups: o.Groups, Converted: len(o.LocalDrives) > 0, LocalDrives: o.LocalDrives}
 	if err := d.save(c); err != nil {
 		return "", err
 	}
@@ -281,6 +326,14 @@ type token struct {
 	URL         string `json:"u"`
 	Fingerprint string `json:"f"` // CA certificate SHA-256
 	Secret      string `json:"s"`
+	// A token for new nodes of a pool (`pinion join`) also names the nodes
+	// that can answer (any of them), the pool request and the drive paths
+	// the existing nodes use.
+	URLs    []string `json:"us,omitempty"`
+	Request string   `json:"r,omitempty"`
+	Drives  []string `json:"d,omitempty"`
+	// Witness: the machine joins as a witness (no drive).
+	Witness bool `json:"w,omitempty"`
 }
 
 const tokenPrefix = "pinion-join-"
@@ -324,6 +377,12 @@ type JoinRequest struct {
 	Secret string `json:"secret"`
 	Node   string `json:"node"`
 	CSR    string `json:"csr"`
+	// For a node of a new pool: the request of the token, the node's drive
+	// paths and, when Node is empty, its port (the cluster uses the address
+	// the request comes from).
+	Request string   `json:"request,omitempty"`
+	Drives  []string `json:"drives,omitempty"`
+	Port    string   `json:"port,omitempty"`
 }
 
 // JoinResponse is returned to the joining node.
@@ -332,6 +391,17 @@ type JoinResponse struct {
 	CA        string   `json:"ca"`
 	Cert      string   `json:"cert"`
 	Pool      []string `json:"pool"`
+	// For a node of a new pool: the deployment's pool groups, the node's
+	// URL and its drive endpoints, and the secrets every node shares (the
+	// root credentials sign the internal RPC; the KMS key decrypts SSE).
+	Groups       []int    `json:"groups,omitempty"`
+	Node         string   `json:"node,omitempty"`
+	Drives       []string `json:"drives,omitempty"`
+	RootUser     string   `json:"rootUser,omitempty"`
+	RootPassword string   `json:"rootPassword,omitempty"`
+	KMSSecretKey string   `json:"kmsSecretKey,omitempty"`
+	// Witness: the node joined as a witness.
+	Witness bool `json:"witness,omitempty"`
 }
 
 // JoinPath is the HTTP path of the join endpoint.
@@ -366,31 +436,7 @@ func Join(ctx context.Context, d Dir, tok, self string) (Config, error) {
 		return Config{}, err
 	}
 	body, _ := json.Marshal(JoinRequest{Secret: t.Secret, Node: base, CSR: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}))})
-	// Trust exactly the CA named in the token.
-	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, // verified below against the pinned CA
-		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-			pool := x509.NewCertPool()
-			var ca *x509.Certificate
-			for _, der := range raw {
-				if Fingerprint(der) == t.Fingerprint {
-					ca, _ = x509.ParseCertificate(der)
-				}
-			}
-			if ca == nil || len(raw) == 0 {
-				return errors.New("the server is not part of the cluster named in the token (CA fingerprint mismatch)")
-			}
-			pool.AddCert(ca)
-			leaf, err := x509.ParseCertificate(raw[0])
-			if err != nil {
-				return err
-			}
-			_, err = leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
-			return err
-		},
-	}
-	hc := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: tlsCfg}}
+	hc := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: pinnedTLS(t.Fingerprint)}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.URL+JoinPath, bytes.NewReader(body))
 	if err != nil {
 		return Config{}, err
