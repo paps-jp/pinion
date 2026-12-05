@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A server waiting to be added announces itself from every network interface, by multicast and by broadcast on the interface's network. It sent multicast by the default route only, which on Windows with Hyper-V, WSL or a VPN is a virtual adapter, and multicast is filtered on some networks; the cluster's listener takes both. The waiting server prints its addresses for Find by address and that TCP 9000 must be let in; the Console says which ports to open.
+
 ## v1.0.0-rc.16
 
 - A server that runs alone with two drives or more becomes the first node of a cluster, keeping its data, users and settings: `pinion cluster init --advertise https://HOST:9000 /data{1...4}` with the drives it runs with. The drives are only read (the server may keep running); their formats, objects, bucket settings and pools stay as they are. The command finds the pools from the drives' formats and refuses drives the server would refuse (another order, a missing pool, other deployments). After a restart, with `pinion server` or the command the server ran with, the server is node 1: on its first start it moves its users, groups, policies, access keys, KMS key names, replication targets and pending approvals from the files on its drives into the cluster metadata, and `pinion cluster add` waits until that is done. Machines are then added with `pinion cluster add` and `pinion join`. S3 is then served over HTTPS with the cluster certificate (unless the server has its own certificate). A server with one drive is refused, with the way to copy its data to a new cluster (`pinion migrate`).

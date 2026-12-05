@@ -52,6 +52,27 @@ func TestListenerExpires(t *testing.T) {
 
 // Announcements reach a listener on the same machine (skipped where the
 // network has no multicast).
+func TestBroadcastOf(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.168.1.23/24": "192.168.1.255",
+		"172.25.0.3/16":   "172.25.255.255",
+		"10.1.2.3/8":      "10.255.255.255",
+		"10.0.0.5/30":     "10.0.0.7",
+		"10.0.0.5/31":     "<nil>",
+		"10.0.0.5/32":     "<nil>",
+		"fd00::1/64":      "<nil>",
+	} {
+		ip, n, err := net.ParseCIDR(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.IP = ip
+		if got := broadcastOf(n).String(); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
 func TestAnnounceAndListen(t *testing.T) {
 	l := NewListener()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

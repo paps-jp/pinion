@@ -295,7 +295,9 @@ New machines can be added to a running cluster as a group: their drives become a
 2. In the cluster's Console, open Cluster → New servers. The server shows there within seconds. Tick it, enter the code it shows, and choose Add as a pool (or Add as a witness). It then joins as with `pinion join TOKEN` below, and the pool is added once every chosen server runs.
 
 - The drives are the ones given with `--drives` (or `PINION_JOIN_DRIVES`), else the empty directories `/data`, `/data1`... or `/mnt/disk1`... A server without drives can only be a witness. The servers of one pool use the same drive paths.
-- Servers announce themselves by UDP multicast (group 239.255.80.73, port 9078) on the local network; open UDP 9078 and TCP 9000 in the firewall. A container needs `--network host`. A server the Console does not list (another network) is found with Find by address.
+- Servers announce themselves on port 9078 from every network interface (Ethernet, Wi-Fi, ...), by UDP multicast (group 239.255.80.73) and by broadcast, so that they are found from a Windows machine with virtual adapters (Hyper-V, WSL, VPN) and on networks that filter multicast.
+- In the firewall, let the cluster's nodes receive UDP 9078 and the new server TCP 9000; when Windows asks, allow private networks. A container needs `--network host`.
+- A server the Console does not list (another network) is found with Find by address; the new server prints its addresses.
 - The code is derived from the new server's own certificate and the cluster checks it before it sends anything: another machine claiming to be that server shows another code. The join token goes to the server only over that certificate. After five wrong codes, the server pauses for a minute.
 - In a container that runs `pinion server`, `PINION_JOIN=discover` waits the same way.
 - The servers must run the same version as the cluster.

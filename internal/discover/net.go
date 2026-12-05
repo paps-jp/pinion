@@ -19,20 +19,20 @@ import (
 	"time"
 )
 
-// Announce sends b to the multicast group every interval until ctx ends.
+// Announce sends b every interval until ctx ends, from every network
+// interface: to the multicast group and as a broadcast on the interface's
+// network. Sending from each interface reaches the LAN on a machine whose
+// default route is a virtual adapter (Hyper-V, WSL, VPN), and the broadcast
+// reaches the networks where multicast is filtered. The listener's socket
+// takes both.
 func Announce(ctx context.Context, b Beacon, interval time.Duration, log *slog.Logger) {
-	addr := &net.UDPAddr{IP: net.ParseIP(Group), Port: Port}
 	raw := b.Encode()
 	warned := false
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		conn, err := net.DialUDP("udp4", nil, addr)
-		if err == nil {
-			_, err = conn.Write(raw)
-			conn.Close()
-		}
-		if err != nil && !warned && log != nil {
+		sent, err := announceOnce(raw)
+		if sent == 0 && err != nil && !warned && log != nil {
 			warned = true
 			log.Warn("cannot announce this server on the network; add it by its address in the Console", "err", err)
 		}
@@ -42,6 +42,107 @@ func Announce(ctx context.Context, b Beacon, interval time.Duration, log *slog.L
 		case <-t.C:
 		}
 	}
+}
+
+// announceOnce sends raw to every target and returns how many sends
+// succeeded and the last error.
+func announceOnce(raw []byte) (int, error) {
+	sent := 0
+	var last error
+	send := func(from net.IP, to net.IP) {
+		var laddr *net.UDPAddr
+		if from != nil {
+			laddr = &net.UDPAddr{IP: from}
+		}
+		conn, err := net.DialUDP("udp4", laddr, &net.UDPAddr{IP: to, Port: Port})
+		if err == nil {
+			_, err = conn.Write(raw)
+			conn.Close()
+		}
+		if err != nil {
+			last = err
+			return
+		}
+		sent++
+	}
+	group := net.ParseIP(Group)
+	targets := announceTargets()
+	for _, tg := range targets {
+		// The source address picks the interface the datagram leaves by.
+		send(tg.from, group)
+		if tg.broadcast != nil {
+			send(tg.from, tg.broadcast)
+		}
+	}
+	if len(targets) == 0 {
+		send(nil, group) // the default route
+	}
+	return sent, last
+}
+
+type announceTarget struct{ from, broadcast net.IP }
+
+// announceTargets lists the IPv4 addresses of the interfaces that are up,
+// with the broadcast address of their network (nil for a point-to-point
+// link or a single-address network).
+func announceTargets() []announceTarget {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []announceTarget
+	for _, ifi := range ifs {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipn.IP.To4()
+			if ip4 == nil || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			tg := announceTarget{from: ip4}
+			if ifi.Flags&net.FlagBroadcast != 0 {
+				tg.broadcast = broadcastOf(ipn)
+			}
+			out = append(out, tg)
+		}
+	}
+	return out
+}
+
+// Addresses returns this machine's IPv4 addresses that announcements leave
+// from (loopback and link-local left out).
+func Addresses() []string {
+	var out []string
+	for _, tg := range announceTargets() {
+		out = append(out, tg.from.String())
+	}
+	return out
+}
+
+// broadcastOf returns the broadcast address of an IPv4 network (nil for a
+// /31 or /32, which have none).
+func broadcastOf(n *net.IPNet) net.IP {
+	ip4, mask := n.IP.To4(), net.IP(n.Mask).To4()
+	if ip4 == nil || mask == nil {
+		return nil
+	}
+	if ones, bits := n.Mask.Size(); bits != 32 || ones == 0 || ones >= 31 {
+		return nil
+	}
+	b := make(net.IP, 4)
+	for i := range b {
+		b[i] = ip4[i] | ^mask[i]
+	}
+	return b
 }
 
 // Seen is a waiting server a node heard of.

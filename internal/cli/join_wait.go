@@ -58,10 +58,14 @@ func (a *App) waitForAdoption(drives []string, addr string) (string, error) {
 	if len(drives) > 0 {
 		what = fmt.Sprintf("%d drive(s): %s", len(drives), strings.Join(drives, " "))
 	}
+	where := "this machine's address"
+	if ips := discover.Addresses(); len(ips) > 0 {
+		where = "an address of this machine (" + strings.Join(ips, ", ") + ")"
+	}
 	fmt.Fprintf(a.Stderr, "Waiting to be added to a cluster (%s).\n"+
 		"In the cluster's Console, open Cluster → New servers, choose %q and enter the code:  %s\n"+
-		"(Not listed? Use \"Find by address\" with this machine's address and port %s.)\n",
-		what, host, discover.FormatCode(id.Code()), port)
+		"(Not listed? Use \"Find by address\" with %s, port %s; a firewall must let TCP %s in.)\n",
+		what, host, discover.FormatCode(id.Code()), where, port, port)
 	tok, err := w.Wait(ctx)
 	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = hs.Shutdown(sctx) // the server takes the port next
