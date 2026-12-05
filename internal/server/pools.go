@@ -467,6 +467,14 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 			reg.Pools[i].Decommission = &d
 		}
 	}
+	// The runs' entries change under the lock (mutate), so the first
+	// drive of each pool is found while it is held.
+	first := make(map[string]string, len(m.runs))
+	for _, r := range m.runs {
+		if r.entry != nil {
+			first[r.entry.Anchor] = m.drives[r.start].String()
+		}
+	}
 	m.mu.Unlock()
 	var out []PoolStatus
 	for _, e := range reg.Pools {
@@ -474,11 +482,7 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 			Tier: e.Tier}
 		if p := m.position(e.Index); p >= 0 {
 			st.Present = true
-			for _, r := range m.runs {
-				if r.entry != nil && r.entry.Anchor == e.Anchor {
-					st.First = m.drives[r.start].String()
-				}
-			}
+			st.First = first[e.Anchor]
 			bs, _ := m.layer.ListBuckets(ctx)
 			for _, s := range m.layer.PoolSets(p) {
 				u, ok := s.(storage.UsageReporter)
@@ -780,6 +784,7 @@ func (m *poolManager) handOverState(index int) {
 		return
 	}
 	var from, to string
+	m.mu.Lock()
 	for _, r := range m.runs {
 		if r.entry == nil || r.start >= len(m.roots) {
 			continue
@@ -790,6 +795,7 @@ func (m *poolManager) handOverState(index int) {
 			to = m.roots[r.start]
 		}
 	}
+	m.mu.Unlock()
 	if from == "" || to == "" {
 		return
 	}
