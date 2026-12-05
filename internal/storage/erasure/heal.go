@@ -378,7 +378,7 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 			return it
 		}
 		s.removeAll(ctx, dir)
-		b.idx.Del(key)
+		b.del(key)
 		s.changed(bucketName, key)
 		it.State, it.Detail = storage.HealRemoved, fmt.Sprintf("dangling: metadata on %d drive(s) only", present)
 		return it
@@ -456,7 +456,7 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 		}
 	}
 	if len(fix) == 0 {
-		b.idx.Put(objmeta.EntryOf(m))
+		b.put(objmeta.EntryOf(m))
 		return it
 	}
 	for _, p := range fix {
@@ -494,7 +494,7 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 			it.State, it.Detail = storage.HealFailed, err.Error()
 		}
 	}
-	b.idx.Put(objmeta.EntryOf(m))
+	b.put(objmeta.EntryOf(m))
 	return it
 }
 

@@ -5,10 +5,12 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/topology"
@@ -17,12 +19,11 @@ import (
 // ClusterLayer is the object layer used by the S3 API. It routes each object
 // to the set that owns it and merges results across sets.
 type ClusterLayer struct {
-	topo *topology.Cluster
-	// sets holds the sets of every pool, in pool order.
-	sets  []SetBackend
-	pools []*poolState
-	// setPool is the pool position of each set.
-	setPool []int
+	// v is the current pools and sets. AddPool replaces it with a copy that
+	// has one more pool; pools are only appended at runtime, so a position
+	// read from an older view stays valid in a newer one.
+	v     atomic.Pointer[layerView]
+	addMu sync.Mutex // serializes AddPool
 
 	cfgMu sync.Mutex // serializes read-modify-write of bucket configs
 
@@ -39,17 +40,68 @@ func NewClusterLayer(topo *topology.Cluster, sets []SetBackend) *ClusterLayer {
 	if len(sets) != topo.SetCount() {
 		panic("storage: set count does not match topology")
 	}
-	c := &ClusterLayer{topo: topo, sets: sets}
+	v := &layerView{topo: topo, sets: sets}
 	at := 0
 	for i, p := range topo.Pools {
 		ps := &poolState{id: i, sets: sets[at : at+len(p.Sets)]}
 		for range p.Sets {
-			c.setPool = append(c.setPool, i)
+			v.setPool = append(v.setPool, i)
 		}
 		at += len(p.Sets)
-		c.pools = append(c.pools, ps)
+		v.pools = append(v.pools, ps)
 	}
+	c := &ClusterLayer{}
+	c.v.Store(v)
 	return c
+}
+
+// layerView is the pools and sets of a layer at one moment.
+type layerView struct {
+	topo *topology.Cluster
+	// sets holds the sets of every pool, in pool order.
+	sets  []SetBackend
+	pools []*poolState
+	// setPool is the pool position of each set.
+	setPool []int
+}
+
+func (c *ClusterLayer) view() *layerView { return c.v.Load() }
+
+// AddPool appends a pool while the layer serves requests (a pool added to a
+// running distributed deployment). sets are the new pool's sets, the first
+// of them holding the drives endpoints[0:setSize], and so on; id is the
+// pool's stable index. Keys are placed on it once it is added; the caller
+// creates the buckets on its sets first (SyncBuckets).
+func (c *ClusterLayer) AddPool(id int, endpoints []string, setSize, parity int, sets []SetBackend) error {
+	if setSize < 1 || len(sets)*setSize != len(endpoints) || len(sets) == 0 {
+		return fmt.Errorf("storage: %d sets of %d drives do not match %d endpoints", len(sets), setSize, len(endpoints))
+	}
+	c.addMu.Lock()
+	defer c.addMu.Unlock()
+	old := c.view()
+	pos := len(old.pools)
+	topo := &topology.Cluster{DeploymentID: old.topo.DeploymentID, Pools: append([]topology.Pool(nil), old.topo.Pools...)}
+	p := topology.Pool{Index: pos}
+	for s := range sets {
+		set := topology.Set{Index: s, DataShards: setSize - parity, ParityShards: parity}
+		for i := 0; i < setSize; i++ {
+			set.Drives = append(set.Drives, topology.Drive{Pool: pos, Set: s, Index: i, Endpoint: endpoints[s*setSize+i]})
+		}
+		p.Sets = append(p.Sets, set)
+	}
+	topo.Pools = append(topo.Pools, p)
+	v := &layerView{topo: topo}
+	v.sets = append(append([]SetBackend(nil), old.sets...), sets...)
+	v.setPool = append([]int(nil), old.setPool...)
+	for range sets {
+		v.setPool = append(v.setPool, pos)
+	}
+	v.pools = append(append([]*poolState(nil), old.pools...), &poolState{id: id, sets: v.sets[len(old.sets):]})
+	c.freeMu.Lock()
+	c.free = nil // recomputed for the new pool count
+	c.freeMu.Unlock()
+	c.v.Store(v)
+	return nil
 }
 
 // SetLocker sets the lock service that serializes writers of a key across
@@ -57,11 +109,11 @@ func NewClusterLayer(topo *topology.Cluster, sets []SetBackend) *ClusterLayer {
 func (c *ClusterLayer) SetLocker(l Locker) { c.locker = l }
 
 // Topology returns the cluster topology.
-func (c *ClusterLayer) Topology() *topology.Cluster { return c.topo }
+func (c *ClusterLayer) Topology() *topology.Cluster { return c.view().topo }
 
 // Close closes the sets that hold resources (io.Closer).
 func (c *ClusterLayer) Close() error {
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		if cl, ok := s.(io.Closer); ok {
 			cl.Close()
 		}
@@ -76,7 +128,7 @@ func (c *ClusterLayer) setFor(bucket, key string) SetBackend {
 
 // MakeBucket creates the bucket on every set.
 func (c *ClusterLayer) MakeBucket(ctx context.Context, bucket string) error {
-	for i, s := range c.sets {
+	for i, s := range c.view().sets {
 		if err := s.MakeBucket(ctx, bucket); err != nil {
 			if i == 0 || !errors.Is(err, ErrBucketExists) {
 				return err
@@ -88,7 +140,7 @@ func (c *ClusterLayer) MakeBucket(ctx context.Context, bucket string) error {
 
 // DeleteBucket deletes an empty bucket from every set.
 func (c *ClusterLayer) DeleteBucket(ctx context.Context, bucket string) error {
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		empty, err := s.BucketEmpty(ctx, bucket)
 		if err != nil {
 			return err
@@ -97,7 +149,7 @@ func (c *ClusterLayer) DeleteBucket(ctx context.Context, bucket string) error {
 			return ErrBucketNotEmpty
 		}
 	}
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		if err := s.DeleteBucket(ctx, bucket); err != nil && !errors.Is(err, ErrBucketNotFound) {
 			return err
 		}
@@ -106,11 +158,11 @@ func (c *ClusterLayer) DeleteBucket(ctx context.Context, bucket string) error {
 }
 
 func (c *ClusterLayer) BucketInfo(ctx context.Context, bucket string) (BucketInfo, error) {
-	return c.sets[0].BucketInfo(ctx, bucket)
+	return c.view().sets[0].BucketInfo(ctx, bucket)
 }
 
 func (c *ClusterLayer) ListBuckets(ctx context.Context) ([]BucketInfo, error) {
-	return c.sets[0].ListBuckets(ctx)
+	return c.view().sets[0].ListBuckets(ctx)
 }
 
 func (c *ClusterLayer) PutObject(ctx context.Context, bucket, key string, r io.Reader, opts PutOptions) (ObjectInfo, error) {
@@ -186,12 +238,12 @@ func (c *ClusterLayer) ListVersions(ctx context.Context, bucket, key string) ([]
 
 // GetBucketConfig reads the configuration from set 0.
 func (c *ClusterLayer) GetBucketConfig(ctx context.Context, bucket string) (BucketConfig, error) {
-	return c.sets[0].GetBucketConfig(ctx, bucket)
+	return c.view().sets[0].GetBucketConfig(ctx, bucket)
 }
 
 // PutBucketConfig writes the configuration to every set.
 func (c *ClusterLayer) PutBucketConfig(ctx context.Context, bucket string, cfg BucketConfig) error {
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		if err := s.PutBucketConfig(ctx, bucket, cfg); err != nil {
 			return err
 		}
@@ -276,7 +328,7 @@ func (c *ClusterLayer) ListUploads(ctx context.Context, bucket, prefix string) (
 		return nil, err
 	}
 	var all []UploadInfo
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		u, err := s.ListUploads(ctx, bucket, prefix)
 		if err != nil {
 			return nil, err
@@ -310,9 +362,10 @@ func (c *ClusterLayer) ListObjects(ctx context.Context, bucket, prefix, delimite
 	if maxKeys <= 0 {
 		return res, nil
 	}
-	iters := make([]*setIter, len(c.sets))
-	for i, s := range c.sets {
-		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, grow: delimiter != "", pool: c.setPool[i]}
+	v := c.view()
+	iters := make([]*setIter, len(v.sets))
+	for i, s := range v.sets {
+		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, grow: delimiter != "", pool: v.setPool[i]}
 	}
 	seek := func(k string) {
 		for _, it := range iters {
@@ -425,7 +478,7 @@ func (it *setIter) peek(ctx context.Context) (*ObjectInfo, error) {
 // prefer reports whether it should be read instead of cur for the same key:
 // the copy in a pool that takes data wins over one in a draining pool.
 func (c *ClusterLayer) prefer(it, cur *setIter) bool {
-	return cur != nil && c.pools[cur.pool].draining.Load() && !c.pools[it.pool].draining.Load()
+	return cur != nil && c.view().pools[cur.pool].draining.Load() && !c.view().pools[it.pool].draining.Load()
 }
 
 // skipKey moves every iterator whose next key is key past it.
@@ -495,9 +548,10 @@ func (c *ClusterLayer) ListObjectVersions(ctx context.Context, bucket, prefix, d
 		}
 	}
 	after := keyMarker
-	iters := make([]*setIter, len(c.sets))
-	for i, s := range c.sets {
-		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true, grow: delimiter != "", pool: c.setPool[i]}
+	v := c.view()
+	iters := make([]*setIter, len(v.sets))
+	for i, s := range v.sets {
+		iters[i] = &setIter{b: s, bucket: bucket, prefix: prefix, after: after, includeDeleted: true, grow: delimiter != "", pool: v.setPool[i]}
 	}
 	seek := func(k string) {
 		for _, it := range iters {
@@ -565,7 +619,7 @@ type UsageReporter interface {
 
 // BucketUsage returns the number and size of current objects in a bucket.
 func (c *ClusterLayer) BucketUsage(bucket string) (objects, bytes int64, err error) {
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		u, ok := s.(UsageReporter)
 		if !ok {
 			continue
@@ -584,7 +638,7 @@ func (c *ClusterLayer) BucketUsage(bucket string) (objects, bytes int64, err err
 // when no set does.
 func (c *ClusterLayer) Heal(ctx context.Context, opts HealOptions, fn func(HealItem)) error {
 	any := false
-	for _, s := range c.sets {
+	for _, s := range c.view().sets {
 		h, ok := s.(Healer)
 		if !ok {
 			continue

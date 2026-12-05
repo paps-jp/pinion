@@ -19,7 +19,10 @@ const registryPath = ".pinion.sys/pools.json"
 
 // Pool states.
 const (
-	PoolActive          = "active"
+	PoolActive = "active"
+	// PoolAdding is a pool being added to a running distributed deployment:
+	// the nodes open it but place no new key on it until every node has it.
+	PoolAdding          = "adding"
 	PoolDecommissioning = "decommissioning"
 	PoolDecommissioned  = "decommissioned"
 )
@@ -45,6 +48,10 @@ type PoolEntry struct {
 	State        string            `json:"state"`
 	Added        time.Time         `json:"added"`
 	Decommission *DecommissionInfo `json:"decommission,omitempty"`
+	// Endpoints are the drives of the pool in a distributed deployment
+	// (http(s)://node/path), so that a node can open a pool that was added
+	// while it was down.
+	Endpoints []string `json:"endpoints,omitempty"`
 }
 
 // DecommissionInfo is the progress of a decommission, saved so that it

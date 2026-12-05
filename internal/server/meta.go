@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -286,9 +287,9 @@ func (t *raftTransport) sender(cl *rpc.Client, q chan []byte) {
 
 // clientFor returns the RPC client of a Raft member (its node URL).
 func (c *cluster) clientFor(id string) *rpc.Client {
-	for i, n := range c.nodes {
+	for i, n := range c.view().nodes {
 		if n == id {
-			return c.clients[i]
+			return c.view().clients[i]
 		}
 	}
 	c.mu.Lock()
@@ -312,7 +313,7 @@ func (c *cluster) startRaft(dir string, boot raft.Config, fsync bool) error {
 	}}
 	c.transport = &raftTransport{c: c, queues: map[string]chan []byte{}, stop: make(chan struct{})}
 	node, err := raft.StartNode(raft.NodeConfig{
-		ID: c.nodes[c.self], Dir: filepath.Join(dir, ".pinion.sys", "raft"), Fsync: fsync,
+		ID: c.selfURL, Dir: filepath.Join(dir, ".pinion.sys", "raft"), Fsync: fsync,
 		Bootstrap: boot, FSM: c.meta, Transport: c.transport, Log: c.log,
 	})
 	if err != nil {
@@ -444,7 +445,7 @@ func (c *cluster) changeConfig(ctx context.Context, cf raft.Config) error {
 // turns it into a voter while fewer than five vote. It reports whether it
 // proposed a change.
 func (c *cluster) addListed(ctx context.Context, st raft.Status) bool {
-	for _, n := range c.nodes {
+	for _, n := range c.view().nodes {
 		if st.Config.IsMember(n) {
 			continue
 		}
@@ -463,12 +464,12 @@ func (c *cluster) addListed(ctx context.Context, st raft.Status) bool {
 // the metadata group of a new deployment. Nodes of pools added later start
 // without a membership and are added by the leader (addListed).
 func (c *cluster) bootNodes(cfg Config) []string {
-	groups := groupSizes(cfg, len(c.eps))
+	groups := groupSizes(cfg, len(c.view().eps))
 	last := 0
-	for _, e := range c.eps[:groups[0]] {
+	for _, e := range c.view().eps[:groups[0]] {
 		last = max(last, e.node)
 	}
-	return c.nodes[:last+1]
+	return c.view().nodes[:last+1]
 }
 
 // staticConfig is the Raft membership of a pool given on the command line:
@@ -487,11 +488,17 @@ func staticConfig(nodes []string) raft.Config {
 
 // applyMeta applies one replicated value to the instance.
 func (c *cluster) applyMeta(in *Instance, key string, val []byte, info applyInfo) {
+	if key == metaPoolsRev {
+		if rev, err := strconv.ParseInt(string(val), 10, 64); err == nil && rev > c.rev.Load() {
+			go c.reloadPools(in) // reads drives: not on the apply path
+		}
+		return
+	}
 	if key != "iam" || len(val) == 0 {
 		return
 	}
 	r := in.iamRepl
-	if info.cas && info.proposer == c.nodes[c.self] && r != nil && r.ownCommit(info.rev) {
+	if info.cas && info.proposer == c.selfURL && r != nil && r.ownCommit(info.rev) {
 		return // our own change: the local store already has it (or newer)
 	}
 	if _, err := in.IAM.ImportSealed(val, true); err != nil {
@@ -615,7 +622,7 @@ func (a clusterAdmin) Status(ctx context.Context) map[string]any {
 		members[k[len("members/"):]] = v
 	}
 	return map[string]any{
-		"self":    c.nodes[c.self],
+		"self":    c.selfURL,
 		"nodes":   c.status(),
 		"members": members,
 		"metadata": map[string]any{
@@ -627,7 +634,7 @@ func (a clusterAdmin) Status(ctx context.Context) map[string]any {
 
 func (a clusterAdmin) Remove(ctx context.Context, node string) error {
 	base := node
-	for _, n := range a.c.nodes {
+	for _, n := range a.c.view().nodes {
 		if n == node || n == "https://"+node || n == "http://"+node {
 			base = n
 		}

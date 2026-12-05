@@ -3,22 +3,67 @@
 package admin
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/paps-jp/pinion/internal/iam"
+	"github.com/paps-jp/pinion/internal/topology"
 )
 
 // Errors of Pools.Decommission and Pools.Cancel.
 var (
 	ErrNoSuchPool   = errors.New("no such pool")
 	ErrPoolConflict = errors.New("the pool cannot change state now")
+	ErrPoolInvalid  = errors.New("invalid pool")
 )
 
-// pools serves GET /pools, POST /pools/N/decommission and
-// POST /pools/N/cancel.
+// PoolAdder adds a pool to a running distributed deployment (optional on
+// Pools).
+type PoolAdder interface {
+	Add(ctx context.Context, endpoints []string) error
+}
+
+// addPool serves POST /pools {"endpoints": ["http(s)://node/path", ...]}.
+func (h *Handler) addPool(w http.ResponseWriter, r *http.Request, id iam.Identity) error {
+	if err := h.allow(id, "admin:Cluster"); err != nil {
+		return err
+	}
+	a, ok := h.Pools.(PoolAdder)
+	if !ok {
+		return errf(http.StatusNotFound, "NotClustered", "Restart a single server with the drives of the new pool after the existing ones.",
+			"pools are added to this deployment by restarting it")
+	}
+	var req struct {
+		Endpoints []string `json:"endpoints"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		return errf(http.StatusBadRequest, "InvalidRequest", `Send {"endpoints": ["https://node5:9000/data1", ...]}.`, "invalid body: %v", err)
+	}
+	eps, err := topology.ExpandEllipses(req.Endpoints)
+	if err != nil {
+		return errf(http.StatusBadRequest, "InvalidPool", "Write ranges as {1...4}.", "%v", err)
+	}
+	err = a.Add(r.Context(), eps)
+	switch {
+	case errors.Is(err, ErrPoolInvalid):
+		return errf(http.StatusBadRequest, "InvalidPool", "Give every drive of the new pool as http(s)://node:port/path; the drive count must divide into sets of 2 to 16.", "%v", err)
+	case errors.Is(err, ErrPoolConflict):
+		return errf(http.StatusConflict, "PoolState", "Check `pinion admin pool ls ALIAS` and the new nodes.", "%v", err)
+	case err != nil:
+		return err
+	}
+	h.Log.Info("pool added", "drives", len(eps), "by", id.Username)
+	writeJSON(w, http.StatusOK, map[string]any{"pools": h.Pools.Status(r.Context())})
+	return nil
+}
+
+// pools serves GET /pools, POST /pools (add a pool), POST
+// /pools/N/decommission and POST /pools/N/cancel.
 func (h *Handler) pools(w http.ResponseWriter, r *http.Request, id iam.Identity, name string) error {
 	action := "admin:ServerInfo"
 	if r.Method != http.MethodGet {
@@ -35,6 +80,9 @@ func (h *Handler) pools(w http.ResponseWriter, r *http.Request, id iam.Identity,
 	if name == "" && r.Method == http.MethodGet {
 		writeJSON(w, http.StatusOK, map[string]any{"pools": h.Pools.Status(ctx)})
 		return nil
+	}
+	if name == "" && r.Method == http.MethodPost {
+		return h.addPool(w, r, id)
 	}
 	num, op, _ := strings.Cut(name, "/")
 	index, err := strconv.Atoi(num)

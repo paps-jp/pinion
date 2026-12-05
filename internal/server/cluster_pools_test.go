@@ -111,6 +111,180 @@ func nodeDrives(base, addr string, node, n int) []string {
 	return out
 }
 
+// A pool of new nodes is added while the deployment runs: the new nodes wait
+// with the endpoint list followed by their drives, and POST /pools adds
+// them without a restart.
+func TestDistributedPoolAddOnline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := filepath.ToSlash(t.TempDir())
+	addrs := freeAddrs(t, 4)
+	pool0 := append(nodeDrives(base, addrs[0], 1, 2), nodeDrives(base, addrs[1], 2, 2)...)
+	pool1 := append(nodeDrives(base, addrs[2], 3, 2), nodeDrives(base, addrs[3], 4, 2)...)
+	eps := append(append([]string(nil), pool0...), pool1...)
+
+	nodes := runNodes(t, ctx, addrs[:2], pool0, []int{4})
+	defer func() { stopNodes(nodes) }()
+	c0 := s3c(nodes[0].url, rootUser, rootPass)
+	if _, err := c0.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("live")}); err != nil {
+		t.Fatal(err)
+	}
+	body := func(i int) []byte { return bytes.Repeat([]byte(fmt.Sprintf("object %d ", i)), 3000) }
+	for i := 0; i < 10; i++ {
+		if _, err := c0.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("live"), Key: aws.String(fmt.Sprintf("old/%d", i)),
+			Body: bytes.NewReader(body(i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adm, err := client.New(nodes[0].url, rootUser, rootPass, "us-east-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/users", nil, map[string]any{"accessKey": "dave", "secretKey": "dave-secret-123",
+		"policies": []string{"readwrite"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// The new nodes start and wait to be added.
+	added := make(chan []*testNode, 1)
+	go func() { added <- runNodes(t, ctx, addrs[2:], eps, []int{4, 4}) }()
+
+	// Writes keep going while the pool is added.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	writes := 0
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				writes = i
+				return
+			default:
+			}
+			if _, err := s3c(nodes[i%2].url, rootUser, rootPass).PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("live"),
+				Key: aws.String(fmt.Sprintf("during/%d", i)), Body: bytes.NewReader(body(i))}); err != nil {
+				t.Errorf("put during the addition: %v", err)
+				writes = i
+				return
+			}
+		}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := adm.Admin(ctx, http.MethodPost, "/pools", nil, map[string]any{"endpoints": pool1}, nil)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) || !strings.Contains(err.Error(), "PoolState") {
+			t.Fatalf("add the pool: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	nodes = append(nodes, <-added...)
+
+	c := make([]*s3.Client, len(nodes))
+	for i, nd := range nodes {
+		c[i] = s3c(nd.url, rootUser, rootPass)
+		a, _ := client.New(nd.url, rootUser, rootPass, "us-east-1")
+		var ps struct {
+			Pools []struct {
+				Index int    `json:"index"`
+				State string `json:"state"`
+			} `json:"pools"`
+		}
+		if err := a.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
+			t.Fatal(err)
+		}
+		if len(ps.Pools) != 2 || ps.Pools[1].State != "active" {
+			t.Fatalf("node %d pools: %+v", i+1, ps.Pools)
+		}
+	}
+	for i := 0; i < writes; i++ {
+		if got := get(t, c[(i+2)%4], "live", fmt.Sprintf("during/%d", i)); !bytes.Equal(got, body(i)) {
+			t.Fatalf("during/%d differs", i)
+		}
+	}
+	for i := 0; i < 40; i++ {
+		if _, err := c[i%4].PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("live"), Key: aws.String(fmt.Sprintf("new/%d", i)),
+			Body: bytes.NewReader(body(i))}); err != nil {
+			t.Fatalf("put new/%d: %v", i, err)
+		}
+	}
+	total := 10 + writes + 40
+	for i := range c {
+		seen := map[string]bool{}
+		var token *string
+		for {
+			l, err := c[i].ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String("live"), ContinuationToken: token})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, o := range l.Contents {
+				seen[*o.Key] = true
+			}
+			if l.NextContinuationToken == nil {
+				break
+			}
+			token = l.NextContinuationToken
+		}
+		if len(seen) != total {
+			var missing []string
+			for j := 0; j < writes; j++ {
+				if k := fmt.Sprintf("during/%d", j); !seen[k] {
+					missing = append(missing, k)
+				}
+			}
+			for j := 0; j < 40; j++ {
+				if k := fmt.Sprintf("new/%d", j); !seen[k] {
+					missing = append(missing, k)
+				}
+			}
+			t.Fatalf("node %d lists %d objects, want %d; missing %v", i+1, len(seen), total, missing)
+		}
+	}
+	var ps struct {
+		Pools []struct {
+			Objects int64 `json:"objects"`
+		} `json:"pools"`
+	}
+	if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
+		t.Fatal(err)
+	}
+	if ps.Pools[1].Objects == 0 {
+		t.Fatalf("no object went to the new pool: %+v", ps.Pools)
+	}
+	dave := s3c(nodes[3].url, "dave", "dave-secret-123")
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		_, err := dave.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String("live"), Key: aws.String("old/1")})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dave on node 4: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// A node restarted with the old endpoint list opens the new pool from
+	// pools.json.
+	stopNodes(nodes[:1])
+	restarted := runNodes(t, ctx, addrs[:1], pool0, []int{4})
+	nodes[0] = restarted[0]
+	l, err := s3c(nodes[0].url, rootUser, rootPass).ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String("live"), Prefix: aws.String("new/")})
+	if err != nil || len(l.Contents) != 40 {
+		t.Fatalf("node 1 after a restart with the old list: %d objects, %v", len(l.Contents), err)
+	}
+	for i := 0; i < 40; i += 5 {
+		if got := get(t, s3c(nodes[0].url, rootUser, rootPass), "live", fmt.Sprintf("new/%d", i)); !bytes.Equal(got, body(i)) {
+			t.Fatalf("new/%d through the restarted node differs", i)
+		}
+	}
+}
+
 // A distributed deployment grows by a pool of new nodes: every node is
 // restarted with the endpoint list of both pools.
 func TestDistributedPoolExpansion(t *testing.T) {

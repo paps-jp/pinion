@@ -192,6 +192,12 @@ func (c *cluster) planPools(ctx context.Context, cfg Config, drives []drive.Driv
 		switch {
 		case err == nil && c.self != 0 && hasFresh(runs):
 			reason = "the first node has not formatted the new pool yet"
+		case err == nil && c.ownsAdding(reg):
+			// A node of a pool being added serves once every node has the
+			// pool: the others then tell it about every change, so the
+			// indexes it loads now stay current.
+			c.rev.Store(reg.Revision)
+			reason = "the other nodes are opening the new pool"
 		case err == nil:
 			return runs, reg, nil
 		case errors.Is(err, erasure.ErrWaitForDrives), c.self != 0 && errors.As(err, &pe):
@@ -209,6 +215,24 @@ func (c *cluster) planPools(ctx context.Context, cfg Config, drives []drive.Driv
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// ownsAdding reports whether this node has drives in a pool being added.
+func (c *cluster) ownsAdding(reg *erasure.Registry) bool {
+	if reg == nil {
+		return false
+	}
+	for _, e := range reg.Pools {
+		if e.State != erasure.PoolAdding {
+			continue
+		}
+		for _, n := range c.nodesOf(e.Endpoints) {
+			if n == c.selfURL {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasFresh(runs []poolRun) bool {
@@ -350,6 +374,9 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 		log.Info("buckets created on new sets", "count", n)
 	}
 	lay.erasure = info
+	if cl != nil {
+		cl.rev.Store(reg.Revision)
+	}
 	lay.pools = &poolManager{reg: reg, drives: drives, layer: lay.layer, log: log, roots: lay.roots, runs: runs, cancel: map[int]context.CancelFunc{},
 		distributed: cl != nil}
 	return nil
@@ -544,13 +571,21 @@ var (
 )
 
 // poolsAdmin adapts the pool manager to the admin API.
-type poolsAdmin struct{ m *poolManager }
+type poolsAdmin struct {
+	m  *poolManager
+	in *Instance
+}
 
 func (p poolsAdmin) Status(ctx context.Context) any { return p.m.Status(ctx) }
 func (p poolsAdmin) Decommission(ctx context.Context, index int) error {
 	return p.m.Decommission(ctx, index)
 }
 func (p poolsAdmin) Cancel(ctx context.Context, index int) error { return p.m.Cancel(ctx, index) }
+
+// Add adds a pool to a running distributed deployment.
+func (p poolsAdmin) Add(ctx context.Context, endpoints []string) error {
+	return p.in.AddPool(ctx, endpoints)
+}
 
 // run drains pool index in the background.
 func (m *poolManager) run(index int) {
