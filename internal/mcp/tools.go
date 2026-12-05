@@ -102,8 +102,9 @@ func ReadTools(c *client.Client) []Tool {
 				out := map[string]any{"objects": objs, "prefixes": prefixes, "truncated": truncated}
 				return JSONText(out), out, nil
 			}},
-		{Name: "search_objects", Title: "Search objects by metadata", ReadOnly: true,
+		{Name: "search_objects", Title: "Search objects by metadata and contents", ReadOnly: true,
 			Description: "Find objects by key, size, age, content type, user metadata and tags, across one or all buckets. " +
+				"`text:WORD` (or `text:\"two words\"`) finds objects whose contents hold the words, in buckets where text search is enabled; combine it with the other terms (`text:invoice AND modified<30d`). " +
 				"Query examples: `tag.project=x AND size>1GB AND modified<7d`, `key^logs/ type~text/*`, `meta.owner~\"a*\" OR tag.tier=hot`, `NOT tag.reviewed=yes`. " +
 				"Operators: = != > >= < <= ~ (glob) ^ (prefix) : (contains). modified<7d means newer than 7 days; sizes use KB/MB/GB (1000) or KiB/MiB/GiB (1024).",
 			InputSchema: obj(map[string]any{"query": str("Search query"), "bucket": str("Bucket (omit to search every bucket you may list)"),

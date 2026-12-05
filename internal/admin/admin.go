@@ -31,6 +31,7 @@ import (
 	"github.com/paps-jp/pinion/internal/notify"
 	"github.com/paps-jp/pinion/internal/plugin"
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/textindex"
 )
 
 // Prefix is the URL prefix of the admin API.
@@ -132,6 +133,9 @@ type Handler struct {
 		Reload(name string) error
 	}
 	PlanApproval func(ctx context.Context, accessKey, token, tool string, args json.RawMessage) (string, error)
+	// Text indexes object contents for text: searches (nil without a
+	// search/v1 plugin manager).
+	Text *textindex.Feeder
 
 	jobs healJobs
 }
@@ -337,6 +341,10 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.approvals(w, r, id, name, body)
 	case res == "search" && name == "" && m == http.MethodGet:
 		return h.search(w, r, id)
+	case res == "search" && name == "" && m == http.MethodPost:
+		return h.searchPost(w, r, id, body)
+	case res == "text-index":
+		return h.textIndex(w, r, id, name)
 	case res == "users":
 		return h.users(w, r, id, name, body)
 	case res == "groups":

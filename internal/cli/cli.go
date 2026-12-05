@@ -86,7 +86,7 @@ func init() {
 		{"events", "events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS", "Bucket event notifications (webhooks), replay and dead-letter retry", runEvents},
 		{"plugin", pluginUsage, "Plugins: WASM and gRPC extensions (status, reload), CLI plugins (pinion-<name> on PATH) and manifests", runPlugin},
 		{"mcp", mcpUsage, "Serve the Model Context Protocol for AI agents (read-only by default; writes need a person's approval)", runMCP},
-		{"search", searchUsage, "Find objects by key, size, age, content type, metadata and tags", runSearch},
+		{"search", searchUsage, "Find objects by key, size, age, content type, metadata, tags and contents (text:)", runSearch},
 		{"wait", "wait [--timeout 60s] URL|ALIAS", "Wait until a server is ready (for CI pipelines)", runWait},
 		{"version", "version | version enable|suspend|info ALIAS/BUCKET", "Print version information, or manage bucket versioning", runVersion},
 	}

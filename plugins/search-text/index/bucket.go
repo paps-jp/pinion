@@ -1,0 +1,828 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Package index keeps the N-gram index of the buckets: one directory per
+// bucket with immutable segment files (.ngp) and a manifest that lists
+// them. Every IndexObjects call writes a small segment; the segments of a
+// day are merged into one. The newest entry for a key wins, so a removal
+// or a new version hides the older entries until a merge drops them.
+//
+// Files are written to a temporary name, synced and renamed, and the
+// manifest is replaced the same way, so a crash leaves the previous state;
+// files the manifest does not list are deleted when the bucket is opened.
+// A damaged segment makes the bucket start over (the index is derived
+// data: Pinion sends the objects again).
+package index
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/paps-jp/pinion/plugins/search-text/extract"
+	"github.com/paps-jp/pinion/plugins/search-text/ngram"
+)
+
+// manifestVersion is the version of manifest.json.
+const manifestVersion = 1
+
+// mergeAt is the number of segments of the current day that are merged
+// before the day ends.
+var mergeAt = 16
+
+// Item is an object (or its removal) to index.
+type Item struct {
+	Key, VersionID, ETag, ContentType string
+	Size, Modified                    int64
+	Body                              []byte
+	Removed                           bool
+	Skipped                           string // not sent by Pinion (too-large, encrypted)
+}
+
+// Backfill is the progress of listing a bucket, stored with the items.
+type Backfill struct {
+	After string
+	Done  bool
+}
+
+// Match is an object whose indexed contents hold a term.
+type Match struct {
+	Key, VersionID, ETag string
+	Field                extract.Field
+}
+
+// ErrNoTerm reports a term without searchable tokens.
+var ErrNoTerm = errors.New("the text: term has no two letters or digits in a row")
+
+type segMeta struct {
+	File  string `json:"file"`
+	Level int    `json:"level"`
+	Day   string `json:"day"` // UTC date the entries were written
+	Docs  int    `json:"docs"`
+}
+
+type manifest struct {
+	Version       int       `json:"version"`
+	NextSeq       uint64    `json:"nextSeq"`
+	Segments      []segMeta `json:"segments"`
+	BackfillAfter string    `json:"backfillAfter,omitempty"`
+	BackfillDone  bool      `json:"backfillDone,omitempty"`
+	Updated       int64     `json:"updated,omitempty"`
+}
+
+type loc struct {
+	seg *segment
+	doc uint32
+}
+
+// Bucket is the index of one bucket.
+type Bucket struct {
+	name, dir string
+	log       *slog.Logger
+	now       func() time.Time
+
+	write   sync.Mutex // serializes changes: Apply, merge swaps, resets
+	mergeMu sync.Mutex // one merge at a time (its inputs stay open until it swaps)
+
+	mu      sync.RWMutex
+	man     manifest
+	segs    []*segment // in manifest order, oldest first
+	live    map[string]loc
+	objects int64
+	reasons map[string]int64
+	gen     uint64
+	seq     uint64 // the next segment number
+	closed  bool
+	merging bool
+	mergeWG sync.WaitGroup
+
+	cacheMu sync.Mutex
+	cache   map[string]cached
+}
+
+type cached struct {
+	gen uint64
+	ms  []Match
+}
+
+func openBucket(name, dir string, log *slog.Logger, now func() time.Time) (*Bucket, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	b := &Bucket{name: name, dir: dir, log: log, now: now}
+	b.reset()
+	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		b.cleanup()
+		return b, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m manifest
+	if err := json.Unmarshal(raw, &m); err != nil || m.Version != manifestVersion {
+		b.log.Warn("text index manifest unreadable; rebuilding the index", "bucket", name)
+		return b, b.startOver()
+	}
+	b.man.NextSeq, b.seq = m.NextSeq, m.NextSeq
+	for _, sm := range m.Segments {
+		s, err := openSegment(filepath.Join(dir, sm.File))
+		if err != nil {
+			for _, o := range b.segs {
+				o.close()
+			}
+			b.log.Warn("text index segment unreadable; rebuilding the index", "bucket", name, "err", err)
+			b.reset()
+			return b, b.startOver()
+		}
+		b.segs = append(b.segs, s)
+	}
+	b.man = m
+	for _, s := range b.segs {
+		b.addLive(s)
+	}
+	b.cleanup()
+	return b, nil
+}
+
+// startOver writes an empty manifest (keeping the segment numbers) and
+// deletes the other files; the backfill is no longer done, so Pinion sends
+// the objects again.
+func (b *Bucket) startOver() error {
+	b.man.NextSeq = b.seq
+	if err := b.writeManifest(b.man); err != nil {
+		return err
+	}
+	b.cleanup()
+	return nil
+}
+
+// reset empties the in-memory state (callers hold the locks or own b).
+func (b *Bucket) reset() {
+	b.man = manifest{Version: manifestVersion, NextSeq: b.man.NextSeq}
+	b.segs = nil
+	b.live = map[string]loc{}
+	b.objects = 0
+	b.reasons = map[string]int64{}
+	b.gen++
+}
+
+// cleanup deletes files the manifest does not list.
+func (b *Bucket) cleanup() {
+	keep := map[string]bool{"manifest.json": true}
+	for _, s := range b.man.Segments {
+		keep[s.File] = true
+	}
+	ents, _ := os.ReadDir(b.dir)
+	for _, e := range ents {
+		if !keep[e.Name()] {
+			os.Remove(filepath.Join(b.dir, e.Name()))
+		}
+	}
+}
+
+func (b *Bucket) count(d *Doc, sign int64) {
+	switch d.Kind {
+	case KindDoc:
+		b.objects += sign
+	case KindSkipped:
+		b.reasons[d.Reason] += sign
+		if b.reasons[d.Reason] == 0 {
+			delete(b.reasons, d.Reason)
+		}
+	}
+}
+
+// addLive makes the entries of a new (newest) segment the live ones.
+func (b *Bucket) addLive(s *segment) {
+	for i := range s.docs {
+		d := &s.docs[i]
+		if old, ok := b.live[d.Key]; ok {
+			b.count(&old.seg.docs[old.doc], -1)
+		}
+		b.live[d.Key] = loc{s, uint32(i)}
+		b.count(d, +1)
+	}
+}
+
+func (b *Bucket) writeManifest(m manifest) error {
+	raw, _ := json.MarshalIndent(m, "", " ")
+	p := filepath.Join(b.dir, "manifest.json")
+	tmp := p + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// ReasonExtractFailed marks an object whose extraction failed (a bug in an
+// extractor, or content it cannot handle): it is skipped, never retried
+// until it changes, so it cannot hold up the objects behind it.
+const ReasonExtractFailed = "extract-failed"
+
+type tf struct {
+	field uint8
+	count uint16
+}
+
+// tokenize extracts an object's text and returns its tokens, or the reason
+// it is skipped. A panic while extracting skips the object.
+func tokenize(it Item) (toks map[ngram.Token]tf, reason string) {
+	defer func() {
+		if recover() != nil {
+			toks, reason = nil, ReasonExtractFailed
+		}
+	}()
+	texts, err := extract.Extract(it.ContentType, it.Key, it.Body)
+	var se *extract.SkipError
+	if errors.As(err, &se) {
+		return nil, se.Reason
+	}
+	if err != nil {
+		return nil, ReasonExtractFailed
+	}
+	toks = map[ngram.Token]tf{}
+	for _, t := range texts {
+		f := uint8(t.Field)
+		ngram.Tokens(t.S, func(tok ngram.Token) {
+			e := toks[tok]
+			e.field = max(e.field, f)
+			if e.count < 65535 {
+				e.count++
+			}
+			toks[tok] = e
+		})
+	}
+	if len(toks) == 0 {
+		return nil, extract.ReasonEmpty
+	}
+	return toks, ""
+}
+
+// build turns items into the documents and sorted rows of a segment.
+func build(items []Item) ([]Doc, []Row) {
+	last := map[string]int{}
+	for i, it := range items {
+		last[it.Key] = i
+	}
+	idx := make([]int, 0, len(last))
+	for _, i := range last {
+		idx = append(idx, i)
+	}
+	sort.Slice(idx, func(a, c int) bool { return items[idx[a]].Key < items[idx[c]].Key })
+	docs := make([]Doc, 0, len(idx))
+	var rows []Row
+	for _, i := range idx {
+		it := items[i]
+		d := Doc{Key: it.Key, VersionID: it.VersionID, ETag: it.ETag, Modified: it.Modified, Size: it.Size}
+		switch {
+		case it.Removed:
+			d.Kind = KindRemoved
+		case it.Skipped != "":
+			d.Kind, d.Reason = KindSkipped, it.Skipped
+		default:
+			toks, reason := tokenize(it)
+			if reason != "" {
+				d.Kind, d.Reason = KindSkipped, reason
+				break
+			}
+			doc := uint32(len(docs))
+			for tok, e := range toks {
+				rows = append(rows, Row{Tok: tok, Doc: doc, Field: e.field, Count: e.count})
+			}
+		}
+		docs = append(docs, d)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Tok != rows[j].Tok {
+			return rows[i].Tok < rows[j].Tok
+		}
+		return rows[i].Doc < rows[j].Doc
+	})
+	return docs, rows
+}
+
+func (b *Bucket) day() string { return b.now().UTC().Format(time.DateOnly) }
+
+// Apply indexes items (a later item for the same key wins) and stores the
+// backfill progress with them.
+func (b *Bucket) Apply(items []Item, bf *Backfill) error {
+	b.write.Lock()
+	defer b.write.Unlock()
+	if b.isClosed() {
+		return errors.New("the bucket index was dropped")
+	}
+	var seg *segment
+	var meta segMeta
+	if len(items) > 0 {
+		docs, rows := build(items)
+		seq := b.allocSeq()
+		meta = segMeta{File: fmt.Sprintf("seg-%016x.ngp", seq), Level: 0, Day: b.day(), Docs: len(docs)}
+		path := filepath.Join(b.dir, meta.File)
+		tmp := path + ".tmp"
+		if err := writeSegment(tmp, docs, rows); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		s, err := openSegment(path)
+		if err != nil {
+			os.Remove(path)
+			return err
+		}
+		seg = s
+	}
+	b.mu.Lock()
+	m := b.man
+	m.Segments = append([]segMeta(nil), m.Segments...)
+	if seg != nil {
+		m.Segments = append(m.Segments, meta)
+	}
+	m.NextSeq = b.seq
+	if bf != nil {
+		m.BackfillAfter, m.BackfillDone = bf.After, bf.Done
+	}
+	m.Updated = b.now().UnixNano()
+	if err := b.writeManifest(m); err != nil {
+		b.mu.Unlock()
+		if seg != nil {
+			seg.close()
+			os.Remove(seg.path)
+		}
+		return err
+	}
+	b.man = m
+	if seg != nil {
+		b.segs = append(b.segs, seg)
+		b.addLive(seg)
+	}
+	b.gen++
+	start := !b.merging && b.mergeRun() != nil
+	if start {
+		b.merging = true
+		b.mergeWG.Add(1)
+	}
+	b.mu.Unlock()
+	if start {
+		go b.mergeLoop()
+	}
+	return nil
+}
+
+// Maintain merges the segments of days that are over (call it now and
+// then: a bucket that receives nothing merges nothing otherwise).
+func (b *Bucket) Maintain() {
+	b.mu.Lock()
+	start := !b.closed && !b.merging && b.mergeRun() != nil
+	if start {
+		b.merging = true
+		b.mergeWG.Add(1)
+	}
+	b.mu.Unlock()
+	if start {
+		go b.mergeLoop()
+	}
+}
+
+// allocSeq returns a new segment number.
+func (b *Bucket) allocSeq() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := b.seq
+	b.seq++
+	return n
+}
+
+func (b *Bucket) isClosed() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.closed
+}
+
+// Search returns the live documents holding term, in key order.
+func (b *Bucket) Search(term string) ([]Match, error) {
+	toks := ngram.Query(term)
+	if len(toks) == 0 {
+		return nil, ErrNoTerm
+	}
+	return b.search(toks)
+}
+
+func (b *Bucket) search(toks []ngram.Token) ([]Match, error) {
+	ck := fmt.Sprint(toks)
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	b.cacheMu.Lock()
+	if c, ok := b.cache[ck]; ok && c.gen == b.gen {
+		b.cacheMu.Unlock()
+		return c.ms, nil
+	}
+	b.cacheMu.Unlock()
+	var out []Match
+	for _, s := range b.segs {
+		docs, fields, err := s.match(toks)
+		if err != nil {
+			go b.damaged(err)
+			return nil, err
+		}
+		for i, d := range docs {
+			e := &s.docs[d]
+			if e.Kind != KindDoc {
+				continue
+			}
+			if l := b.live[e.Key]; l.seg != s || l.doc != d {
+				continue // a newer entry hides it
+			}
+			out = append(out, Match{Key: e.Key, VersionID: e.VersionID, ETag: e.ETag, Field: extract.Field(fields[i])})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if len(out) <= 100_000 {
+		b.cacheMu.Lock()
+		if b.cache == nil || len(b.cache) >= 16 {
+			b.cache = map[string]cached{}
+		}
+		b.cache[ck] = cached{b.gen, out}
+		b.cacheMu.Unlock()
+	}
+	return out, nil
+}
+
+// damaged starts the index over after a damaged segment was read: Pinion
+// sends the objects again because the backfill is no longer done.
+func (b *Bucket) damaged(err error) {
+	b.write.Lock()
+	defer b.write.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	b.log.Warn("text index damaged; rebuilding it", "bucket", b.name, "err", err)
+	for _, s := range b.segs {
+		s.close()
+		blockCache.forget(s)
+		groupCache.forget(s)
+	}
+	b.reset()
+	if err := b.startOver(); err != nil {
+		b.log.Warn("text index not reset", "bucket", b.name, "err", err)
+	}
+}
+
+// Status is the state of a bucket's index.
+type Status struct {
+	Objects       int64
+	Skipped       map[string]int64
+	BackfillAfter string
+	BackfillDone  bool
+	Updated       int64
+	DiskBytes     int64
+	Segments      int
+}
+
+// Status returns the state of the index.
+func (b *Bucket) Status() Status {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	st := Status{Objects: b.objects, Skipped: map[string]int64{}, BackfillAfter: b.man.BackfillAfter,
+		BackfillDone: b.man.BackfillDone, Updated: b.man.Updated, Segments: len(b.segs)}
+	for r, n := range b.reasons {
+		st.Skipped[r] = n
+	}
+	for _, s := range b.segs {
+		st.DiskBytes += s.size
+	}
+	return st
+}
+
+// close closes the segments; the bucket cannot be used afterwards. A
+// running merge is waited for (it gives up when it sees the bucket closed).
+func (b *Bucket) close() {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	b.mu.Unlock()
+	b.mergeWG.Wait()
+	b.write.Lock()
+	defer b.write.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range b.segs {
+		s.close()
+		blockCache.forget(s)
+		groupCache.forget(s)
+	}
+	b.segs = nil
+}
+
+// ---------------------------------------------------------------- merging
+
+// mergeRun returns the bounds [i, j) of the next segments to merge: two or
+// more segments of the same day, when the day is over or there are
+// mergeAt of them (b.mu held), or nil.
+func (b *Bucket) mergeRun() []int {
+	today := b.day()
+	ss := b.man.Segments
+	for i := 0; i < len(ss); {
+		j := i + 1
+		for j < len(ss) && ss[j].Day == ss[i].Day {
+			j++
+		}
+		if n := j - i; n >= 2 && (ss[i].Day < today || n >= mergeAt) {
+			return []int{i, j}
+		}
+		i = j
+	}
+	return nil
+}
+
+func (b *Bucket) mergeLoop() {
+	defer b.mergeWG.Done()
+	defer func() {
+		b.mu.Lock()
+		b.merging = false
+		b.mu.Unlock()
+	}()
+	for {
+		ok, err := b.mergeOnce()
+		if err != nil {
+			b.log.Warn("text index merge failed", "bucket", b.name, "err", err)
+			if errors.Is(err, ErrCorrupt) && !b.isClosed() {
+				b.damaged(err)
+			}
+			return
+		}
+		if !ok {
+			return
+		}
+	}
+}
+
+// MergeNow merges what can be merged (tests).
+func (b *Bucket) MergeNow() error {
+	for {
+		ok, err := b.mergeOnce()
+		if err != nil || !ok {
+			return err
+		}
+	}
+}
+
+// mergeOnce merges one run of segments; it reports whether it did.
+func (b *Bucket) mergeOnce() (bool, error) {
+	b.mergeMu.Lock()
+	defer b.mergeMu.Unlock()
+	b.mu.Lock()
+	run := b.mergeRun()
+	if run == nil || b.closed {
+		b.mu.Unlock()
+		return false, nil
+	}
+	i, j := run[0], run[1]
+	ins := append([]*segment(nil), b.segs[i:j]...)
+	first := i == 0 // nothing older: removals need not be kept
+	day := b.man.Segments[i].Day
+	seq := b.seq
+	b.seq++
+	// Keep, of the run's entries, the live ones.
+	keep := make([][]int32, len(ins))
+	var docs []Doc
+	var gone []string // removals dropped from the first run
+	for k, s := range ins {
+		keep[k] = make([]int32, len(s.docs))
+		for d := range s.docs {
+			keep[k][d] = -1
+			e := &s.docs[d]
+			if l := b.live[e.Key]; l.seg != s || l.doc != uint32(d) {
+				continue
+			}
+			if first && e.Kind == KindRemoved {
+				gone = append(gone, e.Key)
+				continue
+			}
+			keep[k][d] = int32(len(docs))
+			docs = append(docs, *e)
+		}
+	}
+	b.mu.Unlock()
+
+	name := fmt.Sprintf("seg-%016x.ngp", seq)
+	path := filepath.Join(b.dir, name)
+	tmp := path + ".tmp"
+	if err := mergeSegments(tmp, ins, keep, docs); err != nil {
+		os.Remove(tmp)
+		return false, err
+	}
+
+	b.write.Lock()
+	defer b.write.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		os.Remove(tmp)
+		return false, nil
+	}
+	at := indexOf(b.segs, ins[0])
+	if at < 0 || !sameRun(b.segs[at:], ins) {
+		os.Remove(tmp)
+		return false, nil
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return false, err
+	}
+	out, err := openSegment(path)
+	if err != nil {
+		os.Remove(path)
+		return false, err
+	}
+	m := b.man
+	m.Segments = append(append(append([]segMeta(nil), m.Segments[:at]...), segMeta{File: name, Level: 1, Day: day, Docs: len(docs)}), m.Segments[at+len(ins):]...)
+	m.NextSeq = b.seq
+	if err := b.writeManifest(m); err != nil {
+		out.close()
+		os.Remove(path)
+		return false, err
+	}
+	b.man = m
+	in := map[*segment]bool{}
+	for _, s := range ins {
+		in[s] = true
+	}
+	for d := range out.docs {
+		k := out.docs[d].Key
+		if l, ok := b.live[k]; ok && in[l.seg] {
+			b.live[k] = loc{out, uint32(d)}
+		}
+	}
+	for _, k := range gone {
+		if l, ok := b.live[k]; ok && in[l.seg] {
+			delete(b.live, k) // a removal: nothing older to hide
+		}
+	}
+	b.segs = append(append(append([]*segment(nil), b.segs[:at]...), out), b.segs[at+len(ins):]...)
+	b.gen++
+	for _, s := range ins {
+		s.close()
+		blockCache.forget(s)
+		groupCache.forget(s)
+		os.Remove(s.path)
+	}
+	return true, nil
+}
+
+func indexOf(ss []*segment, s *segment) int {
+	for i, x := range ss {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func sameRun(ss, run []*segment) bool {
+	if len(ss) < len(run) {
+		return false
+	}
+	for i := range run {
+		if ss[i] != run[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- store
+
+// Store holds the indexes of the buckets in a directory.
+type Store struct {
+	dir string
+	log *slog.Logger
+	// Now is the clock (tests).
+	Now func() time.Time
+
+	mu      sync.Mutex
+	buckets map[string]*Bucket
+}
+
+// Open opens (or creates) a store.
+func Open(dir string, log *slog.Logger) (*Store, error) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return &Store{dir: dir, log: log, Now: time.Now, buckets: map[string]*Bucket{}}, nil
+}
+
+// dirName keeps bucket names from clashing with names an operating system
+// reserves (con, nul, ...).
+func dirName(bucket string) string { return "b-" + bucket }
+
+func validBucket(name string) bool {
+	if name == "" || len(name) > 255 || name == "." || name == ".." {
+		return false
+	}
+	return !strings.ContainsAny(name, `/\:*?"<>|`+"\x00")
+}
+
+// Bucket returns the index of a bucket; with create false it returns nil
+// when there is none.
+func (s *Store) Bucket(name string, create bool) (*Bucket, error) {
+	if !validBucket(name) {
+		return nil, fmt.Errorf("invalid bucket name %q", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b, ok := s.buckets[name]; ok {
+		return b, nil
+	}
+	dir := filepath.Join(s.dir, dirName(name))
+	if !create {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, nil
+		}
+	}
+	b, err := openBucket(name, dir, s.log, func() time.Time { return s.Now() })
+	if err != nil {
+		return nil, err
+	}
+	s.buckets[name] = b
+	return b, nil
+}
+
+// Names lists the buckets with an index.
+func (s *Store) Names() []string {
+	ents, _ := os.ReadDir(s.dir)
+	var out []string
+	for _, e := range ents {
+		if n, ok := strings.CutPrefix(e.Name(), "b-"); ok && e.IsDir() {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Drop deletes a bucket's index.
+func (s *Store) Drop(name string) error {
+	if !validBucket(name) {
+		return fmt.Errorf("invalid bucket name %q", name)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b, ok := s.buckets[name]; ok {
+		b.close()
+		delete(s.buckets, name)
+	}
+	return os.RemoveAll(filepath.Join(s.dir, dirName(name)))
+}
+
+// Maintain merges, in every open bucket, the segments of days that are over.
+func (s *Store) Maintain() {
+	s.mu.Lock()
+	bs := make([]*Bucket, 0, len(s.buckets))
+	for _, b := range s.buckets {
+		bs = append(bs, b)
+	}
+	s.mu.Unlock()
+	for _, b := range bs {
+		b.Maintain()
+	}
+}
+
+// Close closes every bucket.
+func (s *Store) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for n, b := range s.buckets {
+		b.close()
+		delete(s.buckets, n)
+	}
+}

@@ -68,7 +68,7 @@ var apis = map[string]string{
 	"hook/v1": "write hooks", "transform/v1": "object transforms", "event-target/v1": "event targets",
 	"metadata/v1": "metadata extraction", "auth/v1": "authentication / authorization", "kms/v1": "key management",
 	"backend/v1": "storage backends", "cli/v1": "CLI subcommands", "mcp-tool/v1": "MCP tools",
-	"console/v1": "Console extensions", "job/v1": "scheduled jobs",
+	"console/v1": "Console extensions", "job/v1": "scheduled jobs", "search/v1": "text search of object contents",
 }
 
 var runtimes = map[string]bool{"wasm": true, "grpc": true, "webhook": true, "exec": true, "go": true}
@@ -136,6 +136,9 @@ func (m *Manifest) Validate() []Problem {
 	}
 	if m.Runtime == "wasm" && m.API == "kms/v1" {
 		errf("runtime", "kms/v1 plugins must use the grpc runtime")
+	}
+	if m.API == "search/v1" && m.Runtime != "grpc" {
+		errf("runtime", "search/v1 plugins must use the grpc runtime (they keep an index on disk)")
 	}
 	if m.Limits.Fuel < 0 {
 		errf("limits.fuel", "must be positive")

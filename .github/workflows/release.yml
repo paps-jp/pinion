@@ -53,6 +53,12 @@ jobs:
           mkdir -p "dist/$name"
           go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version.Version=${GITHUB_REF_NAME} -X github.com/paps-jp/pinion/internal/version.Commit=${GITHUB_SHA::7}" \
             -o "dist/$name/pinion$ext" ./cmd/pinion
+          # The bundled text search plugin: its executable next to pinion,
+          # its manifest in plugins/search-text/ (loaded by default; it
+          # indexes nothing until text search is enabled for a bucket).
+          (cd plugins/search-text && go build -trimpath -ldflags "-s -w" -o "../../dist/$name/pinion-search-text$ext" .)
+          mkdir -p "dist/$name/plugins/search-text"
+          cp plugins/search-text/pinion-plugin.yaml "dist/$name/plugins/search-text/"
           cp LICENSE-MIT LICENSE-APACHE README.md "dist/$name/"
           cd dist
           if [ "$GOOS" = windows ]; then zip -qr "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi

@@ -206,7 +206,22 @@ func (a *App) eventsAdmin(t target, sub, since, tgt string) error {
 func (a *App) runExternal(name string, args []string) (int, bool) {
 	path, err := exec.LookPath("pinion-" + name)
 	if err != nil {
-		return 0, false
+		// Plugins shipped with Pinion sit next to the executable.
+		exe, xerr := os.Executable()
+		if xerr != nil {
+			return 0, false
+		}
+		if r, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = r
+		}
+		cand := filepath.Join(filepath.Dir(exe), "pinion-"+name)
+		if runtime.GOOS == "windows" {
+			cand += ".exe"
+		}
+		if st, err := os.Stat(cand); err != nil || st.IsDir() {
+			return 0, false
+		}
+		path = cand
 	}
 	cmd := exec.CommandContext(a.Ctx, path, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = a.Stdin, a.Stdout, a.Stderr

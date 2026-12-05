@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"time"
@@ -49,6 +50,7 @@ type SearchHit struct {
 	VersionID   string            `json:"versionId,omitempty"`
 	Tags        map[string]string `json:"tags,omitempty"`
 	Meta        map[string]string `json:"meta,omitempty"`
+	TextFields  []string          `json:"textFields,omitempty"`
 }
 
 // SearchResult is one page of Search.
@@ -58,11 +60,36 @@ type SearchResult struct {
 	Scanned   int         `json:"scanned"`
 	Truncated bool        `json:"truncated"`
 	Next      string      `json:"next,omitempty"`
+	Indexing  []string    `json:"indexing,omitempty"`
 }
 
-// Search runs a metadata search (bucket "" searches every bucket the key
-// may list). after resumes from SearchResult.Next.
+// textTermRe finds what may be a text term ("text:x", "TEXT :x", or a
+// wrong operator after text). A false positive only means a POST.
+var textTermRe = regexp.MustCompile(`(?i)text\s*[:=!<>~^]`)
+
+// MayHaveTextTerm reports whether a search query may hold a text: term,
+// whose words must not go in a URL.
+func MayHaveTextTerm(query string) bool { return textTermRe.MatchString(query) }
+
+// Search runs a search (bucket "" searches every bucket the key may list).
+// after resumes from SearchResult.Next. Queries that may hold text: terms
+// go in a POST body, so their words stay out of URLs and logs.
 func (c *Client) Search(ctx context.Context, bucket, query string, limit int, after string) (SearchResult, error) {
+	var out SearchResult
+	if MayHaveTextTerm(query) {
+		body := map[string]any{"q": query}
+		if bucket != "" {
+			body["bucket"] = bucket
+		}
+		if limit > 0 {
+			body["limit"] = limit
+		}
+		if after != "" {
+			body["after"] = after
+		}
+		err := c.Admin(ctx, http.MethodPost, "/search", nil, body, &out)
+		return out, err
+	}
 	q := url.Values{"q": {query}}
 	if bucket != "" {
 		q.Set("bucket", bucket)
@@ -73,7 +100,6 @@ func (c *Client) Search(ctx context.Context, bucket, query string, limit int, af
 	if after != "" {
 		q.Set("after", after)
 	}
-	var out SearchResult
 	err := c.Admin(ctx, http.MethodGet, "/search?"+q.Encode(), nil, nil, &out)
 	return out, err
 }

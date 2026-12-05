@@ -132,3 +132,20 @@ func TestRustSDKExamples(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchTextPlugin builds the bundled text search plugin and checks it
+// against the search/v1 contract (what `pinion plugin test` runs).
+func TestSearchTextPlugin(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not found")
+	}
+	if testing.Short() {
+		t.Skip("builds a plugin")
+	}
+	// Built in place: the module refers to the Go SDK by a relative path.
+	// One compile at a time: other packages' tests are timing-sensitive.
+	t.Setenv("GOFLAGS", "-p=1")
+	t.Setenv("GOMAXPROCS", "1")
+	dir := filepath.Join("..", "..", "plugins", "search-text")
+	conform(t, dir)
+}

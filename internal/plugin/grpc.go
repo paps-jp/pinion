@@ -55,6 +55,7 @@ type GRPC struct {
 	dir      string
 	log      *slog.Logger
 	timeout  time.Duration
+	env      []string // extra environment (PINION_PLUGIN_DATA_DIR)
 
 	mu          sync.Mutex
 	cmd         *exec.Cmd
@@ -73,11 +74,15 @@ type GRPC struct {
 
 // StartGRPC starts and supervises a gRPC plugin.
 func StartGRPC(m *Manifest, dir string, log *slog.Logger) (*GRPC, error) {
+	return startGRPC(m, dir, log, nil)
+}
+
+func startGRPC(m *Manifest, dir string, log *slog.Logger, env []string) (*GRPC, error) {
 	timeout := DefaultTimeout
 	if d, err := time.ParseDuration(m.Limits.Timeout); err == nil && d > 0 {
 		timeout = d
 	}
-	p := &GRPC{manifest: m, dir: dir, log: log.With("plugin", m.Name), timeout: timeout,
+	p := &GRPC{manifest: m, dir: dir, log: log.With("plugin", m.Name), timeout: timeout, env: env,
 		stop: make(chan struct{}), done: make(chan struct{}), state: "starting"}
 	if err := p.start(); err != nil {
 		return nil, err
@@ -112,8 +117,24 @@ func (p *GRPC) entry() string {
 	if !filepath.IsAbs(e) && (strings.Contains(e, "/") || strings.Contains(e, `\`) || strings.HasPrefix(e, ".")) {
 		return filepath.Join(p.dir, e)
 	}
+	exe := ""
+	if runtime.GOOS == "windows" && filepath.Ext(e) == "" {
+		exe = ".exe"
+	}
 	if _, err := os.Stat(filepath.Join(p.dir, e)); err == nil {
 		return filepath.Join(p.dir, e)
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, e+exe)); err == nil {
+		return filepath.Join(p.dir, e+exe)
+	}
+	// Plugins shipped with Pinion keep their executable next to pinion's.
+	if self, err := os.Executable(); err == nil {
+		if r, err := filepath.EvalSymlinks(self); err == nil {
+			self = r
+		}
+		if c := filepath.Join(filepath.Dir(self), e+exe); fileExists(c) {
+			return c
+		}
 	}
 	return e // looked up on PATH
 }
@@ -124,7 +145,7 @@ func (p *GRPC) start() error {
 	token := hex.EncodeToString(tb[:])
 	cmd := exec.Command(p.entry(), p.manifest.Args...)
 	cmd.Dir = p.dir
-	cmd.Env = pluginEnv(p.manifest, token)
+	cmd.Env = append(pluginEnv(p.manifest, token), p.env...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -341,3 +362,8 @@ func (p *GRPC) Close() error {
 }
 
 var _ io.Writer = (*logWriter)(nil)
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}

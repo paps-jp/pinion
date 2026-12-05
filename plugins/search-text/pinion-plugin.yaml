@@ -1,0 +1,15 @@
+# pinion-search-text: Pinion's bundled text search (search/v1).
+# Shipped in plugins/search-text/ next to the pinion executable; it indexes
+# nothing until text search is enabled for a bucket:
+#   pinion search-text enable ALIAS/BUCKET
+name: search-text
+version: 0.1.0
+api: search/v1
+runtime: grpc
+entry: pinion-search-text
+description: Search the contents of objects (text, Markdown, HTML, JSON) with N-grams, without a dictionary.
+limits:
+  timeout: 60s
+on_error: fail-open
+build:
+  command: [go, build, -o, pinion-search-text, .]
