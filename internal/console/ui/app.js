@@ -153,6 +153,29 @@ const I18N = {
     "conv.step2": "サーバーを再起動します。今までと同じコマンドで構いません。", "conv.step3": "このページに戻り、「ノードを追加」で新しいマシンを足します。",
     "conv.https": "再起動のあと、S3 はクラスタの証明書による https になります。アプリの接続先を https:// にし、表示される ca.crt を信頼させてください（自分の証明書を使っているサーバーは、その証明書のままです）。",
     "conv.oneDrive": "ドライブが 1 つのサーバーは、そのままではクラスタのノードにできません。新しいマシンでクラスタを作り、pinion migrate でデータを移してから、アプリの接続先を切り替えます。",
+    "tier.cold": "cold（HDD）", "tier.coldHint": "cold のプールには、新しいオブジェクトを置きません。ライフサイクルの Transition（StorageClass COLD）で移したものだけが入ります。",
+    "tier.toCold": "cold にする", "tier.toStandard": "標準に戻す", "tier.confirmCold": "プール {n} を cold（HDD などの遅いドライブ）にします。新しいオブジェクトはほかのプールに置かれ、ライフサイクルの Transition で古いオブジェクトがここへ移ります。続けますか？",
+    "tier.toColdDone": "cold にしました", "tier.toStandardDone": "標準に戻しました",
+    "rl.title": "マシンをまたいで守る", "rl.atRiskBadge": "1 台に偏っています", "rl.safeBadge": "マシンをまたいでいます",
+    "rl.atRisk": "マシンが 1 台止まると読めなくなるデータ：{size}（そのマシンが壊れると失われます）", "rl.safe": "どのマシンが 1 台止まっても、データは失われません。",
+    "rl.desc": "全部のマシンにまたがる 1 つのプールに作り直します。RAID と同じ考え方で、2 台なら 1 台分、3 台なら 2 台分を使えます。S3 は使ったまま、データを新しいプールへ移します。",
+    "rl.shape": "新しいプール：{drives} ドライブ（{nodes} 台）、{sets} 組 × {size}、パリティ {parity}（容量の {eff}% にデータを置けます）",
+    "rl.survives.data": "1 台が止まっても、データは失われず、読み出しも続きます。書き込みは、そのマシンが戻るまで待ちます（立会い役があれば、設定の変更は続けられます）。",
+    "rl.survives.service": "1 台が止まっても、読み書きを続けられます。",
+    "rl.space": "データ {data}：今は {used} を使い、作り直したあとは {need} を使います。",
+    "rl.drives": "ドライブ", "rl.free": "空き", "rl.need": "使う量", "rl.writes": "書く量", "rl.perDrive": "1 本あたり {size}",
+    "rl.ssd": "書く量は、作り直しのあいだに各マシンの SSD へ書き込む量の見積もりです。消すのは古い断片だけで、書き込みにはなりません。",
+    "rl.rate": "移す速さの上限（MB/s）", "rl.rateHint": "空欄なら上限なし。上限を付けると、ドライブの発熱や応答の遅れを抑えられます（書く総量は変わりません）。", "rl.noLimit": "上限なし",
+    "rl.cleanTrash": "期限が過ぎたごみ箱を先に片付ける（移す量が減ります）", "rl.start": "作り直しを始める",
+    "rl.confirmStart": "全部のマシンにまたがるプールに作り直します。古いプールのデータは新しいプールへ移り、終わると古いプールは撤去されます。途中で止めても、移したデータはそのまま読めます。始めますか？",
+    "rl.started": "作り直しを始めました", "rl.phase.clean": "ごみ箱を片付けています。", "rl.phase.add": "新しいプールを用意しています。", "rl.phase.drain": "データを移しています。",
+    "rl.progress": "{moved} 個（{size}）を移しました。", "rl.rateNow": "上限 {rate}/秒", "rl.retrying": "やり直しています：",
+    "rl.setRate": "上限を変える", "rl.rateSet": "上限を変えました", "rl.stop": "止める", "rl.confirmStop": "作り直しを止めますか？移したデータは新しいプールに残り、そのまま読めます。", "rl.stopped": "作り直しを止めました",
+    "rl.lastDone": "作り直しは終わりました（新しいプール {pool}）。",
+    "rl.witnessHint": "2 台のときは、ドライブを持たない立会い役（小さな VM や Raspberry Pi）を 3 台目として足すと、1 台が止まっても設定の変更や作業を続けられます。",
+    "rl.addWitness": "立会い役を足す", "rl.witnessOpened": "立会い役の参加を受け付けています",
+    "wit.title": "立会い役を足す", "wit.waiting": "参加待ち", "wit.desc": "立会い役はデータを持ちません。メタデータの投票とロックだけを受け持ち、2 台のうち 1 台が止まっても過半数を保ちます。",
+    "wit.step1": "立会い役にするマシンに Pinion を入れて、次の 1 行を実行します。", "wit.step2": "加わると、ここに表示されます。", "wit.badge": "立会い役", "wit.role": "投票とロック",
     "cl.sets": "{sets} 組の Erasure Set（1 組 {size} ドライブ、パリティ {parity}）", "cl.oneDrive": "1 ドライブの構成です。ドライブを増やすと、イレイジャーコーディングで守れます。",
     "cl.heal": "修復と検査", "cl.running": "実行中",
     "cl.healDesc": "すべてのオブジェクトを確かめ、壊れたり足りなかったりする断片を、ほかのドライブから作り直します。「検査」は確かめるだけで、直しません。",
@@ -176,6 +199,7 @@ const I18N = {
     "add.drives": "各マシンのドライブ", "add.drivesHint": "新しいマシンで使うディレクトリです。今のノードと同じパスを使います（各マシンで変えることもできます）。",
     "add.shape": "{n} 台 × {d} ドライブ = {total} ドライブ。{size} ドライブずつ {sets} 組に分けます（パリティ {p}）。", "add.capacity": "使える容量はおよそ {size} 増えます（今のドライブと同じ大きさなら）。",
     "add.nodeSafe": "マシンが 1 台止まっても読み書きを続けられます（1 組で {p} ドライブまで壊れても大丈夫）。",
+    "add.nodeReadSafe": "マシンが 1 台止まっても、データは失われず読み出しも続きます。書き込みは、そのマシンが戻るまで待ちます（3 台以上なら書き込みも続きます）。",
     "add.nodeUnsafe": "この組み方では、マシンが 1 台止まるとこのプールが読み書きできなくなります。台数を増やすか、ドライブを減らしてください。",
     "add.oneNode": "1 台だけのプールは、そのマシンが止まると、このプールのデータが読めなくなります。",
     "add.badShape": "{n} ドライブは 2〜16 台ずつの組に分けられません。ドライブの数を変えてください。",
@@ -341,6 +365,29 @@ const I18N = {
     "conv.step2": "Restart the server. The same command works.", "conv.step3": "Come back to this page and add the new machines with Add nodes.",
     "conv.https": "After the restart, S3 is served over HTTPS with the cluster certificate: point the applications to https:// and have them trust the ca.crt it names (a server with its own certificate keeps it).",
     "conv.oneDrive": "A server with one drive cannot become a cluster node as it is. Create a cluster on the new machines, copy the data with pinion migrate, then point the applications to it.",
+    "tier.cold": "cold (HDD)", "tier.coldHint": "A cold pool takes no new object; only the objects a lifecycle Transition (StorageClass COLD) moves go there.",
+    "tier.toCold": "Make cold", "tier.toStandard": "Make standard", "tier.confirmCold": "Put pool {n} in the cold tier (slower drives such as HDDs)? New objects go to the other pools, and lifecycle Transitions move old objects here.",
+    "tier.toColdDone": "The pool is cold", "tier.toStandardDone": "The pool is standard again",
+    "rl.title": "Protect across machines", "rl.atRiskBadge": "on one machine", "rl.safeBadge": "across machines",
+    "rl.atRisk": "Data unreadable while one machine is down: {size} (lost if that machine breaks)", "rl.safe": "Any one machine can stop without losing data.",
+    "rl.desc": "Lay the pools out again as one pool over every machine. Like a RAID: two machines give one machine's worth of space, three give two. S3 keeps serving while the data moves.",
+    "rl.shape": "New pool: {drives} drives on {nodes} machines, {sets} set(s) of {size}, parity {parity} ({eff}% of the space holds data)",
+    "rl.survives.data": "A machine that stops loses no data and reads go on; writes wait until it is back (with a witness, settings can still change).",
+    "rl.survives.service": "A machine that stops: reads and writes go on.",
+    "rl.space": "Data {data}: it takes {used} now and {need} after.",
+    "rl.drives": "Drives", "rl.free": "Free", "rl.need": "Needs", "rl.writes": "Writes", "rl.perDrive": "{size} per drive",
+    "rl.ssd": "Writes estimates what each machine's SSDs write during the re-layout. Old shards are only deleted, which writes nothing.",
+    "rl.rate": "Speed limit (MB/s)", "rl.rateHint": "Empty: no limit. A limit keeps the drives cooler and responsive (the total written stays the same).", "rl.noLimit": "no limit",
+    "rl.cleanTrash": "Empty the expired trash first (less to move)", "rl.start": "Start the re-layout",
+    "rl.confirmStart": "Lay the pools out again over every machine? The data of the old pools moves to the new pool, then the old pools are decommissioned. If you stop, the data moved so far stays readable.",
+    "rl.started": "Re-layout started", "rl.phase.clean": "Emptying the trash.", "rl.phase.add": "Preparing the new pool.", "rl.phase.drain": "Moving the data.",
+    "rl.progress": "{moved} objects ({size}) moved.", "rl.rateNow": "At most {rate}/s", "rl.retrying": "Retrying:",
+    "rl.setRate": "Change the limit", "rl.rateSet": "Limit changed", "rl.stop": "Stop", "rl.confirmStop": "Stop the re-layout? The data moved stays in the new pool and stays readable.", "rl.stopped": "Re-layout stopped",
+    "rl.lastDone": "The re-layout is done (new pool {pool}).",
+    "rl.witnessHint": "With two machines, a witness with no drive (a small VM or a Raspberry Pi) as a third machine keeps settings and operations going when one machine stops.",
+    "rl.addWitness": "Add a witness", "rl.witnessOpened": "Waiting for the witness to join",
+    "wit.title": "Add a witness", "wit.waiting": "waiting", "wit.desc": "A witness holds no data: it only votes in the metadata and holds locks, so that one of two machines keeps a majority when the other stops.",
+    "wit.step1": "Install Pinion on the witness machine and run:", "wit.step2": "It shows here once it joined.", "wit.badge": "witness", "wit.role": "votes and locks",
     "cl.sets": "{sets} erasure set(s) of {size} drives, parity {parity}", "cl.oneDrive": "A single drive. With more drives, erasure coding protects the data.",
     "cl.heal": "Heal and verify", "cl.running": "running",
     "cl.healDesc": "Checks every object and rebuilds damaged or missing fragments from the other drives. Verify only checks and repairs nothing.",
@@ -364,6 +411,7 @@ const I18N = {
     "add.drives": "Drives of each machine", "add.drivesHint": "The directories the new machines use: the same paths as this node (each machine can use others).",
     "add.shape": "{n} machines × {d} drives = {total} drives, in {sets} set(s) of {size} drives with parity {p}.", "add.capacity": "About {size} more usable space (with drives as large as the current ones).",
     "add.nodeSafe": "The pool keeps working when one machine stops ({p} drives of a set may fail).",
+    "add.nodeReadSafe": "A machine that stops loses no data and reads go on; writes wait until it is back (with three machines or more, writes go on too).",
     "add.nodeUnsafe": "With this layout, the pool stops working when one machine stops. Add machines or use fewer drives.",
     "add.oneNode": "A pool of one machine cannot be read while that machine is down.",
     "add.badShape": "{n} drives cannot be divided into sets of 2 to 16. Change the number of drives.",
@@ -1048,7 +1096,9 @@ async function viewCluster(main) {
           h("td", { class: "num" }, n.self ? "" : h("button", { class: "danger", onclick: () => {
             if (prompt(t("cl.confirmRemove", { node: n.url })) !== n.url) return;
             act(() => adm("POST", "/cluster/remove?node=" + enc(n.url)), t("cl.removed"));
-          } }, t("cl.remove"))))))),
+          } }, t("cl.remove"))))),
+          (cl.witnesses || []).map((w) => h("tr", {}, h("td", { class: "mono" }, w), h("td", {}, h("span", { class: "badge" }, t("wit.badge"))),
+            h("td", {}, t("wit.role")), h("td", {}))))),
       h("p", { class: "hint" }, t("cl.removeHint"))));
   } else {
     main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes")), h("p", { class: "muted" }, t("cl.single"))));
@@ -1104,12 +1154,14 @@ async function viewCluster(main) {
       const progress = d ? t("cl.decomProgress", { moved: (d.moved || 0).toLocaleString(), size: fmtSize(d.bytes || 0), failed: d.failed || 0 }) : "";
       return h("tr", {},
         h("td", {}, h("strong", {}, "#" + p.index), h("div", { class: "mono small muted break" }, p.first || "")),
-        h("td", {}, h("span", { class: "badge" + (p.state === "active" ? " on" : " warn") }, t("cl.pool." + p.state)), p.present ? "" : h("span", { class: "badge" }, t("cl.absent"))),
+        h("td", {}, h("span", { class: "badge" + (p.state === "active" ? " on" : " warn") }, t("cl.pool." + p.state)), p.present ? "" : h("span", { class: "badge" }, t("cl.absent")),
+          p.tier === "cold" ? [" ", h("span", { class: "badge", title: t("tier.coldHint") }, t("tier.cold"))] : ""),
         h("td", { class: "nowrap" }, t("cl.poolShape", { d: p.drives, s: p.setSize, p: p.parity })),
         h("td", { class: "num nowrap" }, (p.objects || 0).toLocaleString() + " · " + fmtSize(p.bytes || 0)),
         h("td", {}, progress, d && d.lastError ? h("div", { class: "error small" }, d.lastError) : "",
           p.state === "decommissioned" ? h("div", { class: "hint" }, t(cl ? "cl.decomDoneNodes" : "cl.decomDone")) : ""),
-        h("td", { class: "num" }, p.state === "active" && p.present && active > 1 ? h("button", { class: "danger", onclick: () => {
+        h("td", { class: "num" }, p.state === "active" && p.present ? tierButton(p, pools.pools) : "", " ",
+          p.state === "active" && p.present && active > 1 ? h("button", { class: "danger", onclick: () => {
           if (prompt(t("cl.confirmDecom", { n: p.index })) !== String(p.index)) return;
           act(() => adm("POST", "/pools/" + p.index + "/decommission"), t("cl.decomStarted"));
         } }, t("cl.decommission")) : p.state === "decommissioning" ? h("button", { class: "ghost", onclick: () =>
@@ -1120,7 +1172,95 @@ async function viewCluster(main) {
         h("th", { class: "num" }, t("cl.data")), h("th", {}, t("cl.decom")), h("th", {}))), tbody)));
   }
 
+  if (cl && pools) await relayoutPanel(main, cl);
   await growPanel(main, cl, srv);
+}
+
+// tierButton puts an active pool in the cold tier (HDDs: only the objects a
+// lifecycle Transition moves go there) or takes it out.
+function tierButton(p, all) {
+  if (p.tier === "cold") {
+    return h("button", { class: "ghost", onclick: () => act(() => adm("POST", "/pools/" + p.index + "/tier?tier=standard"), t("tier.toStandardDone")) }, t("tier.toStandard"));
+  }
+  const others = all.filter((o) => o.index !== p.index && o.state === "active" && o.present && o.tier !== "cold").length;
+  if (!others) return "";
+  return h("button", { class: "ghost", title: t("tier.coldHint"), onclick: () => {
+    if (!confirm(t("tier.confirmCold", { n: p.index }))) return;
+    act(() => adm("POST", "/pools/" + p.index + "/tier?tier=cold"), t("tier.toColdDone"));
+  } }, t("tier.toCold"));
+}
+
+// relayoutPanel shows the data that one machine stopping makes unreadable
+// and lays the pools out again over every machine (`pinion cluster
+// relayout`), with what each machine writes; with two machines it offers a
+// witness.
+async function relayoutPanel(main, cl) {
+  const panel = h("section", { class: "panel" });
+  main.append(panel);
+  const rate = h("input", { type: "number", min: "0", step: "10", placeholder: t("rl.noLimit"), class: "num-input" });
+  const clean = h("input", { type: "checkbox" });
+  let rateTouched = false;
+  rate.addEventListener("input", () => { rateTouched = true; });
+  async function draw() {
+    let st;
+    try { st = await adm("GET", "/cluster/relayout"); } catch (e) { panel.remove(); return; }
+    const p = st.plan || {};
+    const r = st.relayout;
+    const running = r && ["clean", "add", "drain"].includes(r.phase);
+    const nodes = p.nodes || [];
+    const head = [h("h2", {}, t("rl.title"), " ", p.atRisk > 0 ? h("span", { class: "badge warn" }, t("rl.atRiskBadge")) : h("span", { class: "badge on" }, t("rl.safeBadge")))];
+    const parts = [];
+    if (running) {
+      parts.push(h("p", {}, h("strong", {}, t("rl.phase." + r.phase)), " ", t("rl.progress", { moved: (r.moved || 0).toLocaleString(), size: fmtSize(r.movedBytes || 0) })),
+        r.rate ? h("p", { class: "muted" }, t("rl.rateNow", { rate: fmtSize(r.rate) })) : "",
+        r.error ? h("p", { class: "error small" }, t("rl.retrying"), " ", r.error) : "");
+      if (!rateTouched) rate.value = r.rate ? String(Math.round(r.rate / 1048576)) : "";
+      parts.push(h("div", { class: "row" }, field(t("rl.rate"), rate),
+        h("button", { class: "ghost", onclick: async () => {
+          try { await adm("PATCH", "/cluster/relayout", { rate: Math.round((parseFloat(rate.value) || 0) * 1048576) }); rateTouched = false; toast(t("rl.rateSet")); draw(); } catch (e) { showErr(e); }
+        } }, t("rl.setRate")),
+        h("button", { class: "ghost danger", onclick: async () => {
+          if (!confirm(t("rl.confirmStop"))) return;
+          try { await adm("DELETE", "/cluster/relayout"); toast(t("rl.stopped")); draw(); } catch (e) { showErr(e); }
+        } }, t("rl.stop"))));
+      setTimeout(() => { if (panel.isConnected) draw(); }, 2000);
+    } else {
+      if (r && r.phase === "done") parts.push(h("p", { class: "muted" }, t("rl.lastDone", { pool: r.pool })));
+      parts.push(h("p", { class: p.atRisk > 0 ? "warn" : "muted" }, p.atRisk > 0 ? t("rl.atRisk", { size: fmtSize(p.atRisk) }) : t("rl.safe")));
+      if (p.atRisk > 0 && nodes.length > 1) {
+        parts.push(h("p", { class: "muted" }, t("rl.desc")),
+          h("p", {}, t("rl.shape", { drives: p.drives, nodes: nodes.length, sets: p.sets, size: p.setSize, parity: p.parity, eff: Math.round((p.efficiency || 0) * 100) })),
+          h("p", { class: p.survives === "service" ? "muted" : "warn" }, t("rl.survives." + p.survives)),
+          h("p", { class: "muted" }, t("rl.space", { data: fmtSize(p.bytes || 0), used: fmtSize(p.used || 0), need: fmtSize(p.need || 0) })),
+          h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, t("cl.node")), h("th", { class: "num" }, t("rl.drives")), h("th", { class: "num" }, t("rl.free")),
+            h("th", { class: "num" }, t("rl.need")), h("th", { class: "num" }, t("rl.writes")))),
+            h("tbody", {}, nodes.map((n) => h("tr", {}, h("td", { class: "mono" }, n.url), h("td", { class: "num" }, String(n.drives)), h("td", { class: "num" }, fmtSize(n.free || 0)),
+              h("td", { class: "num" }, fmtSize(n.need || 0)), h("td", { class: "num" }, fmtSize(n.writes || 0), h("div", { class: "hint" }, t("rl.perDrive", { size: fmtSize(n.drives ? n.writes / n.drives : 0) }))))))),
+          h("p", { class: "hint" }, t("rl.ssd")));
+        if ((p.problems || []).length) {
+          parts.push(h("ul", { class: "error" }, p.problems.map((x) => h("li", {}, x))));
+        } else {
+          parts.push(h("div", { class: "row" }, field(t("rl.rate"), rate, t("rl.rateHint")),
+            h("label", { class: "check" }, clean, h("span", {}, t("rl.cleanTrash"))),
+            h("button", { onclick: async () => {
+              if (!confirm(t("rl.confirmStart"))) return;
+              try {
+                await adm("POST", "/cluster/relayout", { rate: Math.round((parseFloat(rate.value) || 0) * 1048576), cleanTrash: clean.checked });
+                toast(t("rl.started")); draw();
+              } catch (e) { showErr(e); }
+            } }, t("rl.start"))));
+        }
+      }
+      if (p.survives === "data" && !p.witnesses && nodes.length === 2) {
+        parts.push(h("p", { class: "hint" }, t("rl.witnessHint")),
+          h("div", { class: "row" }, h("button", { class: "ghost", onclick: async () => {
+            try { await adm("POST", "/cluster/add", { witness: true }); toast(t("rl.witnessOpened")); render(); } catch (e) { showErr(e); }
+          } }, t("rl.addWitness"))));
+      }
+    }
+    panel.replaceChildren(...head, ...parts);
+  }
+  await draw();
 }
 
 // newPoolShape is the layout of a new pool of n nodes with d drives each, as
@@ -1139,7 +1279,11 @@ function newPoolShape(n, d) {
     for (let i = set * size; i < (set + 1) * size; i++) per[i % n]++;
     worst = Math.max(worst, ...per);
   }
-  return { total, size, sets: total / size, parity, nodeSafe: worst <= parity };
+  // Writes need k drives of a set, or k+1 when data and parity are equal
+  // (two halves could otherwise both write).
+  const k = size - parity;
+  const writeQuorum = k === parity ? k + 1 : k;
+  return { total, size, sets: total / size, parity, nodeSafe: worst <= parity, writeSafe: size - worst >= writeQuorum };
 }
 
 // growPanel adds nodes to the deployment: new machines join with one
@@ -1208,7 +1352,7 @@ async function growPanel(main, cl, srv) {
         const cap = avg ? " " + t("add.capacity", { size: fmtSize(avg * s.total * (s.size - s.parity) / s.size) }) : "";
         preview.replaceChildren(
           h("p", {}, t("add.shape", { n, d, total: s.total, sets: s.sets, size: s.size, p: s.parity }) + cap),
-          h("p", { class: s.nodeSafe && n > 1 ? "muted" : "warn" }, n === 1 ? t("add.oneNode") : s.nodeSafe ? t("add.nodeSafe", { p: s.parity }) : t("add.nodeUnsafe")));
+          h("p", { class: s.nodeSafe && n > 1 ? "muted" : "warn" }, n === 1 ? t("add.oneNode") : s.nodeSafe && s.writeSafe ? t("add.nodeSafe", { p: s.parity }) : s.nodeSafe ? t("add.nodeReadSafe") : t("add.nodeUnsafe")));
       };
       nodes.addEventListener("input", update);
       drives.addEventListener("input", update);
@@ -1223,6 +1367,20 @@ async function growPanel(main, cl, srv) {
       return;
     }
     first = false;
+    if (r.witness) {
+      panel.replaceChildren(h("h2", {}, t("wit.title"), " ", h("span", { class: "badge warn" }, t("wit.waiting"))),
+        h("p", { class: "muted" }, t("wit.desc")),
+        h("ol", { class: "steps" },
+          h("li", {}, t("wit.step1"), h("div", { class: "row" }, h("code", { class: "mono break cmd" }, r.command), copyBtn(r.command)),
+            h("details", {}, h("summary", {}, t("add.docker")), h("div", { class: "row" }, h("code", { class: "mono break cmd small" }, r.docker), copyBtn(r.docker)))),
+          h("li", {}, t("wit.step2"))),
+        h("p", { class: "warn" }, t("add.secret")),
+        h("div", { class: "row" }, h("button", { class: "ghost danger", onclick: async () => {
+          try { await adm("DELETE", "/cluster/add"); toast(t("add.canceled")); first = true; draw(); } catch (e) { showErr(e); }
+        } }, t("add.cancel"))));
+      setTimeout(() => { if (panel.isConnected) draw(); }, 3000);
+      return;
+    }
     const joined = r.joined || [];
     panel.replaceChildren(h("h2", {}, t("add.title"), " ", h("span", { class: "badge warn" }, t("add.waiting", { j: joined.length, n: r.nodes }))),
       h("p", { class: "muted" }, t("add.openDesc", { n: r.nodes, d: (r.drives || []).length })),
