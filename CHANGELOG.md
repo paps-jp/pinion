@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.15
 
-- The `docker run` that `pinion cluster add` and the Console print for a new machine names the image of the cluster's version (`ghcr.io/paps-jp/pinion:v1.0.0-rc.14`). It named the image without a tag, `latest`, which release candidates do not publish, so the line failed to pull.
+- The `docker run` that `pinion cluster add` and the Console print for a new machine names the image of the cluster's version (`ghcr.io/paps-jp/pinion:v1.0.0-rc.15`). It named the image without a tag, `latest`, which release candidates do not publish, so the line failed to pull. On a deployment that runs v1.0.0-rc.14, use `ghcr.io/paps-jp/pinion:v1.0.0-rc.14` in the printed line.
 - The container image's health check runs `pinion --insecure wait local`: the alias the server points at itself, with its scheme, port and address. It asked `http://127.0.0.1:9000`, so a container with TLS, a cluster certificate (every node of `pinion cluster init` and `pinion join`) or another `--address` port stayed unhealthy and logged a TLS handshake error every few seconds.
 - With a cluster certificate, the `local` alias points at the node's advertised address (`https://node1:9000`) instead of `https://127.0.0.1:9000`, which the certificate does not name: `pinion cluster status local` and the other commands on a node failed with a certificate error. A `local` alias the server registered at its loopback address is updated.
 - `pinion wait ALIAS` trusts the alias's CA (`alias set --ca`), as the other commands do.
+- With several pools, the protection summary (startup output, `pinion admin info`) describes the pool that protects data the least, the one with the lowest parity, instead of the first pool: `erasure coded across 7 nodes in 3 pools, the weakest (EC:2): ...`. Decommissioned pools do not count.
+- Tests: the erasure set test of listing rebuilds during writes writes a fixed number of keys; it took more than 10 minutes under the race detector on a slow machine.
 - Documentation: on a Docker network other than the host's, a new machine joins with `--advertise https://CONTAINER-NAME:9000`, because a container's address may change when it restarts.
 
 ## v1.0.0-rc.14
