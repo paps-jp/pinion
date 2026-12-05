@@ -277,6 +277,30 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
 
 動いているクラスタに、新しいマシンをまとめて足せます。足したマシンのドライブは、新しいプールになります。今あるデータは動かさず、新しいオブジェクトを空き容量に応じて振り分けます。足す間も、S3 はそのまま使えます。
 
+### 管理画面で新しいサーバーを見つけて足す（いちばん簡単）
+
+1. 新しいサーバーで、トークンなしで `pinion join` を実行します。Docker なら次のとおりです。
+
+   ```sh
+   docker run -d --name pinion --restart unless-stopped --network host \
+     -v pinion:/home/nonroot/.pinion -v /data1:/data1 -v /data2:/data2 \
+     ghcr.io/paps-jp/pinion:{{version}} join
+   ```
+
+   ```text
+   Waiting to be added to a cluster (2 drive(s): /data1 /data2).
+   In the cluster's Console, open Cluster → New servers, choose "new-box" and enter the code:  482 913
+   ```
+
+2. クラスタの管理画面で「分散構成」→「新しいサーバー」を開きます。数秒で新しいサーバーが出ます。印を付け、そのサーバーに表示されている確認コードを入れて、「プールとして追加」（または「立会い役として追加」）を押します。そのあとは下の `pinion join TOKEN` と同じ流れで加わり、選んだサーバーがそろって動くと、プールとして足されます。
+
+- ドライブは、`--drives`（または `PINION_JOIN_DRIVES`）で指定したものです。指定しなければ、空の `/data`、`/data1` 〜 または `/mnt/disk1` 〜 を使います。ドライブのないサーバーは、立会い役にしかなれません。1 つのプールのサーバーは、同じドライブのパスを使います。
+- 新しいサーバーは、同じネットワークに UDP のマルチキャスト（グループ 239.255.80.73、ポート 9078）で自分を知らせます。ファイアウォールで UDP 9078 と TCP 9000 を開けてください。コンテナは `--network host` が要ります。一覧に出ないとき（別のネットワークなど）は、「アドレスで探す」で見つけます。
+- 確認コードは、新しいサーバー自身の証明書から作られ、クラスタは何かを送る前にそれを確かめます。そのサーバーのふりをした別のマシンには、別のコードが出ます。参加のトークンは、その証明書を使った接続でしか送りません。コードを 5 回間違えると、新しいサーバーは 1 分待ちます。
+- `pinion server` を使うコンテナでは、`PINION_JOIN=discover` で同じように待ちます。
+- 新しいサーバーは、クラスタと同じ版にしてください。
+- 管理画面を使わないときは、`pinion cluster discover local` で待っているサーバーを一覧にし（`--address HOST` でアドレスから探します）、`pinion cluster adopt local ID:CODE...` で追加します（立会い役は `--witness`）。
+
 ### pinion cluster で作ったクラスタ（おすすめ）
 
 新しいマシンでは、1 行を実行するだけです。

@@ -15,7 +15,7 @@ import (
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
-const joinUsage = "join TOKEN [--drives /data{1...4}] [--advertise https://HOST:PORT] [--address :PORT] [--cluster-dir DIR]"
+const joinUsage = "join [TOKEN] [--drives /data{1...4}] [--advertise https://HOST:PORT] [--address :PORT] [--cluster-dir DIR]"
 
 // runJoin adds this machine to a running cluster as a node of a new pool and
 // runs the server: the token comes from `pinion cluster add` or the
@@ -30,10 +30,18 @@ func runJoin(a *App, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 {
+	if len(pos) > 1 {
 		return usagef("expected `pinion %s`", joinUsage)
 	}
 	d := a.clusterDir(*dirFlag)
+	if len(pos) == 0 && !d.Exists() {
+		// No token: wait to be found and added from a cluster's Console.
+		tok, err := a.waitForAdoption(splitList(*drives), *addr)
+		if err != nil {
+			return err
+		}
+		pos = []string{tok}
+	}
 	if d.Exists() {
 		// Joined before (a container that restarts runs `join` again).
 		c, err := d.Load()

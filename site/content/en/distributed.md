@@ -277,6 +277,30 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
 
 New machines can be added to a running cluster as a group: their drives become a new pool. Existing data stays where it is, and new objects are spread by free space. S3 keeps serving throughout.
 
+### From the Console: new servers on the network (simplest)
+
+1. On the new server, run `pinion join` with no token. With Docker:
+
+   ```sh
+   docker run -d --name pinion --restart unless-stopped --network host \
+     -v pinion:/home/nonroot/.pinion -v /data1:/data1 -v /data2:/data2 \
+     ghcr.io/paps-jp/pinion:{{version}} join
+   ```
+
+   ```text
+   Waiting to be added to a cluster (2 drive(s): /data1 /data2).
+   In the cluster's Console, open Cluster → New servers, choose "new-box" and enter the code:  482 913
+   ```
+
+2. In the cluster's Console, open Cluster → New servers. The server shows there within seconds. Tick it, enter the code it shows, and choose Add as a pool (or Add as a witness). It then joins as with `pinion join TOKEN` below, and the pool is added once every chosen server runs.
+
+- The drives are the ones given with `--drives` (or `PINION_JOIN_DRIVES`), else the empty directories `/data`, `/data1`... or `/mnt/disk1`... A server without drives can only be a witness. The servers of one pool use the same drive paths.
+- Servers announce themselves by UDP multicast (group 239.255.80.73, port 9078) on the local network; open UDP 9078 and TCP 9000 in the firewall. A container needs `--network host`. A server the Console does not list (another network) is found with Find by address.
+- The code is derived from the new server's own certificate and the cluster checks it before it sends anything: another machine claiming to be that server shows another code. The join token goes to the server only over that certificate. After five wrong codes, the server pauses for a minute.
+- In a container that runs `pinion server`, `PINION_JOIN=discover` waits the same way.
+- The servers must run the same version as the cluster.
+- Without the Console: `pinion cluster discover local` lists the waiting servers (`--address HOST` finds one by address) and `pinion cluster adopt local ID:CODE...` adds them (`--witness` for a witness).
+
 ### Clusters created with pinion cluster (recommended)
 
 Each new machine needs one command.

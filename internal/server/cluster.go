@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/clusterdir"
+	"github.com/paps-jp/pinion/internal/discover"
 	"github.com/paps-jp/pinion/internal/dlock"
 	"github.com/paps-jp/pinion/internal/proto"
 	"github.com/paps-jp/pinion/internal/raft"
@@ -279,6 +280,9 @@ type cluster struct {
 	// stateRoot is the directory of the metadata log in a cluster with a
 	// cluster directory (metaDir); the node's own state lives there too.
 	stateRoot string
+	// found lists the new servers waiting on the network (clusters with a
+	// cluster directory).
+	found *discover.Listener
 	// witness is set on a node that holds no drive: it votes in the
 	// metadata group and holds locks, so that two machines keep a majority
 	// when one stops.

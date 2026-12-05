@@ -174,6 +174,16 @@ const I18N = {
     "rl.lastDone": "作り直しは終わりました（新しいプール {pool}）。",
     "rl.witnessHint": "2 台のときは、ドライブを持たない立会い役（小さな VM や Raspberry Pi）を 3 台目として足すと、1 台が止まっても設定の変更や作業を続けられます。",
     "rl.addWitness": "立会い役を足す", "rl.witnessOpened": "立会い役の参加を受け付けています",
+    "ns.title": "新しいサーバー", "ns.count": "{n} 台が待っています", "ns.desc": "同じネットワークで「pinion join」を実行している新しいサーバーが、ここに出ます。追加するサーバーに印を付け、そのサーバーに表示されている 6 桁の確認コードを入れてください。",
+    "ns.server": "サーバー", "ns.drives": "ドライブ", "ns.code": "確認コード", "ns.driveCount": "{n} 台", "ns.noDrive": "なし（立会い役のみ）",
+    "ns.version": "版が違います（{v}、このクラスタは {mine}）。同じ版にしてください。",
+    "ns.codeHint": "確認コードは、新しいサーバーの画面（Docker なら docker logs）に出ています。コードが合わないと追加できません。",
+    "ns.addPool": "プールとして追加", "ns.addWitness": "立会い役として追加", "ns.chooseFirst": "追加するサーバーに印を付けてください", "ns.oneWitness": "立会い役は 1 台ずつ追加してください",
+    "ns.added": "追加を始めました。参加すると、新しいプールとして使い始めます", "ns.addedWitness": "立会い役の追加を始めました",
+    "ns.none": "待っているサーバーはまだありません。",
+    "ns.step1": "新しいサーバーに Pinion を入れて、次を実行します（トークンは要りません）。", "ns.step2": "数秒でここに出ます。印を付け、表示された確認コードを入れて追加します。",
+    "ns.dockerHint": "--network host が要ります。ドライブは -v /data2:/data2 のように並べます。",
+    "ns.address": "アドレスで探す", "ns.addressHint": "一覧に出ないとき（別のネットワークなど）は、新しいサーバーのアドレスを入れます。", "ns.find": "探す", "ns.foundOne": "見つかりました",
     "wit.title": "立会い役を足す", "wit.waiting": "参加待ち", "wit.desc": "立会い役はデータを持ちません。メタデータの投票とロックだけを受け持ち、2 台のうち 1 台が止まっても過半数を保ちます。",
     "wit.step1": "立会い役にするマシンに Pinion を入れて、次の 1 行を実行します。", "wit.step2": "加わると、ここに表示されます。", "wit.badge": "立会い役", "wit.role": "投票とロック",
     "cl.sets": "{sets} 組の Erasure Set（1 組 {size} ドライブ、パリティ {parity}）", "cl.oneDrive": "1 ドライブの構成です。ドライブを増やすと、イレイジャーコーディングで守れます。",
@@ -195,7 +205,7 @@ const I18N = {
     "cl.decomDone": "撤去が終わりました。このプールのドライブをコマンドラインから外して、再起動してください。",
     "cl.decomDoneNodes": "撤去が終わりました。このプールだけを持つマシンはクラスタから外れたので、止めてかまいません。ほかのノードは、次の起動からこのプールなしで動きます（ノードの一覧を手で書いて起動している場合は、その一覧から外してください）。",
     "add.title": "ノードを追加", "add.desc": "新しいマシンを置いて、ここに出る 1 行を実行するだけで、新しいプールとして加わります。決めた台数がそろうと、自動で使い始めます。今あるデータは動かしません。",
-    "add.nodes": "新しいマシンの台数", "add.nodesHint": "2 台以上にすると、1 台が止まっても読み書きを続けられます。",
+    "add.nodes": "新しいマシンの台数", "add.nodesHint": "2 台以上にすると、1 台が止まってもデータを失いません。止まっている間も書き込みを続けるには 3 台以上にします。",
     "add.drives": "各マシンのドライブ", "add.drivesHint": "新しいマシンで使うディレクトリです。今のノードと同じパスを使います（各マシンで変えることもできます）。",
     "add.shape": "{n} 台 × {d} ドライブ = {total} ドライブ。{size} ドライブずつ {sets} 組に分けます（パリティ {p}）。", "add.capacity": "使える容量はおよそ {size} 増えます（今のドライブと同じ大きさなら）。",
     "add.nodeSafe": "マシンが 1 台止まっても読み書きを続けられます（1 組で {p} ドライブまで壊れても大丈夫）。",
@@ -386,6 +396,16 @@ const I18N = {
     "rl.lastDone": "The re-layout is done (new pool {pool}).",
     "rl.witnessHint": "With two machines, a witness with no drive (a small VM or a Raspberry Pi) as a third machine keeps settings and operations going when one machine stops.",
     "rl.addWitness": "Add a witness", "rl.witnessOpened": "Waiting for the witness to join",
+    "ns.title": "New servers", "ns.count": "{n} waiting", "ns.desc": "New servers running `pinion join` on this network show here. Tick the ones to add and enter the 6-digit code each one shows.",
+    "ns.server": "Server", "ns.drives": "Drives", "ns.code": "Code", "ns.driveCount": "{n} drives", "ns.noDrive": "none (witness only)",
+    "ns.version": "Another version ({v}; this cluster runs {mine}). Run the same version.",
+    "ns.codeHint": "The code is on the new server's screen (docker logs for a container). A server is added only with its code.",
+    "ns.addPool": "Add as a pool", "ns.addWitness": "Add as a witness", "ns.chooseFirst": "Tick the servers to add", "ns.oneWitness": "Add one witness at a time",
+    "ns.added": "Adding: once they joined, the new pool takes data", "ns.addedWitness": "Adding the witness",
+    "ns.none": "No server is waiting yet.",
+    "ns.step1": "Install Pinion on the new server and run (no token needed):", "ns.step2": "It shows here within seconds. Tick it, enter the code it shows, and add it.",
+    "ns.dockerHint": "--network host is needed. List its drives as -v /data2:/data2 and so on.",
+    "ns.address": "Find by address", "ns.addressHint": "Not listed (another network, for example)? Enter the new server's address.", "ns.find": "Find", "ns.foundOne": "Found",
     "wit.title": "Add a witness", "wit.waiting": "waiting", "wit.desc": "A witness holds no data: it only votes in the metadata and holds locks, so that one of two machines keeps a majority when the other stops.",
     "wit.step1": "Install Pinion on the witness machine and run:", "wit.step2": "It shows here once it joined.", "wit.badge": "witness", "wit.role": "votes and locks",
     "cl.sets": "{sets} erasure set(s) of {size} drives, parity {parity}", "cl.oneDrive": "A single drive. With more drives, erasure coding protects the data.",
@@ -407,7 +427,7 @@ const I18N = {
     "cl.decomDone": "Decommissioned. Remove the pool's drives from the command line and restart.",
     "cl.decomDoneNodes": "Decommissioned. The machines that held only this pool left the cluster and can be turned off; the other nodes start without the pool from now on (if they start with a hand-written node list, remove the pool from it).",
     "add.title": "Add nodes", "add.desc": "Set up new machines and run the one line shown here on each: they join as a new pool, which is used once all of them are up. Existing data stays where it is.",
-    "add.nodes": "New machines", "add.nodesHint": "With 2 or more, the pool keeps working when one machine stops.",
+    "add.nodes": "New machines", "add.nodesHint": "With 2 or more, a machine that stops loses no data; with 3 or more, writes go on while it is down.",
     "add.drives": "Drives of each machine", "add.drivesHint": "The directories the new machines use: the same paths as this node (each machine can use others).",
     "add.shape": "{n} machines × {d} drives = {total} drives, in {sets} set(s) of {size} drives with parity {p}.", "add.capacity": "About {size} more usable space (with drives as large as the current ones).",
     "add.nodeSafe": "The pool keeps working when one machine stops ({p} drives of a set may fail).",
@@ -1173,7 +1193,78 @@ async function viewCluster(main) {
   }
 
   if (cl && pools) await relayoutPanel(main, cl);
+  if (cl) await newServersPanel(main);
   await growPanel(main, cl, srv);
+}
+
+// newServersPanel lists the new servers waiting on the network (`pinion
+// join` without a token) and adds them with the code each one shows.
+async function newServersPanel(main) {
+  const panel = h("section", { class: "panel" });
+  main.append(panel);
+  const state = {}; // id -> {checked, code}, kept across refreshes
+  const addr = h("input", { type: "text", class: "mono", placeholder: "192.168.1.23", autocomplete: "off", spellcheck: "false", "aria-label": t("ns.address") });
+  let busy = false;
+  async function adopt(as) {
+    const ids = Object.keys(state).filter((id) => state[id].checked);
+    if (!ids.length) { toast(t("ns.chooseFirst"), true); return; }
+    if (as === "witness" && ids.length !== 1) { toast(t("ns.oneWitness"), true); return; }
+    busy = true;
+    try {
+      await adm("POST", "/cluster/discover/adopt", { machines: ids.map((id) => ({ id, code: state[id].code || "" })), as });
+      ids.forEach((id) => delete state[id]);
+      toast(t(as === "witness" ? "ns.addedWitness" : "ns.added"));
+      render();
+    } catch (e) { showErr(e); } finally { busy = false; }
+  }
+  async function draw() {
+    if (!panel.isConnected) return;
+    if (busy || (document.activeElement && panel.contains(document.activeElement) && document.activeElement.tagName === "INPUT")) {
+      setTimeout(draw, 3000); // do not redraw under the cursor
+      return;
+    }
+    let st;
+    try { st = await adm("GET", "/cluster/discover"); } catch (e) { panel.remove(); return; }
+    const servers = st.servers || [];
+    const docker = "docker run -d --name pinion --restart unless-stopped --network host -v pinion:/home/nonroot/.pinion -v /data1:/data1 ghcr.io/paps-jp/pinion:" + (st.version || "latest") + " join";
+    const parts = [h("h2", {}, t("ns.title"), " ", servers.length ? h("span", { class: "badge warn" }, t("ns.count", { n: servers.length })) : ""),
+      h("p", { class: "muted" }, t("ns.desc"))];
+    if (servers.length) {
+      parts.push(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, t("ns.server")), h("th", {}, t("ns.drives")), h("th", {}, t("ns.code")))),
+        h("tbody", {}, servers.map((sv) => {
+          const s = state[sv.id] || (state[sv.id] = { checked: false, code: "" });
+          const box = h("input", { type: "checkbox", "aria-label": sv.name });
+          box.checked = s.checked;
+          box.addEventListener("change", () => { s.checked = box.checked; });
+          const code = h("input", { type: "text", inputmode: "numeric", maxlength: "7", placeholder: "000 000", class: "mono code-input", value: s.code, "aria-label": t("ns.code") });
+          code.addEventListener("input", () => { s.code = code.value; if (code.value.replace(/\D/g, "").length === 6) { s.checked = true; box.checked = true; } });
+          const host = (sv.url || "").replace(/^https:\/\//, "");
+          return h("tr", {},
+            h("td", {}, box),
+            h("td", {}, h("strong", {}, sv.name || sv.id), h("div", { class: "mono small muted" }, host),
+              sv.compatible ? "" : h("div", { class: "warn small" }, t("ns.version", { v: sv.version, mine: st.version }))),
+            h("td", {}, (sv.drives || []).length ? h("span", { title: sv.drives.join(" ") }, t("ns.driveCount", { n: sv.drives.length })) : h("span", { class: "muted" }, t("ns.noDrive"))),
+            h("td", {}, code));
+        }))),
+        h("p", { class: "hint" }, t("ns.codeHint")),
+        h("div", { class: "row" }, h("button", { onclick: () => adopt("pool") }, t("ns.addPool")), h("button", { class: "ghost", onclick: () => adopt("witness") }, t("ns.addWitness"))));
+    } else {
+      parts.push(h("p", {}, t("ns.none")),
+        h("ol", { class: "steps" },
+          h("li", {}, t("ns.step1"), h("div", { class: "row" }, h("code", { class: "mono break cmd" }, "pinion join"), copyBtn("pinion join")),
+            h("details", {}, h("summary", {}, t("add.docker")), h("div", { class: "row" }, h("code", { class: "mono break cmd small" }, docker), copyBtn(docker)),
+              h("p", { class: "hint" }, t("ns.dockerHint")))),
+          h("li", {}, t("ns.step2"))));
+    }
+    parts.push(h("div", { class: "row" }, field(t("ns.address"), addr, t("ns.addressHint")),
+      h("button", { class: "ghost", onclick: async () => {
+        if (!addr.value.trim()) return;
+        try { await adm("POST", "/cluster/discover/probe", { address: addr.value.trim() }); addr.value = ""; toast(t("ns.foundOne")); draw(); } catch (e) { showErr(e); }
+      } }, t("ns.find"))));
+    panel.replaceChildren(...parts);
+    setTimeout(draw, 3000);
+  }
+  await draw();
 }
 
 // tierButton puts an active pool in the cold tier (HDDs: only the objects a

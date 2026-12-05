@@ -85,6 +85,11 @@ type Handler struct {
 	// PoolRequests asks for the nodes of a new pool, which join with
 	// `pinion join TOKEN` (deployments created with `pinion cluster
 	// init`).
+	// Discover lists the new servers waiting on the network (`pinion join`
+	// without a token) and adds them (GET /cluster/discover, POST
+	// /cluster/discover/probe and /cluster/discover/adopt).
+	Discover Discoverer
+
 	// Relayout turns the pools of a distributed deployment into one pool
 	// over every machine (GET/POST/PATCH/DELETE /cluster/relayout).
 	Relayout interface {
@@ -383,6 +388,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 			return h.poolRequest(w, r, id)
 		case name == "relayout":
 			return h.relayout(w, r, id)
+		case name == "discover" || strings.HasPrefix(name, "discover/"):
+			return h.discover(w, r, id, strings.TrimPrefix(strings.TrimPrefix(name, "discover"), "/"))
 		case name == "remove" && m == http.MethodPost:
 			node := r.URL.Query().Get("node")
 			if node == "" {

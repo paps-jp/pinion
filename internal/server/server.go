@@ -21,6 +21,7 @@ import (
 	"github.com/paps-jp/pinion/internal/approval"
 	"github.com/paps-jp/pinion/internal/auth"
 	"github.com/paps-jp/pinion/internal/clusterdir"
+	"github.com/paps-jp/pinion/internal/discover"
 	"github.com/paps-jp/pinion/internal/ext"
 	"github.com/paps-jp/pinion/internal/iam"
 	"github.com/paps-jp/pinion/internal/kms"
@@ -582,6 +583,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	if cl != nil {
 		adm.Cluster = clusterAdmin{cl}
 		adm.PoolRequests = poolRequestAdmin{cl}
+		if cl.dir != nil {
+			cl.found = discover.NewListener()
+		}
 	}
 	adm.KMS = kmsAdmin{keys}
 	if lay.pools != nil {
@@ -589,6 +593,9 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		if cl != nil {
 			adm.Relayout = relayoutAdmin{in}
 		}
+	}
+	if cl != nil && cl.found != nil {
+		adm.Discover = discoverAdmin{in}
 	}
 	var apb approval.Backend
 	if cl != nil {
@@ -1055,6 +1062,9 @@ func (in *Instance) Start(ctx context.Context) {
 		}
 		if in.cluster.raft != nil && in.poolMgr() != nil {
 			go in.leadRelayout(ctx)
+		}
+		if in.cluster.found != nil {
+			go in.cluster.found.Run(ctx, in.log()) // new servers waiting on the network
 		}
 		if in.cluster.converted.Load() {
 			go in.importServerState(ctx)

@@ -247,8 +247,15 @@ func runServer(a *App, args []string) error {
 	var cdir *clusterdir.Dir
 	var ccfg clusterdir.Config
 	if tok := a.env("PINION_JOIN"); tok != "" && len(pos) == 0 && !a.clusterDir(*clusterDirFlag).Exists() {
-		// A new node of a pool (containers): join, then run.
+		// A new node of a pool (containers): join, then run. "discover"
+		// waits to be added from a cluster's Console instead of a token.
 		d := a.clusterDir(*clusterDirFlag)
+		if tok == "discover" {
+			var err error
+			if tok, err = a.waitForAdoption(splitList(a.env("PINION_JOIN_DRIVES")), *addr); err != nil {
+				return err
+			}
+		}
 		if err := a.joinPool(d, tok, splitList(a.env("PINION_JOIN_DRIVES")), a.env("PINION_ADVERTISE"), *addr); err != nil {
 			return err
 		}
