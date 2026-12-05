@@ -446,6 +446,9 @@ func (q *request) getObject(head bool) error {
 	setObjectHeaders(h, info)
 	setSSEHeaders(h, info.Encryption)
 	setReplicationHeader(h, info)
+	if sc := q.s.Layer.StorageClass(q.ctx(), q.bucket, q.key); sc != "" {
+		h.Set("x-amz-storage-class", sc) // in the cold tier (a lifecycle Transition)
+	}
 	for qp, hdr := range responseOverrides {
 		if v := q.r.URL.Query().Get(qp); v != "" {
 			h.Set(hdr, v)

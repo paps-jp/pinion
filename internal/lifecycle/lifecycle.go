@@ -32,8 +32,17 @@ type Rule struct {
 	Expiration                     *Expiration                     `xml:"Expiration,omitempty"`
 	NoncurrentVersionExpiration    *NoncurrentVersionExpiration    `xml:"NoncurrentVersionExpiration,omitempty"`
 	AbortIncompleteMultipartUpload *AbortIncompleteMultipartUpload `xml:"AbortIncompleteMultipartUpload,omitempty"`
-	Transitions                    []struct{}                      `xml:"Transition,omitempty"`
+	Transitions                    []Transition                    `xml:"Transition,omitempty"`
 	NoncurrentVersionTransitions   []struct{}                      `xml:"NoncurrentVersionTransition,omitempty"`
+}
+
+// Transition moves a key to another storage class: COLD, the pools of the
+// cold tier (HDDs). The key moves with all its versions once its current
+// version is old enough.
+type Transition struct {
+	Days         *int   `xml:"Days,omitempty"`
+	Date         string `xml:"Date,omitempty"`
+	StorageClass string `xml:"StorageClass"`
 }
 
 // Filter selects objects.
@@ -101,10 +110,30 @@ func Parse(raw []byte) (*Configuration, error) {
 		if r.Status != "Enabled" && r.Status != "Disabled" {
 			return nil, fmt.Errorf("rule %d: Status must be Enabled or Disabled", i)
 		}
-		if len(r.Transitions) > 0 || len(r.NoncurrentVersionTransitions) > 0 {
+		if len(r.NoncurrentVersionTransitions) > 0 {
 			return nil, errTransition
 		}
-		if r.Expiration == nil && r.NoncurrentVersionExpiration == nil && r.AbortIncompleteMultipartUpload == nil {
+		if len(r.Transitions) > 1 {
+			return nil, fmt.Errorf("rule %d: one Transition per rule (to COLD)", i)
+		}
+		for _, tr := range r.Transitions {
+			if tr.StorageClass != StorageClassCold {
+				return nil, errStorageClass{tr.StorageClass}
+			}
+			if (tr.Days == nil) == (tr.Date == "") {
+				return nil, fmt.Errorf("rule %d: Transition needs exactly one of Days or Date", i)
+			}
+			if tr.Days != nil && *tr.Days < 0 {
+				return nil, fmt.Errorf("rule %d: Transition Days must not be negative", i)
+			}
+			if tr.Date != "" {
+				d, err := time.Parse(time.RFC3339, tr.Date)
+				if err != nil || !d.Equal(d.UTC().Truncate(24*time.Hour)) {
+					return nil, fmt.Errorf("rule %d: Transition Date must be midnight UTC in ISO 8601 format", i)
+				}
+			}
+		}
+		if r.Expiration == nil && r.NoncurrentVersionExpiration == nil && r.AbortIncompleteMultipartUpload == nil && len(r.Transitions) == 0 {
 			return nil, fmt.Errorf("rule %d: at least one action must be specified", i)
 		}
 		if e := r.Expiration; e != nil {
@@ -142,13 +171,27 @@ func Parse(raw []byte) (*Configuration, error) {
 type transitionError struct{}
 
 func (transitionError) Error() string {
-	return "storage class transitions are not supported (Pinion has a single storage class; tiering is planned)"
+	return "NoncurrentVersionTransition is not supported: a Transition moves a key with all its versions (to COLD)"
+}
+
+// StorageClassCold is the storage class of the cold tier.
+const StorageClassCold = "COLD"
+
+// errStorageClass reports a Transition to a storage class Pinion does not
+// have.
+type errStorageClass struct{ class string }
+
+func (e errStorageClass) Error() string {
+	return fmt.Sprintf("storage class %q is not available: transitions go to COLD, the pools of the cold tier (`pinion admin pool tier ALIAS N cold`)", e.class)
 }
 
 var errTransition error = transitionError{}
 
 // IsNotImplemented reports whether err is about an unsupported feature.
 func IsNotImplemented(err error) bool { _, ok := err.(transitionError); return ok }
+
+// IsInvalidStorageClass reports a Transition to an unknown storage class.
+func IsInvalidStorageClass(err error) bool { _, ok := err.(errStorageClass); return ok }
 
 // Marshal returns the canonical XML.
 func (c *Configuration) Marshal() []byte {

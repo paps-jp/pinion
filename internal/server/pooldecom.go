@@ -35,6 +35,7 @@ type poolOp struct {
 	Index     int      `json:"index,omitempty"`
 	Endpoints []string `json:"endpoints,omitempty"`
 	Parity    int      `json:"parity,omitempty"` // add: 0 for the default
+	Tier      string   `json:"tier,omitempty"`   // tier: "cold" or ""
 }
 
 // registerPoolOps serves the pool operations forwarded by other nodes.
@@ -134,6 +135,8 @@ func (in *Instance) runPoolOp(ctx context.Context, op poolOp) error {
 		return m.Decommission(ctx, op.Index)
 	case "cancel":
 		return m.Cancel(ctx, op.Index)
+	case "tier":
+		return m.SetTier(ctx, op.Index, op.Tier)
 	case "locks":
 		// The lock group follows the nodes in use and the witnesses.
 		m.moveLocks(ctx)

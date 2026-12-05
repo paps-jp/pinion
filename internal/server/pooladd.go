@@ -250,6 +250,7 @@ func (in *Instance) reloadPools(ctx context.Context, force bool) error {
 	for _, e := range entries {
 		if p, ok := present[e.Index]; ok {
 			layer.SetDraining(p, e.State != erasure.PoolActive)
+			layer.SetCold(p, e.Tier == erasure.TierCold)
 			continue
 		}
 		if e.State == erasure.PoolDecommissioned || len(e.Endpoints) == 0 {
@@ -338,6 +339,7 @@ func (in *Instance) openAddedPool(ctx context.Context, e erasure.PoolEntry) erro
 		return err
 	}
 	layer.SetDraining(layer.Pools()-1, e.State != erasure.PoolActive)
+	layer.SetCold(layer.Pools()-1, e.Tier == erasure.TierCold)
 	if _, err := layer.SyncBuckets(ctx); err != nil {
 		return fmt.Errorf("create the buckets on the new pool: %w", err)
 	}

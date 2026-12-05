@@ -28,6 +28,12 @@ type PoolAdder interface {
 	Add(ctx context.Context, endpoints []string) error
 }
 
+// PoolTierer puts a pool in the cold tier or takes it out (optional on
+// Pools).
+type PoolTierer interface {
+	SetTier(ctx context.Context, index int, tier string) error
+}
+
 // addPool serves POST /pools {"endpoints": ["http(s)://node/path", ...]}.
 func (h *Handler) addPool(w http.ResponseWriter, r *http.Request, id iam.Identity) error {
 	if err := h.allow(id, "admin:Cluster"); err != nil {
@@ -143,13 +149,30 @@ func (h *Handler) pools(w http.ResponseWriter, r *http.Request, id iam.Identity,
 	}
 	num, op, _ := strings.Cut(name, "/")
 	index, err := strconv.Atoi(num)
-	if err != nil || r.Method != http.MethodPost || (op != "decommission" && op != "cancel") {
-		return errf(http.StatusNotFound, "NotFound", "Use GET /pools, POST /pools/N/decommission or POST /pools/N/cancel.", "no such pools endpoint")
+	if err != nil || r.Method != http.MethodPost || (op != "decommission" && op != "cancel" && op != "tier") {
+		return errf(http.StatusNotFound, "NotFound", "Use GET /pools, POST /pools/N/decommission, POST /pools/N/cancel or POST /pools/N/tier?tier=cold|standard.", "no such pools endpoint")
 	}
-	if op == "decommission" {
+	switch op {
+	case "decommission":
 		err = h.Pools.Decommission(ctx, index)
-	} else {
+	case "cancel":
 		err = h.Pools.Cancel(ctx, index)
+	case "tier":
+		t, ok := h.Pools.(PoolTierer)
+		if !ok {
+			return errf(http.StatusNotFound, "NotFound", "", "this deployment has no tiers")
+		}
+		tier := strings.ToLower(r.URL.Query().Get("tier"))
+		if tier != "cold" && tier != "standard" && tier != "" {
+			return errf(http.StatusBadRequest, "InvalidTier", "Use ?tier=cold or ?tier=standard.", "unknown tier %q", tier)
+		}
+		if tier == "standard" {
+			tier = ""
+		}
+		err = t.SetTier(ctx, index, tier)
+	}
+	if errors.Is(err, ErrPoolInvalid) {
+		return errf(http.StatusBadRequest, "InvalidTier", "", "%v", err)
 	}
 	switch {
 	case errors.Is(err, ErrNoSuchPool):

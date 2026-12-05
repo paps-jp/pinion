@@ -34,6 +34,7 @@ type poolJSON struct {
 	Objects      int64          `json:"objects"`
 	Bytes        int64          `json:"bytes"`
 	Decommission *poolDecomJSON `json:"decommission"`
+	Tier         string         `json:"tier"`
 }
 
 // adminPool lists the pools and decommissions one:
@@ -42,9 +43,10 @@ type poolJSON struct {
 //	pinion admin pool add ALIAS ENDPOINT... (a running distributed deployment)
 //	pinion admin pool decommission ALIAS INDEX
 //	pinion admin pool cancel ALIAS INDEX
+//	pinion admin pool tier ALIAS INDEX cold|standard
 func (a *App) adminPool(args []string) error {
 	if len(args) < 2 {
-		return usagef("expected `pinion admin pool ls ALIAS | add ALIAS ENDPOINT... | decommission ALIAS INDEX | cancel ALIAS INDEX`")
+		return usagef("expected `pinion admin pool ls ALIAS | add ALIAS ENDPOINT... | decommission ALIAS INDEX | cancel ALIAS INDEX | tier ALIAS INDEX cold|standard`")
 	}
 	c, err := a.adminClient(args[1])
 	if err != nil {
@@ -77,6 +79,17 @@ func (a *App) adminPool(args []string) error {
 		if err := c.Admin(a.Ctx, http.MethodPost, fmt.Sprintf("/pools/%d/%s", n, args[0]), nil, nil, &out); err != nil {
 			return err
 		}
+	case "tier":
+		if len(args) != 4 || (args[3] != "cold" && args[3] != "standard") {
+			return usagef("expected `pinion admin pool tier ALIAS INDEX cold|standard`")
+		}
+		n, err := strconv.Atoi(args[2])
+		if err != nil || n < 0 {
+			return usagef("INDEX must be a pool number (see `pinion admin pool ls`), not %q", args[2])
+		}
+		if err := c.Admin(a.Ctx, http.MethodPost, fmt.Sprintf("/pools/%d/tier?tier=%s", n, args[3]), nil, nil, &out); err != nil {
+			return err
+		}
 	default:
 		return usagef("unknown pool subcommand %q", args[0])
 	}
@@ -91,8 +104,12 @@ func (a *App) adminPool(args []string) error {
 		if !p.Present {
 			where = "(drives removed)"
 		}
+		state := p.State
+		if p.Tier == "cold" {
+			state += " (cold)"
+		}
 		fmt.Fprintf(a.Stdout, "pool %d  %-16s %2d drives, sets of %d, EC:%d  %8s in %d objects  %s\n",
-			p.Index, p.State, p.Drives, p.SetSize, p.Parity, search.FormatSize(p.Bytes), p.Objects, where)
+			p.Index, state, p.Drives, p.SetSize, p.Parity, search.FormatSize(p.Bytes), p.Objects, where)
 		if d := p.Decommission; d != nil {
 			line := fmt.Sprintf("        decommission: %d moved (%s), pass %d", d.Moved, search.FormatSize(d.Bytes), d.Pass+1)
 			if d.Failed > 0 {

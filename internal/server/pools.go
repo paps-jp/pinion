@@ -307,7 +307,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	var specs []topology.PoolSpec
 	var backends []storage.SetBackend
 	var ids []int
-	var draining []bool
+	var draining, cold []bool
 	si := 0
 	for _, r := range runs {
 		e := r.entry
@@ -356,6 +356,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 		specs = append(specs, topology.PoolSpec{Drives: r.n, SetSize: e.SetSize, Parity: parity})
 		ids = append(ids, e.Index)
 		draining = append(draining, e.State != erasure.PoolActive)
+		cold = append(cold, e.Tier == erasure.TierCold)
 		info.Pools = append(info.Pools, PoolInfo{Index: e.Index, Drives: r.n, Sets: r.n / e.SetSize, SetSize: e.SetSize, Parity: parity, State: e.State})
 		if e.State == erasure.PoolDecommissioned {
 			log.Warn("pool is decommissioned; remove its drives from the command line", "pool", e.Index, "first", lay.endpoints[r.start])
@@ -364,7 +365,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 	info.Sets, info.SetSize, info.Parity = si, specs[0].SetSize, specs[0].Parity
 	topo := topology.NewPools(lay.endpoints, specs, reg.DeploymentID)
 	lay.layer = storage.NewClusterLayer(topo, backends)
-	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining})
+	lay.layer.ConfigurePools(storage.PoolOptions{IDs: ids, Draining: draining, Cold: cold})
 	if cl != nil {
 		lay.layer.SetLocker(cl.locker) // a key's writers on every node, across pools
 	}
@@ -424,6 +425,8 @@ type PoolStatus struct {
 	Objects      int64                     `json:"objects"`
 	Bytes        int64                     `json:"bytes"`
 	Decommission *erasure.DecommissionInfo `json:"decommission,omitempty"`
+	// Tier is "cold" for a pool of the cold tier.
+	Tier string `json:"tier,omitempty"`
 }
 
 // position returns the layer position of pool index (-1: not present).
@@ -451,7 +454,8 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 	m.mu.Unlock()
 	var out []PoolStatus
 	for _, e := range reg.Pools {
-		st := PoolStatus{Index: e.Index, State: e.State, Drives: e.Drives, SetSize: e.SetSize, Parity: e.Parity, Added: e.Added, Decommission: e.Decommission}
+		st := PoolStatus{Index: e.Index, State: e.State, Drives: e.Drives, SetSize: e.SetSize, Parity: e.Parity, Added: e.Added, Decommission: e.Decommission,
+			Tier: e.Tier}
 		if p := m.position(e.Index); p >= 0 {
 			st.Present = true
 			for _, r := range m.runs {
@@ -633,6 +637,55 @@ func (p poolsAdmin) Decommission(ctx context.Context, index int) error {
 }
 func (p poolsAdmin) Cancel(ctx context.Context, index int) error {
 	return p.in.poolOp(ctx, poolOp{Op: "cancel", Index: index})
+}
+
+// SetTier puts a pool in the cold tier ("cold") or takes it out ("").
+func (p poolsAdmin) SetTier(ctx context.Context, index int, tier string) error {
+	return p.in.poolOp(ctx, poolOp{Op: "tier", Index: index, Tier: tier})
+}
+
+// SetTier records the tier of pool index and applies it: a cold pool takes
+// new keys only when no other pool can, and the keys a lifecycle Transition
+// moves.
+func (m *poolManager) SetTier(ctx context.Context, index int, tier string) error {
+	if tier != "" && tier != erasure.TierCold {
+		return fmt.Errorf("%w: unknown tier %q", errPoolInput, tier)
+	}
+	m.mu.Lock()
+	e := m.reg.Entry(index)
+	if e == nil || m.position(index) < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: no pool %d is present", errPoolNotFound, index)
+	}
+	if e.Tier == tier {
+		m.mu.Unlock()
+		return nil
+	}
+	if tier == erasure.TierCold {
+		others := 0
+		for _, o := range m.reg.Pools {
+			if o.Index != index && o.State == erasure.PoolActive && o.Tier != erasure.TierCold {
+				others++
+			}
+		}
+		if others == 0 {
+			m.mu.Unlock()
+			return fmt.Errorf("%w: pool %d is the last pool of the standard tier; new objects would go to the cold tier", errPoolState, index)
+		}
+	}
+	old := e.Tier
+	e.Tier = tier
+	m.layer.SetCold(m.position(index), tier == erasure.TierCold)
+	if err := m.saveLocked(ctx); err != nil {
+		e.Tier = old
+		m.layer.SetCold(m.position(index), old == erasure.TierCold)
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	m.announce(ctx)
+	m.log.Info("pool tier changed", "pool", index, "tier", map[bool]string{true: "cold", false: "standard"}[tier == erasure.TierCold])
+	return nil
 }
 
 // Add adds a pool to a running distributed deployment.

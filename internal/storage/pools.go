@@ -26,6 +26,9 @@ type poolState struct {
 	id       int // stable index (pools.json), shown to people
 	sets     []SetBackend
 	draining atomic.Bool
+	// cold marks a pool for rarely read data (HDDs): it takes new keys only
+	// when no other pool can, and the keys a lifecycle Transition moves.
+	cold atomic.Bool
 }
 
 // keyMover is implemented by sets that can move a key to another set with
@@ -57,6 +60,8 @@ type PoolOptions struct {
 	IDs []int
 	// Draining marks pools that take no new data (by position).
 	Draining []bool
+	// Cold marks the pools of the cold tier (by position).
+	Cold []bool
 }
 
 // ConfigurePools sets the pool IDs and states (before serving requests).
@@ -68,7 +73,27 @@ func (c *ClusterLayer) ConfigurePools(o PoolOptions) {
 		if i < len(o.Draining) {
 			p.draining.Store(o.Draining[i])
 		}
+		if i < len(o.Cold) {
+			p.cold.Store(o.Cold[i])
+		}
 	}
+}
+
+// SetCold puts the pool at position i in the cold tier (true) or takes it
+// out.
+func (c *ClusterLayer) SetCold(i int, on bool) { c.view().pools[i].cold.Store(on) }
+
+// Cold reports whether the pool at position i is in the cold tier.
+func (c *ClusterLayer) Cold(i int) bool { return c.view().pools[i].cold.Load() }
+
+// HasCold reports whether a cold pool takes data.
+func (c *ClusterLayer) HasCold() bool {
+	for _, p := range c.view().pools {
+		if p.cold.Load() && !p.draining.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 // Pools returns the number of pools.
@@ -155,11 +180,22 @@ func (c *ClusterLayer) lockKey(ctx context.Context, bucket, key string) (func(),
 // placement picks the active pool for a new key: weighted by free space,
 // deterministically from the key so that concurrent writers agree.
 func (c *ClusterLayer) placement(ctx context.Context, bucket, key string, exclude int) (int, error) {
+	p, err := c.placeIn(ctx, bucket, key, exclude, false)
+	if errors.Is(err, ErrNoActivePool) {
+		// Only cold pools take data: new keys go there rather than nowhere.
+		return c.placeIn(ctx, bucket, key, exclude, true)
+	}
+	return p, err
+}
+
+// placeIn picks a pool of the tier (cold or not) for a key, weighted by free
+// space, deterministically from the key.
+func (c *ClusterLayer) placeIn(ctx context.Context, bucket, key string, exclude int, cold bool) (int, error) {
 	free := c.poolFree(ctx)
 	var total uint64
 	var cand []int
 	for p, ps := range c.view().pools {
-		if p == exclude || ps.draining.Load() || p >= len(free) {
+		if p == exclude || ps.draining.Load() || ps.cold.Load() != cold || p >= len(free) {
 			continue // (a pool added since free was computed waits for the next one)
 		}
 		cand = append(cand, p)

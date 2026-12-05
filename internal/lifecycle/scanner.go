@@ -30,6 +30,7 @@ type Scanner struct {
 
 	totalsMu sync.Mutex
 	totals   Stats
+	warned   map[string]bool // buckets with a Transition and no cold pool
 }
 
 // Totals returns the cumulative statistics since start.
@@ -49,6 +50,10 @@ type Stats struct {
 	Errors               int `json:"errors"`
 	// Locked counts versions kept because Object Lock protects them.
 	Locked int `json:"locked"`
+	// Transitioned counts keys moved to the cold tier, TransitionedBytes
+	// their data.
+	Transitioned      int   `json:"transitioned"`
+	TransitionedBytes int64 `json:"transitionedBytes"`
 }
 
 // Run scans every Interval until ctx is done.
@@ -118,6 +123,9 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 	s.totals.AbortedUploads += st.AbortedUploads
 	s.totals.Errors += st.Errors
 	s.totals.Locked += st.Locked
+	s.totals.Transitioned += st.Transitioned
+	s.totals.TransitionedBytes += st.TransitionedBytes
+	s.warned = nil // warn again at the next scan
 	s.totalsMu.Unlock()
 	return st
 }
@@ -255,6 +263,47 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 		if len(vs) == 0 {
 			return
 		}
+		for _, tr := range r.Transitions {
+			if vs[0].DeleteMarker {
+				break
+			}
+			due := time.Time{}
+			if tr.Days != nil {
+				due = Due(vs[0].ModTime, *tr.Days)
+			} else if d, err := time.Parse(time.RFC3339, tr.Date); err == nil {
+				due = d
+			}
+			if due.IsZero() || at.Before(due) {
+				continue
+			}
+			n, err := s.Layer.TransitionKey(ctx, bucket, key)
+			switch {
+			case errors.Is(err, storage.ErrNoColdPool):
+				s.warnNoCold(bucket)
+			case err != nil:
+				st.Errors++
+			case n > 0:
+				st.Transitioned++
+				st.TransitionedBytes += n
+			}
+		}
+	}
+}
+
+// warnNoCold logs, once per bucket and scan, a Transition rule that has no
+// cold pool to move keys to.
+func (s *Scanner) warnNoCold(bucket string) {
+	s.totalsMu.Lock()
+	defer s.totalsMu.Unlock()
+	if s.warned == nil {
+		s.warned = map[string]bool{}
+	}
+	if s.warned[bucket] {
+		return
+	}
+	s.warned[bucket] = true
+	if s.Log != nil {
+		s.Log.Warn("a lifecycle Transition rule has no cold pool to move keys to; put a pool in the cold tier (`pinion admin pool tier ALIAS N cold`)", "bucket", bucket)
 	}
 }
 
