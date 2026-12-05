@@ -292,3 +292,14 @@ h2.sub2 { margin-top: 20px; }
 pre.policy { max-height: 280px; overflow: auto; margin: 0 0 12px; background: var(--side); }
 input[type=file] { max-width: 100%; }
 section.panel > table { margin-bottom: 12px; }
+
+/* ---------------------------------------------------------------- add nodes */
+.shape-preview { padding: 10px 12px; border-radius: 6px; background: var(--accent-soft); }
+.shape-preview p { margin: 4px 0; }
+p.warn { color: var(--warn); font-weight: 600; }
+ol.steps { padding-left: 20px; }
+ol.steps > li { margin: 10px 0; }
+ol.steps .row { margin: 6px 0; flex-wrap: nowrap; align-items: flex-start; }
+code.cmd { display: block; flex: 1; min-width: 0; padding: 8px 10px; border-radius: 6px; background: var(--side); border: 1px solid var(--line); max-height: 6.5em; overflow: auto; }
+ol.steps details { margin-top: 6px; }
+ol.steps summary { cursor: pointer; color: var(--muted); }

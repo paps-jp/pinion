@@ -162,6 +162,27 @@ const I18N = {
     "cl.confirmDecom": "プール {n} を撤去し、データをほかのプールへ移します。終わるまで時間がかかります。続けるなら、プールの番号 {n} を入力してください。",
     "cl.grow": "構成を変える", "cl.growDesc": "ドライブ、ノード、プールの構成は、起動するときのコマンドラインで決まります。変えるときは、サーバーを止めて新しい構成で起動します。",
     "cl.growPool": "1 台のサーバーにドライブを足すときは、今のドライブの後ろに新しいプールとして並べます。", "cl.growDocs": "手順の詳細：", "cl.docs": "分散構成のドキュメント",
+    "cl.pool.adding": "追加中",
+    "add.title": "ノードを追加", "add.desc": "新しいマシンを置いて、ここに出る 1 行を実行するだけで、新しいプールとして加わります。決めた台数がそろうと、自動で使い始めます。今あるデータは動かしません。",
+    "add.nodes": "新しいマシンの台数", "add.nodesHint": "2 台以上にすると、1 台が止まっても読み書きを続けられます。",
+    "add.drives": "各マシンのドライブ", "add.drivesHint": "新しいマシンで使うディレクトリです。今のノードと同じパスを使います（各マシンで変えることもできます）。",
+    "add.shape": "{n} 台 × {d} ドライブ = {total} ドライブ。{size} ドライブずつ {sets} 組に分けます（パリティ {p}）。", "add.capacity": "使える容量はおよそ {size} 増えます（今のドライブと同じ大きさなら）。",
+    "add.nodeSafe": "マシンが 1 台止まっても読み書きを続けられます（1 組で {p} ドライブまで壊れても大丈夫）。",
+    "add.nodeUnsafe": "この組み方では、マシンが 1 台止まるとこのプールが読み書きできなくなります。台数を増やすか、ドライブを減らしてください。",
+    "add.oneNode": "1 台だけのプールは、そのマシンが止まると、このプールのデータが読めなくなります。",
+    "add.badShape": "{n} ドライブは 2〜16 台ずつの組に分けられません。ドライブの数を変えてください。",
+    "add.start": "受付を始める", "add.waiting": "参加待ち {j}/{n}",
+    "add.openDesc": "{n} 台のマシン（各 {d} ドライブ）の参加を待っています。",
+    "add.step1": "新しいマシンに Pinion を入れて、次の 1 行を実行します。", "add.docker": "Docker で動かす場合",
+    "add.drivesNote": "ドライブ：{drives}（別のパスにするなら --drives で指定します）",
+    "add.step2": "全台がそろうと、自動で新しいプールとして使い始めます。この画面は自動で更新されます。",
+    "add.drivesCol": "ドライブ", "add.running": "動いています", "add.notAnswering": "応答なし",
+    "add.notYet": "まだ追加できていません：", "add.secret": "この 1 行には管理者の認証情報を渡す鍵が入っています。管理者のパスワードと同じように扱い、参加が終わったら残さないでください。",
+    "add.cancel": "受付を取り消す", "add.confirmCancel": "受付を取り消しますか？参加したマシンは、クラスタから外れます。",
+    "add.canceled": "受付を取り消しました", "add.done": "新しいプールを追加しました",
+    "add.static": "このクラスタは、ノードの一覧を手で書いて組んだものです。次の 2 つの手順でノードを足せます。",
+    "add.static1": "新しいノードを、今の一覧の後ろに自分のドライブを足して起動します（待ち状態になります）。",
+    "add.static2": "動いているノードで、新しいプールを足します。",
   },
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users & access", "nav.approvals": "Approvals",
@@ -321,6 +342,27 @@ const I18N = {
     "cl.confirmDecom": "Decommission pool {n} and move its data to the other pools? This takes a while. Type the pool number {n} to continue.",
     "cl.grow": "Change the layout", "cl.growDesc": "Drives, nodes and pools are set by the command line the server starts with. To change them, stop the server and start it with the new layout.",
     "cl.growPool": "To add drives to a single server, list them as a new pool after the existing drives.", "cl.growDocs": "Details:", "cl.docs": "distributed setup documentation",
+    "cl.pool.adding": "adding",
+    "add.title": "Add nodes", "add.desc": "Set up new machines and run the one line shown here on each: they join as a new pool, which is used once all of them are up. Existing data stays where it is.",
+    "add.nodes": "New machines", "add.nodesHint": "With 2 or more, the pool keeps working when one machine stops.",
+    "add.drives": "Drives of each machine", "add.drivesHint": "The directories the new machines use: the same paths as this node (each machine can use others).",
+    "add.shape": "{n} machines × {d} drives = {total} drives, in {sets} set(s) of {size} drives with parity {p}.", "add.capacity": "About {size} more usable space (with drives as large as the current ones).",
+    "add.nodeSafe": "The pool keeps working when one machine stops ({p} drives of a set may fail).",
+    "add.nodeUnsafe": "With this layout, the pool stops working when one machine stops. Add machines or use fewer drives.",
+    "add.oneNode": "A pool of one machine cannot be read while that machine is down.",
+    "add.badShape": "{n} drives cannot be divided into sets of 2 to 16. Change the number of drives.",
+    "add.start": "Start", "add.waiting": "{j}/{n} joined",
+    "add.openDesc": "Waiting for {n} machines with {d} drives each.",
+    "add.step1": "Install Pinion on each new machine and run:", "add.docker": "With Docker",
+    "add.drivesNote": "Drives: {drives} (give others with --drives)",
+    "add.step2": "Once all of them run, the pool is added and used. This page updates by itself.",
+    "add.drivesCol": "Drives", "add.running": "running", "add.notAnswering": "not answering",
+    "add.notYet": "Not added yet:", "add.secret": "This line carries a key that hands out the root credentials: treat it like the root password and do not keep it once the machines joined.",
+    "add.cancel": "Cancel", "add.confirmCancel": "Cancel the request? The machines that joined leave the cluster.",
+    "add.canceled": "Request canceled", "add.done": "The new pool was added",
+    "add.static": "This cluster was started with a hand-written node list. Add nodes in two steps:",
+    "add.static1": "Start the new nodes with the current list followed by their own drives (they wait).",
+    "add.static2": "On a running node, add them as a pool:",
   },
 };
 
@@ -1040,6 +1082,8 @@ async function viewCluster(main) {
 
   // Pools.
   if (pools) {
+    // A pool can be decommissioned while another one takes the data.
+    const active = (pools.pools || []).filter((p) => p.state === "active" && p.present).length;
     const tbody = h("tbody", {}, (pools.pools || []).map((p) => {
       const d = p.decommission;
       const progress = d ? t("cl.decomProgress", { moved: (d.moved || 0).toLocaleString(), size: fmtSize(d.bytes || 0), failed: d.failed || 0 }) : "";
@@ -1049,7 +1093,7 @@ async function viewCluster(main) {
         h("td", { class: "nowrap" }, t("cl.poolShape", { d: p.drives, s: p.setSize, p: p.parity })),
         h("td", { class: "num nowrap" }, (p.objects || 0).toLocaleString() + " · " + fmtSize(p.bytes || 0)),
         h("td", {}, progress, d && d.lastError ? h("div", { class: "error small" }, d.lastError) : ""),
-        h("td", { class: "num" }, p.state === "active" && p.present ? h("button", { class: "danger", onclick: () => {
+        h("td", { class: "num" }, p.state === "active" && p.present && active > 1 ? h("button", { class: "danger", onclick: () => {
           if (prompt(t("cl.confirmDecom", { n: p.index })) !== String(p.index)) return;
           act(() => adm("POST", "/pools/" + p.index + "/decommission"), t("cl.decomStarted"));
         } }, t("cl.decommission")) : p.state === "decommissioning" ? h("button", { class: "ghost", onclick: () =>
@@ -1060,10 +1104,105 @@ async function viewCluster(main) {
         h("th", { class: "num" }, t("cl.data")), h("th", {}, t("cl.decom")), h("th", {}))), tbody)));
   }
 
-  // Changing the layout needs a restart with new drives.
-  main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.grow")), h("p", { class: "muted" }, t("cl.growDesc")),
-    h("ul", {}, h("li", {}, t("cl.growPool"), h("div", { class: "mono small" }, "pinion server /data{1...4} /data{5...8}")),
-      h("li", {}, t("cl.growDocs"), " ", h("a", { href: "https://paps-jp.github.io/pinion/" + (lang === "ja" ? "ja/" : "") + "distributed/", target: "_blank", rel: "noopener" }, t("cl.docs"))))));
+  await growPanel(main, cl, srv);
+}
+
+// newPoolShape is the layout of a new pool of n nodes with d drives each, as
+// the server forms it: the drives interleaved over the nodes, sets of the
+// largest size from 16 to 2 that divides them, the default parity.
+function newPoolShape(n, d) {
+  const total = n * d;
+  let size = 0;
+  for (let s = 16; s >= 2; s--) if (s <= total && total % s === 0) { size = s; break; }
+  if (!size) return null;
+  const parity = size <= 3 ? 1 : size <= 5 ? 2 : size <= 7 ? 3 : 4;
+  // Drive i of the list is drive floor(i/n) of node i%n.
+  let worst = 0;
+  for (let set = 0; set < total / size; set++) {
+    const per = new Array(n).fill(0);
+    for (let i = set * size; i < (set + 1) * size; i++) per[i % n]++;
+    worst = Math.max(worst, ...per);
+  }
+  return { total, size, sets: total / size, parity, nodeSafe: worst <= parity };
+}
+
+// growPanel adds nodes to the deployment: new machines join with one
+// command and become a new pool (deployments created with `pinion cluster
+// init`); other deployments get the commands to run.
+async function growPanel(main, cl, srv) {
+  const docs = h("a", { href: "https://paps-jp.github.io/pinion/" + (lang === "ja" ? "ja/" : "") + "distributed/", target: "_blank", rel: "noopener" }, t("cl.docs"));
+  const panel = h("section", { class: "panel" });
+  main.append(panel);
+  if (!cl) {
+    panel.append(h("h2", {}, t("cl.grow")), h("p", { class: "muted" }, t("cl.growDesc")),
+      h("ul", {}, h("li", {}, t("cl.growPool"), h("div", { class: "mono small" }, "pinion server /data{1...4} /data{5...8}")),
+        h("li", {}, t("cl.growDocs"), " ", docs)));
+    return;
+  }
+  let first = true;
+  async function draw() {
+    let st;
+    try { st = await adm("GET", "/cluster/add"); } catch (e) { panel.replaceChildren(h("h2", {}, t("add.title")), h("p", { class: "error" }, e.message)); return; }
+    if (!st.joinable) {
+      panel.replaceChildren(h("h2", {}, t("add.title")), h("p", { class: "muted" }, t("add.static")),
+        h("ol", {}, h("li", {}, t("add.static1"), h("div", { class: "mono small" }, "pinion server http://node{1...4}:9000/data{1...4} http://node{5...8}:9000/data{1...4}")),
+          h("li", {}, t("add.static2"), h("div", { class: "mono small" }, "pinion admin pool add ALIAS http://node{5...8}:9000/data{1...4}"))),
+        h("p", { class: "hint" }, t("cl.growDocs"), " ", docs));
+      return;
+    }
+    const r = st.request;
+    if (!r) {
+      if (!first) { toast(t("add.done")); render(); return; }
+      const avg = (() => {
+        const ds = (srv.driveStatus || []).filter((d) => d.online && d.total);
+        return ds.length ? ds.reduce((a, d) => a + d.total, 0) / ds.length : 0;
+      })();
+      const nodes = numInput(Math.max(2, (cl.nodes || []).length), 1, 64);
+      const drives = h("input", { type: "text", autocomplete: "off", spellcheck: "false", value: (st.drives || []).join(" "), class: "mono" });
+      const preview = h("div", { class: "shape-preview" });
+      const update = () => {
+        const n = parseInt(nodes.value, 10) || 0;
+        const d = drives.value.trim().split(/[\s,]+/).filter(Boolean).length;
+        const s = n > 0 && d > 0 ? newPoolShape(n, d) : null;
+        if (!s) { preview.replaceChildren(h("p", { class: "error" }, t("add.badShape", { n: n * d }))); return; }
+        const cap = avg ? " " + t("add.capacity", { size: fmtSize(avg * s.total * (s.size - s.parity) / s.size) }) : "";
+        preview.replaceChildren(
+          h("p", {}, t("add.shape", { n, d, total: s.total, sets: s.sets, size: s.size, p: s.parity }) + cap),
+          h("p", { class: s.nodeSafe && n > 1 ? "muted" : "warn" }, n === 1 ? t("add.oneNode") : s.nodeSafe ? t("add.nodeSafe", { p: s.parity }) : t("add.nodeUnsafe")));
+      };
+      nodes.addEventListener("input", update);
+      drives.addEventListener("input", update);
+      update();
+      panel.replaceChildren(h("h2", {}, t("add.title")), h("p", { class: "muted" }, t("add.desc")),
+        h("div", { class: "stack" }, field(t("add.nodes"), nodes, t("add.nodesHint")), field(t("add.drives"), drives, t("add.drivesHint")), preview,
+          h("div", { class: "row" }, h("button", { onclick: async () => {
+            const list = drives.value.trim().split(/[\s,]+/).filter(Boolean);
+            try { await adm("POST", "/cluster/add", { nodes: parseInt(nodes.value, 10) || 0, drives: list }); first = false; draw(); } catch (e) { showErr(e); }
+          } }, t("add.start")))),
+        h("p", { class: "hint" }, t("cl.growDocs"), " ", docs));
+      return;
+    }
+    first = false;
+    const joined = r.joined || [];
+    panel.replaceChildren(h("h2", {}, t("add.title"), " ", h("span", { class: "badge warn" }, t("add.waiting", { j: joined.length, n: r.nodes }))),
+      h("p", { class: "muted" }, t("add.openDesc", { n: r.nodes, d: (r.drives || []).length })),
+      h("ol", { class: "steps" },
+        h("li", {}, t("add.step1"), h("div", { class: "row" }, h("code", { class: "mono break cmd" }, r.command), copyBtn(r.command)),
+          h("details", {}, h("summary", {}, t("add.docker")), h("div", { class: "row" }, h("code", { class: "mono break cmd small" }, r.docker), copyBtn(r.docker))),
+          h("p", { class: "hint" }, t("add.drivesNote", { drives: (r.drives || []).join(" ") }))),
+        h("li", {}, t("add.step2"))),
+      joined.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("cl.node")), h("th", {}, t("add.drivesCol")), h("th", {}, t("col.status")))),
+        h("tbody", {}, joined.map((j) => h("tr", {}, h("td", { class: "mono" }, j.node), h("td", { class: "num" }, String((j.drives || []).length)),
+          h("td", {}, j.online ? h("span", { class: "badge on" }, t("add.running")) : h("span", { class: "badge warn" }, t("add.notAnswering"))))))) : "",
+      r.lastError ? h("p", { class: "error" }, t("add.notYet"), " ", r.lastError) : "",
+      h("p", { class: "warn" }, t("add.secret")),
+      h("div", { class: "row" }, h("button", { class: "ghost danger", onclick: async () => {
+        if (!confirm(t("add.confirmCancel"))) return;
+        try { await adm("DELETE", "/cluster/add"); toast(t("add.canceled")); first = true; draw(); } catch (e) { showErr(e); }
+      } }, t("add.cancel"))));
+    setTimeout(() => { if (panel.isConnected) draw(); }, 3000);
+  }
+  await draw();
 }
 
 // replicationTargets lists the replication destinations (absent when

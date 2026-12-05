@@ -220,11 +220,7 @@ func (c *cluster) requestPool(ctx context.Context, nodes int, drives []string, b
 		return nil, fmt.Errorf("%w: a request for %d nodes is open; cancel it first", admin.ErrPoolConflict, pr.Nodes)
 	}
 	if len(drives) == 0 {
-		for _, e := range c.view().eps {
-			if e.node == c.self {
-				drives = append(drives, e.path)
-			}
-		}
+		drives = c.localDrivePaths()
 	}
 	for i, d := range drives {
 		if drives[i] = urlPath(d); !strings.HasPrefix(drives[i], "/") {
@@ -426,11 +422,7 @@ func (c *cluster) formPools(ctx context.Context, in *Instance) {
 		if len(joined) < pr.Nodes {
 			continue
 		}
-		var eps []string
-		for _, j := range joined[:pr.Nodes] {
-			eps = append(eps, j.Drives...)
-		}
-		err := in.AddPool(ctx, eps)
+		err := in.AddPool(ctx, interleave(joined[:pr.Nodes]))
 		if err != nil {
 			msg := err.Error()
 			c.formErr.Store(&msg)
@@ -473,6 +465,38 @@ func (c *cluster) waitToBeAdded(ctx context.Context, drives []drive.Drive) error
 	}
 }
 
+// interleave lists the drives of the nodes one drive of each node at a
+// time (node1/d1, node2/d1, ..., node1/d2, ...): an erasure set takes
+// consecutive drives, so its drives spread over the nodes and a set
+// survives the loss of a node whenever its parity allows.
+func interleave(nodes []joinedNode) []string {
+	var out []string
+	for i := 0; ; i++ {
+		added := false
+		for _, n := range nodes {
+			if i < len(n.Drives) {
+				out = append(out, n.Drives[i])
+				added = true
+			}
+		}
+		if !added {
+			return out
+		}
+	}
+}
+
+// localDrivePaths returns the paths of this node's drives (the default of a
+// pool request).
+func (c *cluster) localDrivePaths() []string {
+	var out []string
+	for _, e := range c.view().eps {
+		if e.node == c.self {
+			out = append(out, e.path)
+		}
+	}
+	return out
+}
+
 // saveTopology records the endpoint list and the pool groups in
 // cluster.json, so that `pinion server` starts with every pool.
 func (c *cluster) saveTopology() {
@@ -500,3 +524,7 @@ func (a poolRequestAdmin) RequestStatus(ctx context.Context) any {
 }
 
 func (a poolRequestAdmin) CancelRequest(ctx context.Context) error { return a.c.cancelPoolRequest(ctx) }
+
+// Defaults reports whether new nodes can join (a deployment created with
+// `pinion cluster init`) and the drive paths they use by default.
+func (a poolRequestAdmin) Defaults() (bool, []string) { return a.c.dir != nil, a.c.localDrivePaths() }

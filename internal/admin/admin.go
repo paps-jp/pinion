@@ -89,6 +89,9 @@ type Handler struct {
 		Request(ctx context.Context, nodes int, drives []string, by string) (any, error)
 		RequestStatus(ctx context.Context) any // nil: no open request
 		CancelRequest(ctx context.Context) error
+		// Defaults reports whether new nodes can join this deployment and
+		// the drive paths they use unless told otherwise.
+		Defaults() (joinable bool, drives []string)
 	}
 
 	// Pools reports the pools of a deployment with several and runs their

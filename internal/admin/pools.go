@@ -71,7 +71,8 @@ func (h *Handler) poolRequest(w http.ResponseWriter, r *http.Request, id iam.Ide
 	ctx := r.Context()
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"request": h.PoolRequests.RequestStatus(ctx)})
+		joinable, drives := h.PoolRequests.Defaults()
+		writeJSON(w, http.StatusOK, map[string]any{"request": h.PoolRequests.RequestStatus(ctx), "joinable": joinable, "drives": drives})
 		return nil
 	case http.MethodPost:
 		var req struct {
