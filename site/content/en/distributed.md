@@ -256,6 +256,7 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
 | Command | What it does |
 |---|---|
 | `pinion cluster init --advertise https://HOST:PORT ENDPOINT...` | creates the CA and this node's certificate and prints a join token; `--advertise` must be `https://` and one of the listed nodes |
+| `pinion cluster init --advertise https://HOST:PORT DIR...` | makes a server that runs alone node 1 of a cluster, with its drives and data ([Turn a single server into a cluster](#turn-a-single-server-into-a-cluster)) |
 | `pinion cluster join TOKEN --advertise https://HOST:PORT` | checks the CA named in the token, joins and receives a node certificate |
 | `pinion cluster token` | issues a new join token (only on the node with the CA); the previous token stops working |
 | `pinion cluster status ALIAS` | shows the nodes and their role in the metadata (Raft) group |
@@ -328,6 +329,35 @@ pinion cluster add local --cancel   # close the request (the machines that joine
 - New machines enter the metadata group (Raft) as learners and become voters while fewer than five vote.
 - Every node records the new pool in `cluster.json`, so `pinion server` alone restarts any of them; a node that was down opens the pool from `pools.json` when it starts.
 - In a container that runs `pinion server` instead of `pinion join`, set `PINION_JOIN` to the token (and `PINION_JOIN_DRIVES`, `PINION_ADVERTISE` as needed).
+
+### Turn a single server into a cluster
+
+A server that runs alone with two drives or more becomes the first node of a cluster, with its data, users and settings. Machines are then added as above. The Console shows the same steps under Cluster → Add machines, with this server's drives filled in.
+
+1. On the server, run `pinion cluster init` with the address the other machines reach it at and the drives it runs with, in the same order. The server may keep running: the drives are only read.
+
+   ```sh
+   pinion cluster init --advertise https://node1:9000 /data{1...4}
+   ```
+
+   ```text
+   This server (4 drives, 1 pool(s), 12 bucket(s)) is now node 1 of cluster 3f0c..., as https://node1:9000.
+   Its data stays on its drives. Its users, KMS keys and replication targets move into the cluster metadata when it starts.
+   ```
+
+2. Restart the server. `pinion server` alone works, and so does the command it ran with (`pinion server /data{1...4}`), so a service file or a container needs no change.
+3. Add machines: `pinion cluster add local --nodes 2`, then the printed line on each new machine.
+
+> [!IMPORTANT]
+> After the restart, S3 is served over HTTPS with the cluster certificate on the same port. Point the applications to `https://node1:9000` and have them trust `ca.crt` of the cluster directory (`~/.pinion/cluster/ca.crt`). A server started with its own certificate (`~/.pinion/certs`) keeps it.
+
+- The drives keep their format: the objects, the bucket settings (versioning, lifecycle, Object Lock, policies, quotas, ...) and the pools stay as they are, without copying.
+- On its first start as a cluster node, the server moves its users, groups, policies, access keys, KMS key names, replication targets and pending approvals into the cluster metadata. `pinion cluster add` waits until that is done, so new machines receive them.
+- Keep the root password and `PINION_KMS_SECRET_KEY`: the moved configuration is encrypted with them.
+- The first pool stays on this server: while it is down, the objects of that pool cannot be read. To spread them over the new machines, decommission the first pool once the new pool is added ([Decommission a pool](#decommission-a-pool)); its objects move to the other pools while S3 keeps serving.
+- In Docker, run the command inside the container (`docker exec pinion pinion cluster init --advertise https://HOST:9000 /data1 /data2 ...`), then recreate it with `--network host` (or publish the port and give the host's address) so that the other machines reach it.
+
+A server with one drive (`pinion server` without arguments, or the default `docker run ... server /data`) keeps every object as a whole file, which a cluster cannot use as a pool, so `pinion cluster init` refuses it. Create a cluster on the new machines instead, copy the data with [`pinion migrate`](/migration/), then point the applications to the cluster.
 
 ### Clusters started with a hand-written node list
 

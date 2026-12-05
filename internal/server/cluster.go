@@ -276,6 +276,9 @@ type cluster struct {
 	// standby is this node's drives while it waits to be added to the
 	// deployment as part of a new pool.
 	standby []string
+	// converted is set on the first node of a cluster made from a server
+	// that ran alone, until that server's configuration is in the metadata.
+	converted atomic.Bool
 }
 
 // peerView is the nodes and drives of a deployment at one moment.

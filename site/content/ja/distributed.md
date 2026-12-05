@@ -256,6 +256,7 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
 | コマンド | 内容 |
 |---|---|
 | `pinion cluster init --advertise https://HOST:PORT ENDPOINT...` | CA とこのノードの証明書を作り、参加トークンを表示します。`--advertise` は `https://` が必須で、一覧の中のノードでなければなりません |
+| `pinion cluster init --advertise https://HOST:PORT DIR...` | 1 台で動いているサーバーを、ドライブとデータを残したまま、クラスタのノード 1 にします（[1 台のサーバーをクラスタにする](#1-台のサーバーをクラスタにする)） |
 | `pinion cluster join TOKEN --advertise https://HOST:PORT` | トークンの CA を確かめてから参加し、ノードの証明書を受け取ります |
 | `pinion cluster token` | 新しい参加トークンを発行します（CA のあるノードだけ）。前のトークンは使えなくなります |
 | `pinion cluster status ALIAS` | ノードの状態と、メタデータ（Raft）での役割を表示します |
@@ -328,6 +329,35 @@ pinion cluster add local --cancel   # 受付を取り消す（参加したマシ
 - 新しいマシンは、メタデータ（Raft）に learner として入り、voter が 5 台になるまで自動で昇格します。
 - 全ノードの `cluster.json` に新しいプールが書かれるので、どのノードも `pinion server` だけで再起動できます。止まっていたノードも、起動したときに `pools.json` から新しいプールを開きます。
 - コンテナで `pinion join` の代わりに `pinion server` を使うときは、環境変数 `PINION_JOIN` にトークンを入れます（ドライブは `PINION_JOIN_DRIVES`、アドレスは `PINION_ADVERTISE`）。
+
+### 1 台のサーバーをクラスタにする
+
+ドライブが 2 つ以上ある 1 台のサーバーは、データ、ユーザー、設定を残したまま、クラスタの最初のノードにできます。そのあとは、上と同じ手順でマシンを足します。Console の「分散構成」→「マシンを足す」にも、このサーバーのドライブを埋めた同じ手順が出ます。
+
+1. サーバーで `pinion cluster init` を実行します。ほかのマシンから届くアドレスと、サーバーが使っているドライブを、同じ順で指定します。ドライブは読むだけなので、サーバーは動かしたままで構いません。
+
+   ```sh
+   pinion cluster init --advertise https://node1:9000 /data{1...4}
+   ```
+
+   ```text
+   This server (4 drives, 1 pool(s), 12 bucket(s)) is now node 1 of cluster 3f0c..., as https://node1:9000.
+   Its data stays on its drives. Its users, KMS keys and replication targets move into the cluster metadata when it starts.
+   ```
+
+2. サーバーを再起動します。`pinion server` だけでも、今までのコマンド（`pinion server /data{1...4}`）のままでも動きます。サービスの設定やコンテナを書き換える必要はありません。
+3. マシンを足します。`pinion cluster add local --nodes 2` を実行し、表示された 1 行を新しいマシンで実行します。
+
+> [!IMPORTANT]
+> 再起動のあと、S3 は同じポートで、クラスタの証明書による HTTPS になります。アプリの接続先を `https://node1:9000` にし、クラスタのディレクトリの `ca.crt`（`~/.pinion/cluster/ca.crt`）を信頼させてください。自分の証明書（`~/.pinion/certs`）で起動しているサーバーは、その証明書のままです。
+
+- ドライブの形式は変わりません。オブジェクト、バケットの設定（バージョニング、ライフサイクル、Object Lock、ポリシー、クォータなど）、プールは、コピーせずにそのまま使います。
+- クラスタのノードとして初めて起動したとき、サーバーは、ユーザー、グループ、ポリシー、アクセスキー、KMS の鍵の名前、レプリケーション先、承認の待ちを、クラスタのメタデータに移します。`pinion cluster add` はそれが終わるまで待つので、新しいマシンにもこれらが届きます。
+- root のパスワードと `PINION_KMS_SECRET_KEY` は変えないでください。移した設定は、これらで暗号化されています。
+- 最初のプールは、このサーバーに残ります。このサーバーが止まっている間は、そのプールのオブジェクトを読めません。新しいマシンへ広げたいときは、新しいプールが加わったあとで最初のプールを撤去します（[プールを撤去する](#プールを撤去する)）。S3 を使ったまま、オブジェクトがほかのプールへ移ります。
+- Docker では、コンテナの中でコマンドを実行し（`docker exec pinion pinion cluster init --advertise https://HOST:9000 /data1 /data2 ...`）、ほかのマシンから届くように `--network host` で作り直します（またはポートを公開し、ホストのアドレスを指定します）。
+
+ドライブが 1 つのサーバー（引数なしの `pinion server`、Docker の既定の `docker run ... server /data`）は、オブジェクトを丸ごと 1 つのファイルで置いています。クラスタはこの形をプールとして使えないので、`pinion cluster init` は断ります。代わりに、新しいマシンでクラスタを作り、[`pinion migrate`](/migration/) でデータをコピーしてから、アプリの接続先をクラスタに切り替えます。
 
 ### ノードの一覧を手で書いて起動したクラスタ
 

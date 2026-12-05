@@ -146,7 +146,13 @@ const I18N = {
     "cl.remove": "メンバーから外す", "cl.removed": "メンバーから外しました",
     "cl.confirmRemove": "ノード {node} を、メタデータのメンバーから外します。戻らなくなったノードを外すときだけ使ってください。続けるなら、ノードの URL をそのまま入力してください。",
     "cl.removeHint": "「メンバーから外す」は、壊れて戻らないノードをメタデータのグループから外す操作です（pinion cluster remove）。ドライブの構成は変わりません。",
-    "cl.single": "このサーバーは 1 ノードで動いています。複数のノードに広げるには、すべてのノードを同じ構成で起動します。",
+    "cl.single": "このサーバーは 1 台で動いています。マシンを足す方法は、下の「マシンを足す」にあります。",
+    "conv.title": "マシンを足す", "conv.desc": "このサーバーを、データ、ユーザー、設定を残したまま、クラスタのノード 1 にします。そのあと、新しいマシンを 1 行のコマンドで足せます。",
+    "conv.host": "このサーバーのアドレス（ほかのマシンから届くもの）",
+    "conv.step1": "このサーバーで実行します（サーバーは動かしたままで構いません）：",
+    "conv.step2": "サーバーを再起動します。今までと同じコマンドで構いません。", "conv.step3": "このページに戻り、「ノードを追加」で新しいマシンを足します。",
+    "conv.https": "再起動のあと、S3 はクラスタの証明書による https になります。アプリの接続先を https:// にし、表示される ca.crt を信頼させてください（自分の証明書を使っているサーバーは、その証明書のままです）。",
+    "conv.oneDrive": "ドライブが 1 つのサーバーは、そのままではクラスタのノードにできません。新しいマシンでクラスタを作り、pinion migrate でデータを移してから、アプリの接続先を切り替えます。",
     "cl.sets": "{sets} 組の Erasure Set（1 組 {size} ドライブ、パリティ {parity}）", "cl.oneDrive": "1 ドライブの構成です。ドライブを増やすと、イレイジャーコーディングで守れます。",
     "cl.heal": "修復と検査", "cl.running": "実行中",
     "cl.healDesc": "すべてのオブジェクトを確かめ、壊れたり足りなかったりする断片を、ほかのドライブから作り直します。「検査」は確かめるだけで、直しません。",
@@ -328,7 +334,13 @@ const I18N = {
     "cl.remove": "Remove member", "cl.removed": "Member removed",
     "cl.confirmRemove": "Remove node {node} from the metadata membership? Use this only for a node that will not come back. Type the node URL to continue.",
     "cl.removeHint": "Remove member takes a node that is gone for good out of the metadata group (pinion cluster remove). It does not change the drive layout.",
-    "cl.single": "This server runs as a single node. To spread it over several nodes, start every node with the same layout.",
+    "cl.single": "This server runs alone. Add machines below shows how to grow it.",
+    "conv.title": "Add machines", "conv.desc": "Make this server node 1 of a cluster, keeping its data, users and settings. New machines then join with one command.",
+    "conv.host": "Address of this server (reachable from the other machines)",
+    "conv.step1": "Run on this server (it may keep running):",
+    "conv.step2": "Restart the server. The same command works.", "conv.step3": "Come back to this page and add the new machines with Add nodes.",
+    "conv.https": "After the restart, S3 is served over HTTPS with the cluster certificate: point the applications to https:// and have them trust the ca.crt it names (a server with its own certificate keeps it).",
+    "conv.oneDrive": "A server with one drive cannot become a cluster node as it is. Create a cluster on the new machines, copy the data with pinion migrate, then point the applications to it.",
     "cl.sets": "{sets} erasure set(s) of {size} drives, parity {parity}", "cl.oneDrive": "A single drive. With more drives, erasure coding protects the data.",
     "cl.heal": "Heal and verify", "cl.running": "running",
     "cl.healDesc": "Checks every object and rebuilds damaged or missing fragments from the other drives. Verify only checks and repairs nothing.",
@@ -1039,8 +1051,7 @@ async function viewCluster(main) {
           } }, t("cl.remove"))))))),
       h("p", { class: "hint" }, t("cl.removeHint"))));
   } else {
-    main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes")), h("p", { class: "muted" }, t("cl.single")),
-      h("p", { class: "mono small" }, "pinion server http://node{1...4}:9000/data{1...4}")));
+    main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes")), h("p", { class: "muted" }, t("cl.single"))));
   }
 
   // Drives.
@@ -1139,9 +1150,33 @@ async function growPanel(main, cl, srv) {
   const panel = h("section", { class: "panel" });
   main.append(panel);
   if (!cl) {
-    panel.append(h("h2", {}, t("cl.grow")), h("p", { class: "muted" }, t("cl.growDesc")),
-      h("ul", {}, h("li", {}, t("cl.growPool"), h("div", { class: "mono small" }, "pinion server /data{1...4} /data{5...8}")),
-        h("li", {}, t("cl.growDocs"), " ", docs)));
+    // A server that runs alone: with two drives or more it becomes node 1 of
+    // a cluster (`pinion cluster init --advertise URL DIR...`).
+    const drives = srv.drives || [];
+    if (drives.length < 2) {
+      panel.append(h("h2", {}, t("conv.title")), h("p", { class: "muted" }, t("conv.oneDrive")), h("p", { class: "hint" }, t("cl.growDocs"), " ", docs));
+      return;
+    }
+    const host = h("input", { type: "text", class: "mono", value: "https://" + location.hostname + ":9000", "aria-label": t("conv.host") });
+    const cmd = h("code", { class: "mono break cmd small" });
+    const copy = h("span");
+    const quote = (p) => /[\s"'$`\\]/.test(p) && !/^[A-Za-z]:\\/.test(p) ? "'" + p.replace(/'/g, "'\\''") + "'" : p;
+    const update = () => {
+      const line = "pinion cluster init --advertise " + host.value.trim() + " " + drives.map(quote).join(" ");
+      cmd.textContent = line;
+      copy.replaceChildren(copyBtn(line));
+    };
+    host.addEventListener("input", update);
+    update();
+    panel.append(h("h2", {}, t("conv.title")), h("p", { class: "muted" }, t("conv.desc")),
+      field(t("conv.host"), host),
+      h("ol", {},
+        h("li", {}, t("conv.step1"), h("div", { class: "row" }, cmd, copy)),
+        h("li", {}, t("conv.step2")),
+        h("li", {}, t("conv.step3"))),
+      h("p", { class: "notice" }, t("conv.https")),
+      h("p", { class: "hint" }, t("cl.growPool"), " ", h("span", { class: "mono small" }, "pinion server /data{1...4} /data{5...8}")),
+      h("p", { class: "hint" }, t("cl.growDocs"), " ", docs));
     return;
   }
   let first = true;

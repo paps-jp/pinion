@@ -35,6 +35,7 @@ type tlsNode struct {
 	hs   *http.Server
 	inst *server.Instance
 	dir  clusterdir.Dir
+	kms  string // PINION_KMS_SECRET_KEY (joined nodes receive it)
 }
 
 // startTLSNode runs a node from its cluster directory, as `pinion server`
@@ -71,15 +72,18 @@ func startTLSNode(t *testing.T, ctx context.Context, nd *tlsNode) error {
 	nd.hs = &http.Server{Handler: gate, TLSConfig: stls}
 	server.ConfigureHTTP2(nd.hs)
 	go nd.hs.ServeTLS(nd.ln, "", "")
-	user, pass := rootUser, rootPass
+	user, pass, kms := rootUser, rootPass, nd.kms
 	if s, ok, err := nd.dir.Secrets(); err != nil {
 		return err
 	} else if ok {
 		user, pass = s.RootUser, s.RootPassword
+		if kms == "" {
+			kms = s.KMSSecretKey
+		}
 	}
 	inst, err := server.New(ctx, server.Config{
 		Drives: cfg.Pool, DriveGroups: cfg.Groups, Standby: cfg.Drives, Address: nd.ln.Addr().String(), Gate: gate, RPCTLS: ctls,
-		ClusterDir: nd.dir.Path, Bootstrap: cfg.Bootstrap,
+		ClusterDir: nd.dir.Path, Bootstrap: cfg.Bootstrap, Converted: cfg.Converted, KMSSecretKey: kms,
 		RootUser: user, RootPassword: pass, Region: "us-east-1",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
