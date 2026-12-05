@@ -29,7 +29,7 @@ const adminUsage = `admin info ALIAS
        pinion admin heal ALIAS[/BUCKET[/PREFIX]] [--dry-run] [--deep] [--no-wait] | heal ALIAS --status
        pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS
        pinion admin convert status|start|pause ALIAS [--rate KEYS_PER_SECOND] [--workers N]   (MinIO takeover)
-       pinion admin pool ls ALIAS | pool decommission|cancel ALIAS INDEX | pool class ALIAS INDEX CLASS   (several pools)`
+       pinion admin pool ls ALIAS | pool decommission|cancel ALIAS INDEX   (several pools)`
 
 func (a *App) adminClient(alias string) (*client.Client, error) {
 	t, err := a.parseTarget(alias, true)

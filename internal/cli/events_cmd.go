@@ -23,7 +23,6 @@ import (
 
 var eventShortcuts = map[string]string{
 	"put": "s3:ObjectCreated:*", "delete": "s3:ObjectRemoved:*", "tag": "s3:ObjectTagging:*", "lifecycle": "s3:LifecycleExpiration:*",
-	"transition": "s3:LifecycleTransition",
 }
 
 func expandEvents(list string) []string {

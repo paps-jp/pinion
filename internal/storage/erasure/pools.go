@@ -38,15 +38,12 @@ type PoolEntry struct {
 	Index int `json:"index"`
 	// Anchor is the drive ID of the first drive of the first set: it ties
 	// the drives given on the command line to the entry.
-	Anchor  string    `json:"anchor"`
-	Drives  int       `json:"drives"`
-	SetSize int       `json:"setSize"`
-	Parity  int       `json:"parity"`
-	State   string    `json:"state"`
-	Added   time.Time `json:"added"`
-	// Class is the storage class of the pool ("": STANDARD). Older builds
-	// ignore it.
-	Class        string            `json:"class,omitempty"`
+	Anchor       string            `json:"anchor"`
+	Drives       int               `json:"drives"`
+	SetSize      int               `json:"setSize"`
+	Parity       int               `json:"parity"`
+	State        string            `json:"state"`
+	Added        time.Time         `json:"added"`
 	Decommission *DecommissionInfo `json:"decommission,omitempty"`
 }
 

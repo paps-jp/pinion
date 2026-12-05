@@ -868,8 +868,6 @@ func (in *Instance) writeMetrics(ctx context.Context, w *metrics.Writer) {
 	w.Counter("pinion_lifecycle_delete_markers_removed_total", "Expired delete markers removed.", float64(t.RemovedDeleteMarkers))
 	w.Counter("pinion_lifecycle_aborted_uploads_total", "Incomplete multipart uploads aborted.", float64(t.AbortedUploads))
 	w.Counter("pinion_lifecycle_errors_total", "Lifecycle scan errors.", float64(t.Errors))
-	w.Counter("pinion_lifecycle_transitioned_total", "Keys moved to the pools of another storage class by lifecycle Transition.", float64(t.Transitioned))
-	w.Counter("pinion_lifecycle_transitioned_bytes_total", "Stored bytes moved by lifecycle Transition.", float64(t.TransitionedBytes))
 }
 
 // Close stops the metadata log (distributed pools) and releases files.

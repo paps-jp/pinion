@@ -229,9 +229,6 @@ type ObjectInfo struct {
 	// ReplicationStatus is PENDING, COMPLETED, FAILED or REPLICA ("" when the
 	// version is not replicated).
 	ReplicationStatus string
-	// StorageClass is the storage class of the pool holding the key (""
-	// for STANDARD). The cluster layer fills it in.
-	StorageClass string
 }
 
 // Stored returns the number of bytes at rest (what Object.Reader reads).
@@ -266,10 +263,6 @@ type PutOptions struct {
 	Encryption *Encryption
 	// ReplicationStatus of the new version (PENDING or REPLICA).
 	ReplicationStatus string
-	// StorageClass picks the pools the key goes to (x-amz-storage-class;
-	// "" is STANDARD). The cluster layer moves the key there first when it
-	// is elsewhere.
-	StorageClass string
 }
 
 // PartOptions controls PutObjectPart.

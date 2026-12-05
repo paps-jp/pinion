@@ -66,7 +66,6 @@ var supportedEvents = map[string]bool{
 	"s3:ObjectRemoved:*": true, "s3:ObjectRemoved:Delete": true, "s3:ObjectRemoved:DeleteMarkerCreated": true,
 	"s3:ObjectTagging:*": true, "s3:ObjectTagging:Put": true, "s3:ObjectTagging:Delete": true,
 	"s3:LifecycleExpiration:*": true, "s3:LifecycleExpiration:Delete": true, "s3:LifecycleExpiration:DeleteMarkerCreated": true,
-	"s3:LifecycleTransition": true,
 }
 
 // TargetID extracts the target ID from arn:pinion:sqs::<ID>:<type> (type

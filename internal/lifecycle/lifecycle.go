@@ -2,8 +2,7 @@
 
 // Package lifecycle parses S3 lifecycle configurations and applies them with
 // a background scanner (expiration of current and non-current versions,
-// expired delete markers, incomplete multipart uploads, and transitions of
-// keys to the pools of another storage class).
+// expired delete markers and incomplete multipart uploads).
 //
 // Implemented from the public Amazon S3 lifecycle documentation.
 package lifecycle
@@ -33,27 +32,8 @@ type Rule struct {
 	Expiration                     *Expiration                     `xml:"Expiration,omitempty"`
 	NoncurrentVersionExpiration    *NoncurrentVersionExpiration    `xml:"NoncurrentVersionExpiration,omitempty"`
 	AbortIncompleteMultipartUpload *AbortIncompleteMultipartUpload `xml:"AbortIncompleteMultipartUpload,omitempty"`
-	Transitions                    []Transition                    `xml:"Transition,omitempty"`
+	Transitions                    []struct{}                      `xml:"Transition,omitempty"`
 	NoncurrentVersionTransitions   []struct{}                      `xml:"NoncurrentVersionTransition,omitempty"`
-}
-
-// Transition moves a key, with all its versions, to the pools of another
-// storage class once its current version is old enough. S3 moves single
-// versions; Pinion keeps the versions of a key together.
-type Transition struct {
-	Days         *int   `xml:"Days,omitempty"`
-	Date         string `xml:"Date,omitempty"`
-	StorageClass string `xml:"StorageClass"`
-}
-
-// due returns when the transition applies to a current version written at
-// t (zero: never).
-func (t Transition) due(written time.Time) time.Time {
-	if t.Days != nil {
-		return Due(written, *t.Days)
-	}
-	d, _ := time.Parse(time.RFC3339, t.Date)
-	return d
 }
 
 // Filter selects objects.
@@ -121,32 +101,10 @@ func Parse(raw []byte) (*Configuration, error) {
 		if r.Status != "Enabled" && r.Status != "Disabled" {
 			return nil, fmt.Errorf("rule %d: Status must be Enabled or Disabled", i)
 		}
-		if len(r.NoncurrentVersionTransitions) > 0 {
+		if len(r.Transitions) > 0 || len(r.NoncurrentVersionTransitions) > 0 {
 			return nil, errTransition
 		}
-		for _, t := range r.Transitions {
-			n := 0
-			if t.Days != nil {
-				n++
-				if *t.Days < 0 {
-					return nil, fmt.Errorf("rule %d: Transition Days must not be negative", i)
-				}
-			}
-			if t.Date != "" {
-				n++
-				d, err := time.Parse(time.RFC3339, t.Date)
-				if err != nil || !d.Equal(d.UTC().Truncate(24*time.Hour)) {
-					return nil, fmt.Errorf("rule %d: Transition Date must be midnight UTC in ISO 8601 format", i)
-				}
-			}
-			if n != 1 {
-				return nil, fmt.Errorf("rule %d: Transition needs exactly one of Days or Date", i)
-			}
-			if t.StorageClass == "" || t.StorageClass == "STANDARD" {
-				return nil, fmt.Errorf("rule %d: Transition needs a StorageClass other than STANDARD (the class of a pool, see `pinion admin pool class`)", i)
-			}
-		}
-		if r.Expiration == nil && r.NoncurrentVersionExpiration == nil && r.AbortIncompleteMultipartUpload == nil && len(r.Transitions) == 0 {
+		if r.Expiration == nil && r.NoncurrentVersionExpiration == nil && r.AbortIncompleteMultipartUpload == nil {
 			return nil, fmt.Errorf("rule %d: at least one action must be specified", i)
 		}
 		if e := r.Expiration; e != nil {
@@ -184,28 +142,13 @@ func Parse(raw []byte) (*Configuration, error) {
 type transitionError struct{}
 
 func (transitionError) Error() string {
-	return "NoncurrentVersionTransition is not supported (Pinion moves a key with all its versions; use Transition)"
+	return "storage class transitions are not supported (Pinion has a single storage class; tiering is planned)"
 }
 
 var errTransition error = transitionError{}
 
 // IsNotImplemented reports whether err is about an unsupported feature.
 func IsNotImplemented(err error) bool { _, ok := err.(transitionError); return ok }
-
-// StorageClasses returns the storage classes the transitions of c name.
-func (c *Configuration) StorageClasses() []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, r := range c.Rules {
-		for _, t := range r.Transitions {
-			if !seen[t.StorageClass] {
-				seen[t.StorageClass] = true
-				out = append(out, t.StorageClass)
-			}
-		}
-	}
-	return out
-}
 
 // Marshal returns the canonical XML.
 func (c *Configuration) Marshal() []byte {

@@ -24,7 +24,7 @@ import (
 var sysMetaHeaders = []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language", "Expires"}
 
 func putOptions(h http.Header) (storage.PutOptions, error) {
-	opts := storage.PutOptions{ContentType: h.Get("Content-Type"), StorageClass: h.Get("X-Amz-Storage-Class")}
+	opts := storage.PutOptions{ContentType: h.Get("Content-Type")}
 	size := 0
 	for name, vals := range h {
 		l := strings.ToLower(name)
@@ -367,9 +367,6 @@ func setObjectHeaders(h http.Header, info storage.ObjectInfo) {
 	if len(info.Tags) > 0 {
 		h.Set("X-Amz-Tagging-Count", strconv.Itoa(len(info.Tags)))
 	}
-	if info.StorageClass != "" && info.StorageClass != storage.StandardClass {
-		h.Set("X-Amz-Storage-Class", info.StorageClass) // S3 leaves STANDARD out
-	}
 	setLockHeaders(h, info)
 }
 
@@ -582,8 +579,7 @@ func (q *request) copyObject() error {
 	if directive != "COPY" && directive != "REPLACE" {
 		return s3err.InvalidArgument.WithMessage("Unknown metadata directive.")
 	}
-	if sb == q.bucket && sk == q.key && svid == "" && directive == "COPY" && q.r.Header.Get(hdrSSE) == "" && q.r.Header.Get(prefixSSEC+"Algorithm") == "" &&
-		q.r.Header.Get("X-Amz-Storage-Class") == "" {
+	if sb == q.bucket && sk == q.key && svid == "" && directive == "COPY" && q.r.Header.Get(hdrSSE) == "" && q.r.Header.Get(prefixSSEC+"Algorithm") == "" {
 		return s3err.InvalidRequest.WithMessage("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes.")
 	}
 	if err := q.authorizeCopySource(sb, sk, svid); err != nil {
@@ -617,7 +613,6 @@ func (q *request) copyObject() error {
 	} else {
 		opts = storage.PutOptions{ContentType: info.ContentType, UserMeta: info.UserMeta, SysMeta: info.SysMeta}
 	}
-	opts.StorageClass = q.r.Header.Get("X-Amz-Storage-Class") // the copy's class, whatever the directive
 	switch td := strings.ToUpper(q.r.Header.Get("X-Amz-Tagging-Directive")); td {
 	case "", "COPY": // tags are copied from the source by default
 		opts.Tags = info.Tags

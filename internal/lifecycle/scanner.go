@@ -21,15 +21,13 @@ type Scanner struct {
 	Interval time.Duration
 	// Now overrides the clock (tests and `pinion admin lifecycle run --at`).
 	Now func() time.Time
-	// Events receives s3:LifecycleExpiration:* and s3:LifecycleTransition
-	// events (optional).
+	// Events receives s3:LifecycleExpiration:* events (optional).
 	Events ext.EventSink
 	// Context, when set, wraps the context of every scan (a MinIO takeover
 	// scans only the keys Pinion holds: see overlay.UpperOnly).
 	Context func(context.Context) context.Context
 
-	mu      sync.Mutex      // one scan at a time
-	noClass map[string]bool // storage classes warned about in this scan
+	mu sync.Mutex // one scan at a time
 
 	totalsMu sync.Mutex
 	totals   Stats
@@ -53,14 +51,8 @@ type Stats struct {
 	// Locked counts versions kept because Object Lock protects them.
 	Locked int `json:"locked"`
 	// Unreplicated counts versions kept because a replication rule wants
-	// them copied and they are not yet (PENDING or FAILED); their keys are
-	// not moved by Transition either.
+	// them copied and they are not yet (PENDING or FAILED).
 	Unreplicated int `json:"unreplicated"`
-	// Transitioned counts the keys moved, with all their versions, to the
-	// pools of another storage class, and TransitionedBytes their stored
-	// bytes.
-	Transitioned      int   `json:"transitioned"`
-	TransitionedBytes int64 `json:"transitionedBytes"`
 }
 
 // Run scans every Interval until ctx is done.
@@ -77,11 +69,10 @@ func (s *Scanner) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			st := s.ScanOnce(ctx, time.Time{})
-			if st.ExpiredObjects+st.ExpiredNoncurrent+st.RemovedDeleteMarkers+st.AbortedUploads+st.Errors+st.Unreplicated+st.Transitioned > 0 {
+			if st.ExpiredObjects+st.ExpiredNoncurrent+st.RemovedDeleteMarkers+st.AbortedUploads+st.Errors+st.Unreplicated > 0 {
 				s.Log.Info("lifecycle scan", "buckets", st.Buckets, "expired", st.ExpiredObjects,
 					"noncurrent", st.ExpiredNoncurrent, "deleteMarkers", st.RemovedDeleteMarkers,
-					"abortedUploads", st.AbortedUploads, "unreplicated", st.Unreplicated,
-					"transitioned", st.Transitioned, "transitionedBytes", st.TransitionedBytes, "errors", st.Errors)
+					"abortedUploads", st.AbortedUploads, "unreplicated", st.Unreplicated, "errors", st.Errors)
 			}
 		}
 	}
@@ -104,7 +95,6 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 	if s.Context != nil {
 		ctx = s.Context(ctx)
 	}
-	s.noClass = map[string]bool{}
 	var st Stats
 	buckets, err := s.Layer.ListBuckets(ctx)
 	if err != nil {
@@ -140,8 +130,6 @@ func (s *Scanner) ScanOnce(ctx context.Context, at time.Time) Stats {
 	s.totals.Errors += st.Errors
 	s.totals.Locked += st.Locked
 	s.totals.Unreplicated += st.Unreplicated
-	s.totals.Transitioned += st.Transitioned
-	s.totals.TransitionedBytes += st.TransitionedBytes
 	s.totalsMu.Unlock()
 	return st
 }
@@ -241,12 +229,6 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 		kept[v.VersionID] = k
 		return k
 	}
-	expired := false
-	defer func() {
-		if !expired && len(vs) > 0 && !vs[0].DeleteMarker {
-			s.transition(ctx, bucket, lc, repl, vs, Object{Key: key, Size: latest.Size, Tags: tags}, at, unreplicated, st)
-		}
-	}()
 	for _, r := range lc.Rules {
 		obj := Object{Key: key, Size: latest.Size, Tags: tags}
 		if !r.Matches(obj) {
@@ -295,7 +277,6 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 						vid = "" // versioned buckets get a delete marker
 					}
 					if del(vid) {
-						expired = true
 						st.ExpiredObjects++
 						s.emit(ctx, bucket, key, vid == "")
 						if versioning == "" {
@@ -307,62 +288,6 @@ func (s *Scanner) applyKey(ctx context.Context, bucket, versioning string, lc *C
 		}
 		if len(vs) == 0 {
 			return
-		}
-	}
-}
-
-// transition moves a key whose current version (vs[0]) a Transition is due
-// for, with all its versions, to the pools of the transition's storage
-// class: the latest transition due wins. A key with a version not yet
-// replicated waits.
-func (s *Scanner) transition(ctx context.Context, bucket string, lc *Configuration, repl *replication.Config, vs []storage.ObjectInfo, obj Object, at time.Time, unreplicated func(storage.ObjectInfo) bool, st *Stats) {
-	class := ""
-	var when time.Time
-	for _, r := range lc.Rules {
-		if len(r.Transitions) == 0 || !r.Matches(obj) {
-			continue
-		}
-		for _, t := range r.Transitions {
-			if d := t.due(vs[0].ModTime); !d.IsZero() && !at.Before(d) && !d.Before(when) {
-				class, when = t.StorageClass, d
-			}
-		}
-	}
-	if class == "" || vs[0].StorageClass == class {
-		return
-	}
-	if !s.Layer.HasClass(class) {
-		if !s.noClass[bucket+"/"+class] {
-			s.noClass[bucket+"/"+class] = true
-			st.Errors++
-			s.Log.Warn("lifecycle: no pool has the storage class of a Transition; give a pool the class with `pinion admin pool class`",
-				"bucket", bucket, "class", class)
-		}
-		return
-	}
-	if repl != nil {
-		wait := false
-		for _, v := range vs {
-			if unreplicated(v) {
-				wait = true // every such version is counted
-			}
-		}
-		if wait {
-			return
-		}
-	}
-	n, moved, err := s.Layer.TransitionKey(ctx, bucket, obj.Key, class)
-	if err != nil {
-		st.Errors++
-		s.Log.Warn("lifecycle: transition failed", "bucket", bucket, "key", obj.Key, "class", class, "err", err)
-		return
-	}
-	if moved {
-		st.Transitioned++
-		st.TransitionedBytes += n
-		if s.Events != nil {
-			s.Events.Emit(ctx, ext.Event{Name: "s3:LifecycleTransition", Bucket: bucket, Key: obj.Key, Size: vs[0].Size, ETag: vs[0].ETag,
-				VersionID: vs[0].VersionID, Time: time.Now().UTC(), AccessKey: "pinion-lifecycle"})
 		}
 	}
 }

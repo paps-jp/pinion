@@ -126,18 +126,3 @@ func TestResendSkipped(t *testing.T) {
 		t.Fatalf("sent %v", got)
 	}
 }
-
-// A lifecycle transition moves an object to another pool unchanged: it is
-// not sent again.
-func TestTransitionNotSent(t *testing.T) {
-	rec := &recorder{}
-	f := &Feeder{Layer: goneLayer{}, Plugin: func() Plugin { return rec }}
-	moved := []byte(`{"Records":[{"eventName":"s3:LifecycleTransition","s3":{"bucket":{"name":"docs"},"object":{"key":"a.txt"}}}]}`)
-	if err := f.deliver(context.Background(), moved); err != nil || len(rec.items) != 0 {
-		t.Fatalf("transition: %v, sent %+v", err, rec.items)
-	}
-	put := []byte(`{"Records":[{"eventName":"s3:ObjectCreated:Put","s3":{"bucket":{"name":"docs"},"object":{"key":"a.txt"}}}]}`)
-	if err := f.deliver(context.Background(), put); err != nil || len(rec.items) != 1 {
-		t.Fatalf("put: %v, sent %+v", err, rec.items)
-	}
-}
