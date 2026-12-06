@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/metrics"
+	"github.com/paps-jp/pinion/internal/storage/writeback"
 )
 
 // Local is a drive on a local directory.
@@ -169,10 +170,11 @@ func (d *Local) WriteFile(_ context.Context, p string, data []byte) error {
 
 type localFile struct {
 	f     *os.File
+	w     io.Writer // f, or a writeback.Writer for it with fsync
 	fsync bool
 }
 
-func (w *localFile) Write(p []byte) (int, error) { return w.f.Write(p) }
+func (w *localFile) Write(p []byte) (int, error) { return w.w.Write(p) }
 
 func (w *localFile) Close() error {
 	if w.fsync {
@@ -199,7 +201,11 @@ func (d *Local) Create(_ context.Context, p string) (io.WriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &localFile{f: f, fsync: d.fsync}, nil
+	lf := &localFile{f: f, w: f, fsync: d.fsync}
+	if d.fsync {
+		lf.w = writeback.New(f) // the disk writes while the shard is written
+	}
+	return lf, nil
 }
 
 type section struct {

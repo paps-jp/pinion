@@ -43,6 +43,7 @@ import (
 	"github.com/paps-jp/pinion/internal/storage"
 	"github.com/paps-jp/pinion/internal/storage/kindex"
 	"github.com/paps-jp/pinion/internal/storage/objmeta"
+	"github.com/paps-jp/pinion/internal/storage/writeback"
 	"github.com/paps-jp/pinion/internal/topology"
 )
 
@@ -471,7 +472,11 @@ func (s *Set) writeTemp(r io.Reader) (path string, size int64, md5hex string, er
 		}
 	}()
 	h := md5.New()
-	size, err = io.Copy(io.MultiWriter(f, h), r)
+	var dst io.Writer = f
+	if s.opts.Fsync {
+		dst = writeback.New(f) // the disk writes while the body arrives
+	}
+	size, err = io.Copy(io.MultiWriter(dst, h), r)
 	if err != nil {
 		return "", 0, "", err
 	}
