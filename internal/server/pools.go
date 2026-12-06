@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -180,8 +181,14 @@ func planPools(ctx context.Context, cfg Config, drives []drive.Drive) ([]poolRun
 	}
 	for _, e := range reg.Pools {
 		if !present[e.Index] && e.State != erasure.PoolDecommissioned {
-			return nil, nil, fmt.Errorf("pool %d (%d drives) is missing from the drive list; give the drives of every pool (a pool can only be left out after `pinion admin pool decommission`)",
-				e.Index, e.Drives)
+			const msg = "pool %d (%d drives) is missing from the drive list; give the drives of every pool (a pool can only be left out after `pinion admin pool decommission`)"
+			if fresh > 0 {
+				// (pending: in a distributed deployment the first node may
+				// have formatted the empty drives read above and written
+				// pools.json since)
+				return nil, nil, pending(msg, e.Index, e.Drives)
+			}
+			return nil, nil, fmt.Errorf(msg, e.Index, e.Drives)
 		}
 	}
 	return runs, reg, nil
@@ -350,10 +357,14 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 		for s := 0; s < r.n/e.SetSize; s++ {
 			o := erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax, SHA256: cfg.BitrotSHA256}
 			if cl != nil {
-				idx := si // the index of the set across every pool
+				// si is the set's position on this node; the name is the
+				// same on every node (a node started without a
+				// decommissioned pool numbers the sets after it lower).
+				idx, name := si, setName(e.Index, s)
 				o.Distributed = true
 				o.Locker = cl.locker
-				o.OnChange = func(bucket, key string) { cl.notify(idx, bucket, key) }
+				o.Name = name
+				o.OnChange = func(bucket, key string) { cl.notify(idx, name, bucket, key) }
 			}
 			set, err := erasure.Open(ctx, si, pd[s*e.SetSize:(s+1)*e.SetSize], o)
 			if err != nil {
@@ -443,6 +454,12 @@ type PoolStatus struct {
 	Decommission *erasure.DecommissionInfo `json:"decommission,omitempty"`
 	// Tier is "cold" for a pool of the cold tier.
 	Tier string `json:"tier,omitempty"`
+	// Endpoints are the drives of a pool this node runs with.
+	Endpoints []string `json:"endpoints,omitempty"`
+	// KeepDrives marks a decommissioned pool whose disks hold a pool in use
+	// (a re-layout puts it in directories of the same disks): its drives
+	// must stay.
+	KeepDrives bool `json:"keepDrives,omitempty"`
 }
 
 // position returns the layer position of pool index (-1: not present).
@@ -470,16 +487,62 @@ func (m *poolManager) Status(ctx context.Context) []PoolStatus {
 	// The runs' entries change under the lock (mutate), so the first
 	// drive of each pool is found while it is held.
 	first := make(map[string]string, len(m.runs))
+	eps := make(map[string][]string, len(m.runs))
 	for _, r := range m.runs {
 		if r.entry != nil {
 			first[r.entry.Anchor] = m.drives[r.start].String()
+			for i := r.start; i < r.start+r.n && i < len(m.drives); i++ {
+				eps[r.entry.Anchor] = append(eps[r.entry.Anchor], m.drives[i].String())
+			}
 		}
 	}
 	m.mu.Unlock()
+	// The disks of the pools in use, as node URL + path, so that a local
+	// drive (/data1) and the same drive named by URL compare equal.
+	self := ""
+	if m.cl != nil {
+		self = m.cl.selfURL
+	}
+	disk := func(ep string) string {
+		if strings.HasPrefix(ep, "/") {
+			ep = self + ep
+		}
+		return physRoot(ep)
+	}
+	drivesOf := func(e erasure.PoolEntry) []string {
+		if l := eps[e.Anchor]; len(l) > 0 {
+			return l
+		}
+		return e.Endpoints
+	}
+	inUse := map[string]bool{}
+	for _, e := range reg.Pools {
+		if e.State != erasure.PoolDecommissioned {
+			for _, ep := range drivesOf(e) {
+				inUse[disk(ep)] = true
+			}
+		}
+	}
 	var out []PoolStatus
+	// The pools the last re-layout drained: their disks hold its pool even
+	// when their drives are no longer listed (a pool of the command line).
+	drained := map[int]bool{}
+	if m.cl != nil && m.cl.meta != nil {
+		if s := m.cl.relayoutStatus(); s != nil {
+			for _, p := range s.Drain {
+				drained[p] = true
+			}
+		}
+	}
 	for _, e := range reg.Pools {
 		st := PoolStatus{Index: e.Index, State: e.State, Drives: e.Drives, SetSize: e.SetSize, Parity: e.Parity, Added: e.Added, Decommission: e.Decommission,
-			Tier: e.Tier}
+			Tier: e.Tier, Endpoints: eps[e.Anchor]}
+		if e.State == erasure.PoolDecommissioned {
+			st.KeepDrives = drained[e.Index]
+			for _, ep := range drivesOf(e) {
+				st.KeepDrives = st.KeepDrives || inUse[disk(ep)]
+			}
+		}
 		if p := m.position(e.Index); p >= 0 {
 			st.Present = true
 			st.First = first[e.Anchor]

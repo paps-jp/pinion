@@ -150,13 +150,14 @@ const I18N = {
     "conv.title": "マシンを足す", "conv.desc": "このサーバーを、データ、ユーザー、設定を残したまま、クラスタのノード 1 にします。そのあと、新しいマシンを 1 行のコマンドで足せます。",
     "conv.host": "このサーバーのアドレス（ほかのマシンから届くもの）",
     "conv.step1": "このサーバーで実行します（サーバーは動かしたままで構いません）：",
-    "conv.step2": "サーバーを再起動します。今までと同じコマンドで構いません。", "conv.step3": "このページに戻り、「ノードを追加」で新しいマシンを足します。",
+    "conv.step2": "サーバーを再起動します。今までと同じコマンドで構いません。", "conv.step3": "このページに戻り、新しいマシンを足します。新しいマシンで「pinion join」を実行すると「新しいサーバー」に出ます（「ノードを追加」の 1 行でも足せます）。",
+    "conv.addresses": "このサーバーのアドレス：{list}（ほかのマシンから届くものを選んでください）",
     "conv.https": "再起動のあと、S3 はクラスタの証明書による https になります。アプリの接続先を https:// にし、表示される ca.crt を信頼させてください（自分の証明書を使っているサーバーは、その証明書のままです）。",
     "conv.oneDrive": "ドライブが 1 つのサーバーは、そのままではクラスタのノードにできません。新しいマシンでクラスタを作り、pinion migrate でデータを移してから、アプリの接続先を切り替えます。",
     "tier.cold": "cold（HDD）", "tier.coldHint": "cold のプールには、新しいオブジェクトを置きません。ライフサイクルの Transition（StorageClass COLD）で移したものだけが入ります。",
     "tier.toCold": "cold にする", "tier.toStandard": "標準に戻す", "tier.confirmCold": "プール {n} を cold（HDD などの遅いドライブ）にします。新しいオブジェクトはほかのプールに置かれ、ライフサイクルの Transition で古いオブジェクトがここへ移ります。続けますか？",
     "tier.toColdDone": "cold にしました", "tier.toStandardDone": "標準に戻しました",
-    "rl.title": "マシンをまたいで守る", "rl.atRiskBadge": "1 台に偏っています", "rl.safeBadge": "マシンをまたいでいます",
+    "rl.title": "マシンをまたいで守る", "rl.exposed": "プール {pools} は、1 台のマシンが止まると読めなくなります（まだ空でも、新しいデータはそこにも入ります）。データが入る前に作り直すと、移す量が少なくて済みます。", "rl.atRiskBadge": "1 台に偏っています", "rl.safeBadge": "マシンをまたいでいます",
     "rl.atRisk": "マシンが 1 台止まると読めなくなるデータ：{size}（そのマシンが壊れると失われます）", "rl.safe": "どのマシンが 1 台止まっても、データは失われません。",
     "rl.desc": "全部のマシンにまたがる 1 つのプールに作り直します。RAID と同じ考え方で、2 台なら 1 台分、3 台なら 2 台分を使えます。S3 は使ったまま、データを新しいプールへ移します。",
     "rl.shape": "新しいプール：{drives} ドライブ（{nodes} 台）、{sets} 組 × {size}、パリティ {parity}（容量の {eff}% にデータを置けます）",
@@ -179,6 +180,7 @@ const I18N = {
     "ns.version": "版が違います（{v}、このクラスタは {mine}）。同じ版にしてください。",
     "ns.codeHint": "確認コードは、新しいサーバーの画面（Docker なら docker logs）に出ています。コードが合わないと追加できません。",
     "ns.addPool": "プールとして追加", "ns.addWitness": "立会い役として追加", "ns.chooseFirst": "追加するサーバーに印を付けてください", "ns.oneWitness": "立会い役は 1 台ずつ追加してください",
+    "ns.wrongCode": "{name} の確認コードが合いません。{name} の画面（Docker なら docker logs）に出ている 6 桁を入れてください。",
     "ns.added": "追加を始めました。参加すると、新しいプールとして使い始めます", "ns.addedWitness": "立会い役の追加を始めました",
     "ns.none": "待っているサーバーはまだありません。",
     "ns.step1": "新しいサーバーに Pinion を入れて、次を実行します（トークンは要りません）。", "ns.step2": "数秒でここに出ます。印を付け、表示された確認コードを入れて追加します。",
@@ -203,6 +205,8 @@ const I18N = {
     "cl.growPool": "1 台のサーバーにドライブを足すときは、今のドライブの後ろに新しいプールとして並べます。", "cl.growDocs": "手順の詳細：", "cl.docs": "分散構成のドキュメント",
     "cl.pool.adding": "追加中",
     "cl.decomDone": "撤去が終わりました。このプールのドライブをコマンドラインから外して、再起動してください。",
+    "cl.decomKeep": "撤去が終わりました（作り直しで空になりました）。同じディスクの中に、使用中のプールが入っています。このプールのドライブ（ディレクトリ）は、消したり、コマンドラインやノードの一覧から外したりしないでください。",
+    "drives.retired": "撤去済み",
     "cl.decomDoneNodes": "撤去が終わりました。このプールだけを持つマシンはクラスタから外れたので、止めてかまいません。ほかのノードは、次の起動からこのプールなしで動きます（ノードの一覧を手で書いて起動している場合は、その一覧から外してください）。",
     "add.title": "ノードを追加", "add.desc": "新しいマシンを置いて、ここに出る 1 行を実行するだけで、新しいプールとして加わります。決めた台数がそろうと、自動で使い始めます。今あるデータは動かしません。",
     "add.nodes": "新しいマシンの台数", "add.nodesHint": "2 台以上にすると、1 台が止まってもデータを失いません。止まっている間も書き込みを続けるには 3 台以上にします。",
@@ -372,13 +376,14 @@ const I18N = {
     "conv.title": "Add machines", "conv.desc": "Make this server node 1 of a cluster, keeping its data, users and settings. New machines then join with one command.",
     "conv.host": "Address of this server (reachable from the other machines)",
     "conv.step1": "Run on this server (it may keep running):",
-    "conv.step2": "Restart the server. The same command works.", "conv.step3": "Come back to this page and add the new machines with Add nodes.",
+    "conv.step2": "Restart the server. The same command works.", "conv.step3": "Come back to this page and add the new machines: one that runs `pinion join` shows under New servers (the line of Add nodes works too).",
+    "conv.addresses": "This server's addresses: {list} (choose one the other machines reach)",
     "conv.https": "After the restart, S3 is served over HTTPS with the cluster certificate: point the applications to https:// and have them trust the ca.crt it names (a server with its own certificate keeps it).",
     "conv.oneDrive": "A server with one drive cannot become a cluster node as it is. Create a cluster on the new machines, copy the data with pinion migrate, then point the applications to it.",
     "tier.cold": "cold (HDD)", "tier.coldHint": "A cold pool takes no new object; only the objects a lifecycle Transition (StorageClass COLD) moves go there.",
     "tier.toCold": "Make cold", "tier.toStandard": "Make standard", "tier.confirmCold": "Put pool {n} in the cold tier (slower drives such as HDDs)? New objects go to the other pools, and lifecycle Transitions move old objects here.",
     "tier.toColdDone": "The pool is cold", "tier.toStandardDone": "The pool is standard again",
-    "rl.title": "Protect across machines", "rl.atRiskBadge": "on one machine", "rl.safeBadge": "across machines",
+    "rl.title": "Protect across machines", "rl.exposed": "Pool {pools} becomes unreadable while one machine is down (empty for now, but new data goes there too). Laid out again before data arrives, less moves.", "rl.atRiskBadge": "on one machine", "rl.safeBadge": "across machines",
     "rl.atRisk": "Data unreadable while one machine is down: {size} (lost if that machine breaks)", "rl.safe": "Any one machine can stop without losing data.",
     "rl.desc": "Lay the pools out again as one pool over every machine. Like a RAID: two machines give one machine's worth of space, three give two. S3 keeps serving while the data moves.",
     "rl.shape": "New pool: {drives} drives on {nodes} machines, {sets} set(s) of {size}, parity {parity} ({eff}% of the space holds data)",
@@ -401,6 +406,7 @@ const I18N = {
     "ns.version": "Another version ({v}; this cluster runs {mine}). Run the same version.",
     "ns.codeHint": "The code is on the new server's screen (docker logs for a container). A server is added only with its code.",
     "ns.addPool": "Add as a pool", "ns.addWitness": "Add as a witness", "ns.chooseFirst": "Tick the servers to add", "ns.oneWitness": "Add one witness at a time",
+    "ns.wrongCode": "The code for {name} does not match. Enter the 6 digits {name} shows (docker logs for a container).",
     "ns.added": "Adding: once they joined, the new pool takes data", "ns.addedWitness": "Adding the witness",
     "ns.none": "No server is waiting yet.",
     "ns.step1": "Install Pinion on the new server and run (no token needed):", "ns.step2": "It shows here within seconds. Tick it, enter the code it shows, and add it.",
@@ -425,6 +431,8 @@ const I18N = {
     "cl.growPool": "To add drives to a single server, list them as a new pool after the existing drives.", "cl.growDocs": "Details:", "cl.docs": "distributed setup documentation",
     "cl.pool.adding": "adding",
     "cl.decomDone": "Decommissioned. Remove the pool's drives from the command line and restart.",
+    "cl.decomKeep": "Decommissioned (emptied by a re-layout). The same disks hold a pool in use: do not delete this pool's drives (directories) or remove them from the command line or the node list.",
+    "drives.retired": "decommissioned",
     "cl.decomDoneNodes": "Decommissioned. The machines that held only this pool left the cluster and can be turned off; the other nodes start without the pool from now on (if they start with a hand-written node list, remove the pool from it).",
     "add.title": "Add nodes", "add.desc": "Set up new machines and run the one line shown here on each: they join as a new pool, which is used once all of them are up. Existing data stays where it is.",
     "add.nodes": "New machines", "add.nodesHint": "With 2 or more, a machine that stops loses no data; with 3 or more, writes go on while it is down.",
@@ -1079,12 +1087,14 @@ async function viewProtection(main) {
 
 // ---------------------------------------------------------------- distributed setup
 
-// driveTable lists the drives of an erasure-coded server.
-function driveTable(srv) {
+// driveTable lists the drives of an erasure-coded server; retired (a Set of
+// endpoints) marks the drives of decommissioned pools.
+function driveTable(srv, retired) {
   return h("table", { class: "drives" }, h("tbody", {}, srv.driveStatus.map((d) => h("tr", {},
     h("td", { class: "nowrap" }, "d" + String(d.set * srv.erasure.setSize + d.index + 1)),
     h("td", { class: "mono path" }, d.endpoint),
-    h("td", { class: "nowrap" }, d.online ? h("span", { class: "badge on" }, t("drives.online"))
+    h("td", { class: "nowrap" }, retired && retired.has(d.endpoint) ? h("span", { class: "badge" }, t("drives.retired"))
+      : d.online ? h("span", { class: "badge on" }, t("drives.online"))
       : h("span", { class: "badge danger", title: d.error || "" }, t("drives.offline"))),
     h("td", { class: "num nowrap" }, d.online ? fmtSize(d.free) + " " + t("drives.free") : "")))));
 }
@@ -1128,7 +1138,7 @@ async function viewCluster(main) {
   if (srv.driveStatus && srv.driveStatus.length) {
     main.append(h("section", { class: "panel" }, h("h2", {}, t("drives.title")),
       srv.erasure && !pools ? h("p", { class: "muted" }, t("cl.sets", { sets: srv.erasure.sets || 1, size: srv.erasure.setSize, parity: srv.erasure.parity })) : "",
-      driveTable(srv)));
+      driveTable(srv, new Set(((pools && pools.pools) || []).filter((p) => p.state === "decommissioned").flatMap((p) => p.endpoints || [])))));
   } else {
     main.append(h("section", { class: "panel" }, h("h2", {}, t("drives.title")), h("p", { class: "muted" }, (srv.drives || []).join(", ")),
       h("p", { class: "hint" }, t("cl.oneDrive"))));
@@ -1179,7 +1189,7 @@ async function viewCluster(main) {
         h("td", { class: "nowrap" }, t("cl.poolShape", { d: p.drives, s: p.setSize, p: p.parity })),
         h("td", { class: "num nowrap" }, (p.objects || 0).toLocaleString() + " · " + fmtSize(p.bytes || 0)),
         h("td", {}, progress, d && d.lastError ? h("div", { class: "error small" }, d.lastError) : "",
-          p.state === "decommissioned" ? h("div", { class: "hint" }, t(cl ? "cl.decomDoneNodes" : "cl.decomDone")) : ""),
+          p.state === "decommissioned" ? h("div", { class: p.keepDrives ? "notice small" : "hint" }, t(p.keepDrives ? "cl.decomKeep" : cl ? "cl.decomDoneNodes" : "cl.decomDone")) : ""),
         h("td", { class: "num" }, p.state === "active" && p.present ? tierButton(p, pools.pools) : "", " ",
           p.state === "active" && p.present && active > 1 ? h("button", { class: "danger", onclick: () => {
           if (prompt(t("cl.confirmDecom", { n: p.index })) !== String(p.index)) return;
@@ -1215,7 +1225,10 @@ async function newServersPanel(main) {
       ids.forEach((id) => delete state[id]);
       toast(t(as === "witness" ? "ns.addedWitness" : "ns.added"));
       render();
-    } catch (e) { showErr(e); } finally { busy = false; }
+    } catch (e) {
+      const m = e.code === "WrongCode" && /code for (.+) does not match/.exec(e.message || "");
+      if (m) toast(t("ns.wrongCode", { name: m[1] }), true); else showErr(e);
+    } finally { busy = false; }
   }
   async function draw() {
     if (!panel.isConnected) return;
@@ -1256,7 +1269,7 @@ async function newServersPanel(main) {
               h("p", { class: "hint" }, t("ns.dockerHint")))),
           h("li", {}, t("ns.step2"))));
     }
-    parts.push(h("div", { class: "row" }, field(t("ns.address"), addr, t("ns.addressHint")),
+    parts.push(h("div", { class: "row find-row" }, field(t("ns.address"), addr, t("ns.addressHint")),
       h("button", { class: "ghost", onclick: async () => {
         if (!addr.value.trim()) return;
         try { await adm("POST", "/cluster/discover/probe", { address: addr.value.trim() }); addr.value = ""; toast(t("ns.foundOne")); draw(); } catch (e) { showErr(e); }
@@ -1291,6 +1304,7 @@ async function relayoutPanel(main, cl) {
   const rate = h("input", { type: "number", min: "0", step: "10", placeholder: t("rl.noLimit"), class: "num-input" });
   const clean = h("input", { type: "checkbox" });
   let rateTouched = false;
+  let wasRunning = false;
   rate.addEventListener("input", () => { rateTouched = true; });
   async function draw() {
     let st;
@@ -1298,8 +1312,15 @@ async function relayoutPanel(main, cl) {
     const p = st.plan || {};
     const r = st.relayout;
     const running = r && ["clean", "add", "drain"].includes(r.phase);
+    // Once it ends, the pools and drives above changed too: draw the page
+    // again.
+    if (wasRunning && !running) { render(); return; }
+    wasRunning = running;
     const nodes = p.nodes || [];
-    const head = [h("h2", {}, t("rl.title"), " ", p.atRisk > 0 ? h("span", { class: "badge warn" }, t("rl.atRiskBadge")) : h("span", { class: "badge on" }, t("rl.safeBadge")))];
+    // A pool on one machine is exposed even while it is empty: new data goes
+    // to it too.
+    const exposed = p.atRisk > 0 || (p.exposed || []).length > 0;
+    const head = [h("h2", {}, t("rl.title"), " ", exposed ? h("span", { class: "badge warn" }, t("rl.atRiskBadge")) : h("span", { class: "badge on" }, t("rl.safeBadge")))];
     const parts = [];
     if (running) {
       parts.push(h("p", {}, h("strong", {}, t("rl.phase." + r.phase)), " ", t("rl.progress", { moved: (r.moved || 0).toLocaleString(), size: fmtSize(r.movedBytes || 0) })),
@@ -1317,8 +1338,9 @@ async function relayoutPanel(main, cl) {
       setTimeout(() => { if (panel.isConnected) draw(); }, 2000);
     } else {
       if (r && r.phase === "done") parts.push(h("p", { class: "muted" }, t("rl.lastDone", { pool: r.pool })));
-      parts.push(h("p", { class: p.atRisk > 0 ? "warn" : "muted" }, p.atRisk > 0 ? t("rl.atRisk", { size: fmtSize(p.atRisk) }) : t("rl.safe")));
-      if (p.atRisk > 0 && nodes.length > 1) {
+      parts.push(h("p", { class: exposed ? "warn" : "muted" }, p.atRisk > 0 ? t("rl.atRisk", { size: fmtSize(p.atRisk) })
+        : exposed ? t("rl.exposed", { pools: p.exposed.map((i) => "#" + i).join(", ") }) : t("rl.safe")));
+      if (exposed && nodes.length > 1) {
         parts.push(h("p", { class: "muted" }, t("rl.desc")),
           h("p", {}, t("rl.shape", { drives: p.drives, nodes: nodes.length, sets: p.sets, size: p.setSize, parity: p.parity, eff: Math.round((p.efficiency || 0) * 100) })),
           h("p", { class: p.survives === "service" ? "muted" : "warn" }, t("rl.survives." + p.survives)),
@@ -1392,7 +1414,11 @@ async function growPanel(main, cl, srv) {
       panel.append(h("h2", {}, t("conv.title")), h("p", { class: "muted" }, t("conv.oneDrive")), h("p", { class: "hint" }, t("cl.growDocs"), " ", docs));
       return;
     }
-    const host = h("input", { type: "text", class: "mono", value: "https://" + location.hostname + ":9000", "aria-label": t("conv.host") });
+    // Opened on the server itself (localhost), the browser's host name means
+    // nothing to the other machines: suggest the server's own name.
+    const loopback = /^(localhost|127\.|\[::1\]$|::1$)/.test(location.hostname);
+    const name = loopback && srv.hostname ? srv.hostname : location.hostname;
+    const host = h("input", { type: "text", class: "mono", value: "https://" + name + ":9000", "aria-label": t("conv.host") });
     const cmd = h("code", { class: "mono break cmd small" });
     const copy = h("span");
     const quote = (p) => /[\s"'$`\\]/.test(p) && !/^[A-Za-z]:\\/.test(p) ? "'" + p.replace(/'/g, "'\\''") + "'" : p;
@@ -1404,7 +1430,7 @@ async function growPanel(main, cl, srv) {
     host.addEventListener("input", update);
     update();
     panel.append(h("h2", {}, t("conv.title")), h("p", { class: "muted" }, t("conv.desc")),
-      field(t("conv.host"), host),
+      field(t("conv.host"), host, (srv.addresses || []).length ? t("conv.addresses", { list: srv.addresses.join(", ") }) : ""),
       h("ol", {},
         h("li", {}, t("conv.step1"), h("div", { class: "row" }, cmd, copy)),
         h("li", {}, t("conv.step2")),

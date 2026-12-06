@@ -82,7 +82,10 @@ type RelayoutPlan struct {
 	Survives string `json:"survives"`
 	// AtRisk is the data that a single machine stopping makes unreadable
 	// now.
-	AtRisk   int64    `json:"atRisk"`
+	AtRisk int64 `json:"atRisk"`
+	// Exposed are the pools that a single machine stopping makes
+	// unreadable, empty ones included (new data goes to them too).
+	Exposed  []int    `json:"exposed,omitempty"`
 	Problems []string `json:"problems,omitempty"`
 }
 
@@ -166,6 +169,7 @@ func (in *Instance) relayoutPlan(ctx context.Context) (*RelayoutPlan, error) {
 		}
 		if len(poolNodes) == 1 || st.Parity < maxPerNode(e.Endpoints, st.SetSize) {
 			p.AtRisk += st.Bytes
+			p.Exposed = append(p.Exposed, e.Index)
 		}
 		spans = len(poolNodes)
 	}
@@ -174,7 +178,7 @@ func (in *Instance) relayoutPlan(ctx context.Context) (*RelayoutPlan, error) {
 	}
 	if len(nodes) < 2 {
 		p.Problems = append(p.Problems, "the data is on one machine; add a machine first (`pinion cluster add`)")
-	} else if len(p.Pools) == 1 && p.AtRisk == 0 && spans == len(nodes) {
+	} else if len(p.Pools) == 1 && len(p.Exposed) == 0 && spans == len(nodes) {
 		// The pool already spans every machine: a re-layout would rewrite
 		// all of it into the same shape.
 		p.Problems = append(p.Problems, fmt.Sprintf("pool %d already spans every machine and survives one stopping; nothing to re-lay out (add a machine first)", p.Pools[0]))
@@ -543,7 +547,16 @@ func (c *cluster) goneEndpoints() map[string]bool {
 			return decommissioned(m.reg)
 		}
 	}
-	return decommissioned(registryOnDisk(c.view().list))
+	// Before it runs: pools.json on this node's own drives (another node's
+	// drive path names a disk here only by chance; a joining node's drives
+	// hold none yet, and its peers name the pools then).
+	var own []string
+	for _, e := range c.view().eps {
+		if e.node == c.self {
+			own = append(own, e.url)
+		}
+	}
+	return decommissioned(registryOnDisk(own))
 }
 
 // withoutEndpoints returns list without the endpoints in gone.

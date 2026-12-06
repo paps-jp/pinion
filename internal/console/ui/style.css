@@ -278,6 +278,7 @@ input[type=date] { background: var(--panel); border: 1px solid var(--line); bord
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .notice { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
 .code-input { max-width: 9em; letter-spacing: 0.1em; }
+.find-row { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .break { word-break: break-all; }
 button.danger-fill { background: var(--danger); border-color: var(--danger); color: #fff; }
 button.danger-fill:hover { background: var(--danger); filter: brightness(.92); }

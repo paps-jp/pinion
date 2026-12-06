@@ -307,7 +307,8 @@ type peerView struct {
 func (c *cluster) view() *peerView { return c.pv.Load() }
 
 type change struct {
-	set         int
+	set         int    // the sender's position of the set
+	name        string // the set's name (the same on every node)
 	bucket, key string
 }
 
@@ -489,6 +490,15 @@ func (c *cluster) registerPeer() {
 		e.String(3, c.selfURL)
 		e.Int64(4, c.rev.Load())
 		e.String(5, strings.Join(v.list, "\n"))
+		// The drives of decommissioned pools this node knows of: a node
+		// that joins has no pools.json yet to tell them from its own
+		// drives.
+		var gone []string
+		for u := range c.goneEndpoints() {
+			gone = append(gone, u)
+		}
+		slices.Sort(gone)
+		e.String(6, strings.Join(gone, "\n"))
 		return e.Bytes(), nil
 	})
 	c.srv.Unary(mChanged, func(ctx context.Context, b []byte) ([]byte, error) {
@@ -501,6 +511,8 @@ func (c *cluster) registerPeer() {
 				ch.bucket = f.String()
 			case 3:
 				ch.key = f.String()
+			case 4:
+				ch.name = f.String()
 			}
 			return nil
 		})
@@ -546,16 +558,35 @@ func (c *cluster) registerPeer() {
 const maxPendingNotes = 100000
 
 func applyChange(ctx context.Context, sets []*erasure.Set, ch change) {
-	if ch.set < 0 || ch.set >= len(sets) {
-		return
-	}
 	if ch.key == "" {
 		for _, s := range sets { // bucket metadata lives on every set
 			s.ReloadBucket(ctx, ch.bucket)
 		}
-	} else {
+		return
+	}
+	if ch.name != "" {
+		// The sender's position of the set may differ from ours (one of
+		// us runs without a decommissioned pool): find it by name.
+		for _, s := range sets {
+			if s.Name() == ch.name {
+				s.ReloadKey(ctx, ch.bucket, ch.key)
+				return
+			}
+		}
+		return // a set this node does not run
+	}
+	if ch.set >= 0 && ch.set < len(sets) { // an older build: by position
 		sets[ch.set].ReloadKey(ctx, ch.bucket, ch.key)
 	}
+}
+
+// setName names set s of pool index the same way on every node (Options.Name).
+// The sets of pool 0 keep the names they always had.
+func setName(pool, s int) string {
+	if pool == 0 {
+		return fmt.Sprintf("set%d", s)
+	}
+	return fmt.Sprintf("pool%d.set%d", pool, s)
 }
 
 // setSets gives the change notifications the opened sets, and applies the
@@ -593,7 +624,7 @@ func (c *cluster) checkPeers(ctx context.Context) error {
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		resp, err := cl.Unary(cctx, mPing, nil)
-		var hash, url, list string
+		var hash, url, list, peerGone string
 		var node, rev int64 = -1, 0
 		if err == nil {
 			proto.Decode(resp, func(f proto.Field) error {
@@ -608,6 +639,8 @@ func (c *cluster) checkPeers(ctx context.Context) error {
 					rev = f.Int64()
 				case 5:
 					list = f.String()
+				case 6:
+					peerGone = f.String()
 				}
 				return nil
 			})
@@ -625,8 +658,14 @@ func (c *cluster) checkPeers(ctx context.Context) error {
 		switch {
 		case url != "":
 			// Pools decommissioned meanwhile may still be in a running
-			// node's list, and are gone from a restarted one's.
+			// node's list, and are gone from a restarted one's. The peer
+			// names the ones it knows: a joining node knows none yet.
 			gone := c.goneEndpoints()
+			for _, u := range strings.Split(peerGone, "\n") {
+				if u != "" {
+					gone[u] = true
+				}
+			}
 			ok = url == v.nodes[i] && compatibleLists(withoutEndpoints(v.list, gone), withoutEndpoints(strings.Split(list, "\n"), gone))
 		default: // an older build
 			ok = hash == listHash(v.list) && int(node) == i
@@ -762,11 +801,12 @@ func (c *cluster) loadPool(ctx context.Context, drives []drive.Drive, setSize, p
 }
 
 // notify tells the other nodes that a bucket or key changed.
-func (c *cluster) notify(set int, bucket, key string) {
-	e := proto.NewEncoder(len(bucket) + len(key) + 16)
+func (c *cluster) notify(set int, name, bucket, key string) {
+	e := proto.NewEncoder(len(bucket) + len(key) + len(name) + 24)
 	e.Int64(1, int64(set))
 	e.String(2, bucket)
 	e.String(3, key)
+	e.String(4, name)
 	msg := e.Bytes()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

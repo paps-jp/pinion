@@ -84,6 +84,12 @@ type Options struct {
 	// OnChange is called after a bucket (key == "") or a key changed, so
 	// other nodes can refresh their caches.
 	OnChange func(bucket, key string)
+	// Name identifies the set the same way on every node (its pool and its
+	// place in the pool), for the key locks it takes through Locker and for
+	// change notifications. The index given to Open is this node's
+	// position of the set, which differs between nodes that run with and
+	// without a decommissioned pool. Empty: "set<index>".
+	Name string
 }
 
 // Set is an erasure-coded storage.SetBackend.
@@ -296,7 +302,7 @@ func objDir(b, key string) string {
 // lock serializes writers of a key (across nodes when a Locker is set).
 func (s *Set) lock(ctx context.Context, b, key string) (func(), error) {
 	if s.opts.Locker != nil {
-		unlock, err := s.opts.Locker.Lock(ctx, fmt.Sprintf("set%d/%s/%s", s.index, b, key))
+		unlock, err := s.opts.Locker.Lock(ctx, s.Name()+"/"+b+"/"+key)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", storage.ErrWriteQuorum, err)
 		}
@@ -305,6 +311,14 @@ func (s *Set) lock(ctx context.Context, b, key string) (func(), error) {
 	m := s.lockFor(b, key)
 	m.Lock()
 	return m.Unlock, nil
+}
+
+// Name identifies the set the same way on every node (Options.Name).
+func (s *Set) Name() string {
+	if s.opts.Name != "" {
+		return s.opts.Name
+	}
+	return fmt.Sprintf("set%d", s.index)
 }
 
 func (s *Set) changed(bucket, key string) {

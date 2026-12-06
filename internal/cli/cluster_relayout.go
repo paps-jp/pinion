@@ -33,6 +33,7 @@ type relayoutPlan struct {
 	Witnesses  int      `json:"witnesses"`
 	Survives   string   `json:"survives"`
 	AtRisk     int64    `json:"atRisk"`
+	Exposed    []int    `json:"exposed"`
 	Problems   []string `json:"problems"`
 }
 
@@ -118,7 +119,11 @@ func (a *App) clusterRelayout(alias string, dryRun, status, cancel, cleanTrash b
 		}
 		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(w, "Data on one machine only (lost with it): %s\n\n", humanSize(p.AtRisk))
+	fmt.Fprintf(w, "Data on one machine only (lost with it): %s\n", humanSize(p.AtRisk))
+	if len(p.Exposed) > 0 {
+		fmt.Fprintf(w, "Pools one machine stopping makes unreadable: %v (new data goes to them too)\n", p.Exposed)
+	}
+	fmt.Fprintln(w)
 	fmt.Fprintf(w, "New pool: %d drives over %d machines, %d set(s) of %d, EC:%d (%.0f%% of the space holds data)\n",
 		p.Drives, len(p.Nodes), p.Sets, p.SetSize, p.Parity, p.Efficiency*100)
 	switch p.Survives {

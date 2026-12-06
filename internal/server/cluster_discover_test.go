@@ -103,7 +103,7 @@ func TestDiscoverAndAdopt(t *testing.T) {
 	code := w.ID.Code()
 	wrong := fmt.Sprintf("%06d", (mustAtoi(code)+1)%1000000)
 	if err := adm.Admin(ctx, http.MethodPost, "/cluster/discover/adopt", nil, map[string]any{"machines": []map[string]string{{"id": found.ID, "code": wrong}}}, nil); err == nil ||
-		!strings.Contains(err.Error(), "code") {
+		!strings.Contains(err.Error(), "WrongCode") || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("a wrong code: %v", err)
 	}
 	var adopted struct {

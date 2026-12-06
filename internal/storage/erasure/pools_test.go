@@ -290,9 +290,11 @@ func TestPoolsListingDedup(t *testing.T) {
 	}
 }
 
-// A move off a draining pool stops after its copy, and the copy that reads
-// use changes afterwards. Canceling the decommission settles such keys
-// first, so that reads do not switch to the stale copy in the pool.
+// A move off a draining pool stops after its copy, leaving the key in both
+// pools. Canceling the decommission settles such keys first, so that reads
+// do not switch to the copy in the pool once it takes data again. Copies
+// that differ (as a server without the settling check could leave) are not
+// guessed at: the cancel is refused and both stay.
 func TestCanceledDecommissionSettles(t *testing.T) {
 	ctx := context.Background()
 	c, sets := twoPools(t)
@@ -305,57 +307,57 @@ func TestCanceledDecommissionSettles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var v1 string
-	for _, body := range []string{"k1", "k2"} {
-		info, err := sets[0].PutObject(ctx, "b", "k", bytes.NewReader([]byte(body)), storage.PutOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if v1 == "" {
-			v1 = info.VersionID
+	firsts := map[string]string{}
+	for _, key := range []string{"same", "differ"} {
+		for _, body := range []string{"v1", "v2"} {
+			info, err := sets[0].PutObject(ctx, "b", key, bytes.NewReader([]byte(body)), storage.PutOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if firsts[key] == "" {
+				firsts[key] = info.VersionID
+			}
 		}
 	}
 	c.SetDraining(0, true)
-	// A write moves the key off the draining pool; the move stops after
+	// A write moves each key off the draining pool; the move stops after
 	// the copy, as a crash would.
 	stop := fmt.Errorf("stopped after the copy")
-	testAfterCopy = func() error { return stop }
-	_, err := c.PutObject(ctx, "b", "k", bytes.NewReader([]byte("k3")), storage.PutOptions{})
-	testAfterCopy = nil
-	if err == nil || !strings.Contains(err.Error(), stop.Error()) {
-		t.Fatalf("interrupted move: %v", err)
+	for _, key := range []string{"same", "differ"} {
+		testAfterCopy = func() error { return stop }
+		_, err := c.PutObject(ctx, "b", key, bytes.NewReader([]byte("v3")), storage.PutOptions{})
+		testAfterCopy = nil
+		if err == nil || !strings.Contains(err.Error(), stop.Error()) {
+			t.Fatalf("interrupted move of %s: %v", key, err)
+		}
 	}
-	// A server without the settling check deleted a version from the copy
-	// reads use (the pool taking data).
-	if _, err := sets[1].DeleteObject(ctx, "b", "k", storage.DeleteOptions{VersionID: v1}); err != nil {
+	// A server without the settling check deleted a version of "differ"
+	// from the copy reads use (the pool taking data).
+	if _, err := sets[1].DeleteObject(ctx, "b", "differ", storage.DeleteOptions{VersionID: firsts["differ"]}); err != nil {
 		t.Fatal(err)
 	}
-	count := func() int {
-		vs, err := c.ListVersions(ctx, "b", "k")
+	count := func(key string) int {
+		vs, err := c.ListVersions(ctx, "b", key)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return len(vs)
 	}
-	if count() != 1 {
-		t.Fatal("reads do not use the copy in the pool taking data")
-	}
-	// Without settling, canceling brings the deleted version back.
-	c.SetDraining(0, false)
-	if count() != 2 {
-		t.Fatal("the stale copy was not read after the cancel (test setup)")
-	}
-	c.SetDraining(0, true)
+	// "same" is settled: its copy in the draining pool goes. "differ" is
+	// not guessed at, and the cancel is refused.
 	n, err := c.SettlePool(ctx, 0)
-	if err != nil || n != 1 {
+	if n != 1 || err == nil || !strings.Contains(err.Error(), "b/differ") {
 		t.Fatalf("settle: %d %v", n, err)
 	}
-	if sets[0].Contains("b", "k") {
-		t.Fatal("the stale copy is still in the draining pool")
+	if sets[0].Contains("b", "same") || count("same") != 2 {
+		t.Fatalf("same: in pool 0 %v, %d versions", sets[0].Contains("b", "same"), count("same"))
 	}
-	c.SetDraining(0, false)
-	if vs, _ := c.ListVersions(ctx, "b", "k"); len(vs) != 1 || vs[0].VersionID == v1 {
-		t.Fatalf("versions after the cancel: %+v", vs)
+	if !sets[0].Contains("b", "differ") || !sets[1].Contains("b", "differ") {
+		t.Fatal("a differing copy was removed")
+	}
+	// While the pool drains, reads keep the copy they used.
+	if vs, _ := c.ListVersions(ctx, "b", "differ"); len(vs) != 1 || vs[0].VersionID == firsts["differ"] {
+		t.Fatalf("differ while draining: %+v", vs)
 	}
 }
 

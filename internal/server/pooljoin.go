@@ -503,13 +503,14 @@ func interleave(nodes []joinedNode) []string {
 	}
 }
 
-// localDrivePaths returns the paths of this node's drives (the default of a
-// pool request).
+// localDrivePaths returns the disks of this node's drives, each once (the
+// default of a pool request): a pool directory made by a re-layout
+// (/data1/.pinion-pool2) counts as its disk (/data1).
 func (c *cluster) localDrivePaths() []string {
 	var out []string
 	for _, e := range c.view().eps {
-		if e.node == c.self {
-			out = append(out, e.path)
+		if p := physRoot(e.path); e.node == c.self && !slices.Contains(out, p) {
+			out = append(out, p)
 		}
 	}
 	return out

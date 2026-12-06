@@ -523,11 +523,13 @@ func TestDistributedDecommission(t *testing.T) {
 			t.Fatalf("put during the decommission: %v", err)
 		}
 	}
+	drainFrom := time.Now()
 	for deadline := time.Now().Add(90 * time.Second); ; {
 		if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
 			t.Fatal(err)
 		}
 		if len(ps.Pools) == 2 && ps.Pools[0].State == "decommissioned" {
+			t.Logf("pool 0 decommissioned in %v", time.Since(drainFrom).Round(time.Millisecond))
 			break
 		}
 		if time.Now().After(deadline) {

@@ -845,10 +845,11 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 	for si := 0; si < info.Sets; si++ {
 		o := erasure.Options{Parity: parity, Log: cfg.Log, InlineMax: cfg.InlineMax, SHA256: cfg.BitrotSHA256}
 		if cl != nil {
-			set := si
+			set, name := si, setName(0, si)
 			o.Distributed = true
 			o.Locker = cl.locker
-			o.OnChange = func(bucket, key string) { cl.notify(set, bucket, key) }
+			o.Name = name
+			o.OnChange = func(bucket, key string) { cl.notify(set, name, bucket, key) }
 		}
 		s, err := erasure.Open(ctx, si, drives[si*setSize:(si+1)*setSize], o)
 		if err != nil {
@@ -939,6 +940,12 @@ func (in *Instance) Info(ctx context.Context, region string) map[string]any {
 	if in.dev {
 		m["dev"] = true
 	}
+	// The names other machines may reach this one by (the Console
+	// suggests them when it is opened as localhost).
+	if h, err := os.Hostname(); err == nil {
+		m["hostname"] = h
+	}
+	m["addresses"] = discover.Addresses()
 	if in.erasureInfo() != nil {
 		m["erasure"] = in.erasureInfo()
 		m["driveStatus"] = in.DriveStatus(ctx)

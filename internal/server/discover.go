@@ -40,11 +40,13 @@ func (a discoverAdmin) List(ctx context.Context) (any, error) {
 	return map[string]any{"servers": out, "version": version.Version}, nil
 }
 
+var errCannotAdd = admin.ErrCannotAdd
+
 // Probe finds the new server at address.
 func (a discoverAdmin) Probe(ctx context.Context, address string) (any, error) {
 	b, err := discover.Probe(ctx, address)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errPoolInput, err)
+		return nil, fmt.Errorf("%w: %v", errCannotAdd, err)
 	}
 	a.found().Add(b, address, true)
 	s, _ := a.found().Get(b.ID)
@@ -57,19 +59,19 @@ func (a discoverAdmin) Probe(ctx context.Context, address string) (any, error) {
 func (a discoverAdmin) AdoptServers(ctx context.Context, machines []admin.AdoptRequest, as, by string) (any, error) {
 	c := a.in.cluster
 	if len(machines) == 0 {
-		return nil, fmt.Errorf("%w: choose the servers to add", errPoolInput)
+		return nil, fmt.Errorf("%w: choose the servers to add", errCannotAdd)
 	}
 	var found []discover.Seen
 	for _, m := range machines {
 		s, ok := a.found().Get(m.ID)
 		if !ok {
-			return nil, fmt.Errorf("%w: server %s is not listed any more; is it still waiting?", errPoolInput, m.ID)
+			return nil, fmt.Errorf("%w: server %s is not listed any more; is it still waiting?", errCannotAdd, m.ID)
 		}
 		if s.Version != version.Version {
-			return nil, fmt.Errorf("%w: %s runs %s and this cluster %s; run the same version", errPoolInput, s.Name, s.Version, version.Version)
+			return nil, fmt.Errorf("%w: %s runs %s and this cluster %s; run the same version", errCannotAdd, s.Name, s.Version, version.Version)
 		}
 		if discover.NormalizeCode(m.Code) != discover.Code(s.FP) {
-			return nil, fmt.Errorf("%w: the code for %s does not match the one it shows", errPoolInput, s.Name)
+			return nil, &admin.WrongCodeError{Name: s.Name}
 		}
 		found = append(found, s)
 	}
@@ -78,23 +80,23 @@ func (a discoverAdmin) AdoptServers(ctx context.Context, machines []admin.AdoptR
 	switch as {
 	case "witness":
 		if len(found) != 1 {
-			return nil, fmt.Errorf("%w: add one witness at a time", errPoolInput)
+			return nil, fmt.Errorf("%w: add one witness at a time", errCannotAdd)
 		}
 		st, err = c.requestPool(ctx, 1, nil, by, true)
 	case "pool", "":
 		drives := found[0].Drives
 		for _, s := range found {
 			if len(s.Drives) == 0 {
-				return nil, fmt.Errorf("%w: %s offers no drive; start it with --drives, or add it as a witness", errPoolInput, s.Name)
+				return nil, fmt.Errorf("%w: %s offers no drive; start it with --drives, or add it as a witness", errCannotAdd, s.Name)
 			}
 			if !slices.Equal(s.Drives, drives) {
-				return nil, fmt.Errorf("%w: the servers of a pool use the same drive paths (%s has %s, %s has %s)", errPoolInput,
+				return nil, fmt.Errorf("%w: the servers of a pool use the same drive paths (%s has %s, %s has %s)", errCannotAdd,
 					found[0].Name, strings.Join(drives, " "), s.Name, strings.Join(s.Drives, " "))
 			}
 		}
 		st, err = c.requestPool(ctx, len(found), drives, by, false)
 	default:
-		return nil, fmt.Errorf("%w: add as \"pool\" or \"witness\"", errPoolInput)
+		return nil, fmt.Errorf("%w: add as \"pool\" or \"witness\"", errCannotAdd)
 	}
 	if err != nil {
 		return nil, err

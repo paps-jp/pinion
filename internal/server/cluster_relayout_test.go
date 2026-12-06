@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/clusterdir"
@@ -197,12 +198,14 @@ func TestRelayoutOverMachines(t *testing.T) {
 		Pools []struct {
 			Index int    `json:"index"`
 			State string `json:"state"`
+			// The drained pools' disks hold the new pool: keep them.
+			KeepDrives bool `json:"keepDrives"`
 		} `json:"pools"`
 	}
 	if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &pools); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(pools.Pools) != "[{0 decommissioned} {1 decommissioned} {2 active}]" {
+	if fmt.Sprint(pools.Pools) != "[{0 decommissioned true} {1 decommissioned true} {2 active false}]" {
 		t.Fatalf("pools: %+v", pools.Pools)
 	}
 
@@ -341,4 +344,187 @@ func startWitness(t *testing.T, ctx context.Context, dir clusterdir.Dir, ln net.
 		t.Fatal(err)
 	}
 	return w, hs
+}
+
+// After a re-layout, one machine restarted (it runs without the drained
+// pools) and the other did not yet (it still lists them). A new machine
+// joins as a pool meanwhile: it has no pools.json of its own to tell the
+// drained pools from, so the peers name them.
+func TestJoinAfterRelayoutBeforeRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := filepath.ToSlash(t.TempDir())
+	nodes := make([]*tlsNode, 3)
+	for i := range nodes {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		nodes[i] = &tlsNode{ln: ln, url: "https://127.0.0.1:" + port, dir: clusterdir.Dir{Path: filepath.Join(t.TempDir(), fmt.Sprintf("c%d", i+1))}}
+	}
+	nodes[0].url = strings.Replace(nodes[0].url, "127.0.0.1", "localhost", 1)
+	defer func() {
+		for _, nd := range nodes {
+			nd.stop()
+		}
+	}()
+	var pool0 []string
+	for d := 1; d <= 4; d++ {
+		pool0 = append(pool0, nodes[0].url+drivePath(base, 1, d))
+	}
+	if _, err := clusterdir.Init(nodes[0].dir, nodes[0].url, pool0); err != nil {
+		t.Fatal(err)
+	}
+	if err := startTLSNode(t, ctx, nodes[0]); err != nil {
+		t.Fatal(err)
+	}
+	caPEM, _ := os.ReadFile(nodes[0].dir.CAFile())
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(caPEM)
+	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	adm, err := client.New(nodes[0].url, rootUser, rootPass, "us-east-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm.HTTP = hc
+	s3c0 := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(nodes[0].url), UsePathStyle: true, HTTPClient: hc,
+		Credentials: credentials.NewStaticCredentialsProvider(rootUser, rootPass, ""), RetryMaxAttempts: 1})
+	if _, err := s3c0.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("data")}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		if _, err := s3c0.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("data"), Key: aws.String(fmt.Sprintf("k/%d", i)),
+			Body: bytes.NewReader([]byte(fmt.Sprintf("body %d", i)))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join := func(i int) {
+		t.Helper()
+		var opened struct {
+			Request struct {
+				Token string `json:"token"`
+			} `json:"request"`
+		}
+		for deadline := time.Now().Add(30 * time.Second); ; {
+			err := adm.Admin(ctx, http.MethodPost, "/cluster/add", nil, map[string]any{"nodes": 1}, &opened)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("open the pool request: %v", err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		_, port, _ := net.SplitHostPort(nodes[i].ln.Addr().String())
+		var own []string
+		for d := 1; d <= 4; d++ {
+			own = append(own, drivePath(base, i+1, d))
+		}
+		if _, err := clusterdir.JoinPool(ctx, nodes[i].dir, opened.Request.Token, clusterdir.JoinOptions{Port: port, Drives: own}); err != nil {
+			t.Fatal(err)
+		}
+		if err := startTLSNode(t, ctx, nodes[i]); err != nil {
+			t.Fatalf("node %d: %v", i+1, err)
+		}
+		for deadline := time.Now().Add(30 * time.Second); ; {
+			var st struct {
+				Request any `json:"request"`
+			}
+			if err := adm.Admin(ctx, http.MethodGet, "/cluster/add", nil, nil, &st); err == nil && st.Request == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("node %d did not finish joining", i+1)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	join(1)
+
+	// relayout lays the pools out again over every machine and returns how
+	// long it took; no key may fail on the way.
+	relayout := func() time.Duration {
+		t.Helper()
+		start := time.Now()
+		if err := adm.Admin(ctx, http.MethodPost, "/cluster/relayout", nil, map[string]any{}, nil); err != nil {
+			t.Fatalf("start the re-layout: %v", err)
+		}
+		for deadline := time.Now().Add(90 * time.Second); ; {
+			var st struct {
+				Relayout *struct {
+					Phase string `json:"phase"`
+					Error string `json:"error"`
+				} `json:"relayout"`
+			}
+			if err := adm.Admin(ctx, http.MethodGet, "/cluster/relayout", nil, nil, &st); err != nil {
+				t.Fatal(err)
+			}
+			if st.Relayout != nil && st.Relayout.Phase == "done" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("re-layout: %+v", st.Relayout)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		var ps struct {
+			Pools []struct {
+				Index        int `json:"index"`
+				Decommission *struct {
+					LastError string `json:"lastError"`
+				} `json:"decommission"`
+			} `json:"pools"`
+		}
+		if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range ps.Pools {
+			if p.Decommission != nil && p.Decommission.LastError != "" {
+				t.Errorf("pool %d: %s", p.Index, p.Decommission.LastError)
+			}
+		}
+		return time.Since(start)
+	}
+	relayout()
+
+	// The second machine restarts; the first keeps running with the old
+	// list (its sets are numbered with the drained pools still in). A key
+	// written through the second shows through the first.
+	nodes[1].stop()
+	if err := startTLSNode(t, ctx, nodes[1]); err != nil {
+		t.Fatalf("restart node 2: %v", err)
+	}
+	s3c1 := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(nodes[1].url), UsePathStyle: true, HTTPClient: hc,
+		Credentials: credentials.NewStaticCredentialsProvider(rootUser, rootPass, ""), RetryMaxAttempts: 1})
+	if _, err := s3c1.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("data"), Key: aws.String("late"), Body: strings.NewReader("x")}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		out, err := s3c0.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String("data")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(out.Contents, func(o types.Object) bool { return aws.ToString(o.Key) == "late" }) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a key written through the restarted node is not listed through the other: %d keys", len(out.Contents))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	// A third machine joins, and the pools are laid out over the three:
+	// the lock service moves to the three machines on the way.
+	join(2)
+	if d := relayout(); d > 20*time.Second {
+		t.Errorf("the re-layout over three machines took %v", d)
+	}
+	for i := 0; i < 10; i++ {
+		o, err := s3c0.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String("data"), Key: aws.String(fmt.Sprintf("k/%d", i))})
+		if err != nil {
+			t.Fatalf("k/%d: %v", i, err)
+		}
+		o.Body.Close()
+	}
 }

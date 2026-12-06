@@ -344,12 +344,10 @@ func (c *ClusterLayer) holders(ctx context.Context, bucket, key string) []int {
 // settleLocked resolves a key found in several pools, which a move that
 // stopped after its copy leaves. The copy that reads use (where) stays; a
 // copy whose versions it all holds is removed, so that the key changes in
-// one place only and a later move cannot drop what was written since. A copy
-// in a draining pool is removed whatever it holds when the copy read is in
-// a pool taking data: reads and writes have used that one since the copy
-// (a version deleted there is gone). Another copy with versions the read
-// copy lacks stays (the key then refuses to move), rather than guessing
-// which copy is right. The caller holds the key lock.
+// one place only and a later move cannot drop what was written since. A
+// copy with versions the read copy lacks stays (the key then refuses to
+// move), rather than guessing which copy is right. The caller holds the key
+// lock.
 func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) error {
 	if !c.multi() {
 		return nil
@@ -359,7 +357,6 @@ func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) err
 		return nil
 	}
 	keep := c.where(ctx, bucket, key)
-	keepActive := !c.view().pools[keep].draining.Load()
 	kv, err := c.setIn(keep, bucket, key).ListVersions(ctx, bucket, key)
 	if err != nil {
 		return err
@@ -377,12 +374,9 @@ func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) err
 		if err != nil {
 			return err
 		}
-		held := keepActive && c.view().pools[p].draining.Load()
-		if !held {
-			held = true
-			for _, v := range ov {
-				held = held && ids[v.VersionID]
-			}
+		held := len(kv) > 0
+		for _, v := range ov {
+			held = held && ids[v.VersionID]
 		}
 		mv, ok := s.(keyMover)
 		if !held || !ok {
@@ -631,13 +625,16 @@ func (c *ClusterLayer) SettlePool(ctx context.Context, p int) (int, error) {
 	return removed, failed
 }
 
-// drainKey moves one key off pool p (n < 0: it was gone).
+// drainKey moves one key off pool p (n < 0: it was gone). A drain that is
+// stopped (ctx) stops between keys: the key it holds moves to the end, so
+// that a cancel does not leave half a copy in the target pool.
 func (c *ClusterLayer) drainKey(ctx context.Context, p int, bucket, key string) (int64, error) {
 	unlock, err := c.lockKey(ctx, bucket, key)
 	if err != nil {
 		return 0, err
 	}
 	defer unlock()
+	ctx = context.WithoutCancel(ctx)
 	if err := c.settleLocked(ctx, bucket, key); err != nil {
 		return 0, err
 	}

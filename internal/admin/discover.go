@@ -18,6 +18,17 @@ type AdoptRequest struct {
 	Code string `json:"code"`
 }
 
+// ErrCannotAdd is returned when the chosen servers cannot be added (not
+// listed any more, another version, no drives, ...).
+var ErrCannotAdd = errors.New("cannot add")
+
+// WrongCodeError reports a code that is not the one the server shows.
+type WrongCodeError struct{ Name string }
+
+func (e *WrongCodeError) Error() string {
+	return "the code for " + e.Name + " does not match the one it shows"
+}
+
 // Discoverer lists and adds the new servers waiting on the network.
 type Discoverer interface {
 	List(ctx context.Context) (any, error)
@@ -62,8 +73,11 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request, id iam.Identi
 	default:
 		return errf(http.StatusNotFound, "NotFound", "Use GET /cluster/discover, POST /cluster/discover/probe or POST /cluster/discover/adopt.", "no such endpoint")
 	}
+	var wc *WrongCodeError
 	switch {
-	case errors.Is(err, ErrPoolInvalid):
+	case errors.As(err, &wc):
+		return errf(http.StatusBadRequest, "WrongCode", "Enter the 6-digit code the new server shows (docker logs for a container).", "%v", err)
+	case errors.Is(err, ErrCannotAdd), errors.Is(err, ErrPoolInvalid):
 		return errf(http.StatusBadRequest, "CannotAdd", "", "%v", err)
 	case errors.Is(err, ErrPoolConflict):
 		return errf(http.StatusConflict, "CannotAdd", "Cancel the open request for new nodes first (Cluster → Add nodes).", "%v", err)

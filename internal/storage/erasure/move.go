@@ -87,10 +87,14 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 
 	e := d.ecFor(key)
 	dir := objDir(bucketName, key)
+	// Cleaning up and, once the copy is in place, removing the source run
+	// to the end even when ctx is canceled: half a copy or a source left
+	// behind would make the key ambiguous.
+	cctx := context.WithoutCancel(ctx)
 	var moves []move
 	defer func() {
 		for _, mv := range moves {
-			d.removeAll(ctx, mv.src) // no-op once renamed
+			d.removeAll(cctx, mv.src) // no-op once renamed
 		}
 	}()
 	failed := make([]bool, len(d.drives)) // a data write failed on the drive
@@ -156,13 +160,16 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 		}
 	}
 	if _, wq := quorums(e.K, e.M); good < wq {
-		d.restoreMeta(ctx, bucketName, key, dst0.vote, errs)
+		d.restoreMeta(cctx, bucketName, key, dst0.vote, errs)
 		for p, we := range errs {
 			if we == nil {
 				for _, mv := range moves {
-					_ = d.drives[p].Remove(ctx, dir+"/"+mv.dst)
+					_ = d.drives[p].Remove(cctx, dir+"/"+mv.dst)
 				}
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
 		}
 		return 0, storage.ErrWriteQuorum
 	}
@@ -181,7 +188,7 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 	// deletion, and the data now lives in dst).
 	old := st.m.Versions
 	st.m.Versions = nil
-	if err := s.commitMetaLocked(ctx, b, st.m, st.vote); err != nil {
+	if err := s.commitMetaLocked(cctx, b, st.m, st.vote); err != nil {
 		// Both sets hold the key now. The cluster layer settles the copies
 		// before the key changes again: it keeps the copy it reads from
 		// and removes a copy whose versions that one holds.
@@ -193,7 +200,7 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 			files = append(files, p.File)
 		}
 	}
-	s.removeData(ctx, dir, files)
+	s.removeData(cctx, dir, files)
 	return bytes, nil
 }
 
