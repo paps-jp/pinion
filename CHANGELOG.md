@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.18
 
 - Event notification status (`pinion events targets`, /notify/targets) could show an event in the dead-letter queue with fewer failures than it took to get there: it copied the counters before it listed the queues. It now lists them first.
 - Replication: a queued version whose task file could not be read for a moment (on Windows, an antivirus scanner holds a file just written) was removed from the queue as unreadable and never sent; it stayed PENDING. Such a file is now read again, then left for a try 30 seconds later; only a file that is not a task is removed, with a warning. A task that failed is rewritten through a temporary file, so that a crash cannot leave it half written.

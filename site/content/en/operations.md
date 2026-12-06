@@ -427,6 +427,7 @@ A Pinion deployment consists of the following parts; protect each one in its own
 - A single drive also goes to format v5 for good the first time it starts with `PINION_PACK=on`, even with the same build. Try the setting on a copy if you may need older builds.
 - On a cluster, run the same version on every node. Replacing nodes one at a time (a rolling upgrade) is not a documented procedure in this release.
 - From v1.0.0-rc.14, a distributed deployment can add and decommission pools ([Add nodes to a distributed deployment](/distributed/#add-nodes-to-a-distributed-deployment)). `pools.json` then records the drives of each pool, the `adding` state and the lock service's nodes, which v1.0.0-rc.13 and older do not know: once a pool was added or decommissioned, run v1.0.0-rc.14 or later on every node.
+- From v1.0.0-rc.18, the key locks of the erasure sets of pools other than the first have new names, the same on every node (they were numbered by each node and could differ after a decommission or a re-layout). A cluster with several pools excludes concurrent writes to a key only between nodes of the same version: stop the writes, or upgrade every node at once.
 
 ## Bucket quotas
 
