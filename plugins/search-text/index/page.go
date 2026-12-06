@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 package index
 
 import (
@@ -53,8 +55,10 @@ type Page struct {
 	Objects []ObjectMatch
 	// More: objects after the last one may hold the term.
 	More bool
-	// Cursor (relevance order, with More) names the ranking, kept for the
-	// next page for a while (streamIdle).
+	// Cursor (relevance order) names the ranking, kept for a while
+	// (streamIdle): the next page, or one asked again from an earlier
+	// offset (a caller that read ahead), is answered from it. The last
+	// page carries it too.
 	Cursor string
 }
 
@@ -161,15 +165,16 @@ func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (P
 		rs = &rankState{}
 	}
 	pg, err := b.answer(st, sq, o, p, rs)
-	if err == nil && rel && pg.More {
+	if err == nil && rel {
 		pg.Cursor = b.keepStream(key, st, held, *rs).id
 	}
 	return pg, err
 }
 
 // pageStream answers a page from a kept ranking; false when s was dropped
-// meanwhile. A ranking that ends, or fails other than by time, is dropped;
-// one that ran out of time keeps what it ranked for the next try.
+// meanwhile. A ranking that fails other than by time is dropped; one that
+// ran out of time keeps what it ranked for the next try. One that ended is
+// kept too: a caller that read ahead may ask again from an earlier offset.
 func (b *Bucket) pageStream(s *relStream, sq string, o SearchOptions, p PageOptions) (Page, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -181,7 +186,7 @@ func (b *Bucket) pageStream(s *relStream, sq string, o SearchOptions, p PageOpti
 	case errors.Is(err, errClosed):
 		b.dropStream(s)
 		return Page{}, false, nil // answered again on the current index
-	case err == nil && pg.More:
+	case err == nil:
 		pg.Cursor = s.id
 	case !errors.Is(err, ErrTooSlow):
 		b.dropStream(s)

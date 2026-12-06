@@ -102,7 +102,7 @@ func TestHandlerRelevance(t *testing.T) {
 	// The next page, with the cursor of the first and without.
 	for _, cur := range []string{cursor, ""} {
 		r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Sort: "relevance", Verify: true, Limit: 2, Offset: 2, Cursor: cur})
-		if fmt.Sprint(keys(r)) != "[old-body.txt glued.txt]" || r.Truncated || r.Candidates[1].Boundary || r.Cursor != "" {
+		if fmt.Sprint(keys(r)) != "[old-body.txt glued.txt]" || r.Truncated || r.Candidates[1].Boundary || r.Cursor == "" || cur != "" && r.Cursor != cur {
 			t.Fatalf("page 2 (cursor %q): %v, cursor %q", cur, keys(r), r.Cursor)
 		}
 	}

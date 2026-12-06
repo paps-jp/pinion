@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 package index
 
 import (
@@ -44,8 +46,11 @@ func keysOf(pg Page) []string {
 // The pages of a cursor go on with the ranking of the first page: on the
 // index as it was then, though objects were written and removed and
 // segments merged in between, without repeating or skipping an object.
-// The segments a merge replaced are kept until the cursor is done.
+// The segments a merge replaced are kept until the cursor is dropped,
+// which is not on the last page: a caller that read ahead may ask again
+// from an earlier offset.
 func TestSearchPageCursorKeepsItsIndex(t *testing.T) {
+	defer func(idle time.Duration) { streamIdle = idle }(streamIdle)
 	c := &clock{t: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
 	s, b := relBucket(t, c)
 	defer s.Close()
@@ -101,7 +106,7 @@ func TestSearchPageCursorKeepsItsIndex(t *testing.T) {
 		if pg, err = b.SearchPage("請求書", rel, PageOptions{Offset: len(got), Limit: 4, Cursor: cur}); err != nil {
 			t.Fatal(err)
 		}
-		if pg.More && pg.Cursor != cur {
+		if pg.Cursor != cur {
 			t.Fatalf("page %d: cursor %q, want %q", n, pg.Cursor, cur)
 		}
 		got = append(got, keysOf(pg)...)
@@ -112,11 +117,26 @@ func TestSearchPageCursorKeepsItsIndex(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("pages:\n got %v\nwant %v", got, want)
 	}
-	// The last page dropped the cursor and released the old segments.
-	if b.findStream(cur, streamKey(mustQuery(t, "請求書"), "請求書", rel)) != nil {
-		t.Fatal("cursor kept after the last page")
+	// After the last page an earlier page still comes from the first
+	// ranking, though the index changed (here: the second page).
+	if pg, err = b.SearchPage("請求書", rel, PageOptions{Offset: 4, Limit: 4, Cursor: cur}); err != nil || pg.Cursor != cur ||
+		strings.Join(keysOf(pg), ",") != strings.Join(want[4:8], ",") {
+		t.Fatalf("an earlier page after the last: %v %q %v", keysOf(pg), pg.Cursor, err)
 	}
+	for _, p := range old {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("a segment the cursor reads is gone: %v", err)
+		}
+	}
+	// Dropped once not used for streamIdle; the old segments go with it.
+	b.cacheMu.Lock()
+	streamIdle = 20 * time.Millisecond
+	b.streams[cur].timer.Reset(streamIdle)
+	b.cacheMu.Unlock()
 	waitGone(t, old)
+	if hasStream(b, cur) {
+		t.Fatal("cursor kept past its time")
+	}
 
 	// A page asked again from an earlier offset comes from what the cursor
 	// ranked already.

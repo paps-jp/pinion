@@ -137,9 +137,6 @@ func (f *fakeText) Candidates(_ context.Context, q TextQuery) ([]TextMatch, bool
 		i = sort.Search(len(all), func(i int) bool { return all[i].Key > q.After })
 	}
 	end := min(len(all), i+q.Limit)
-	if end == len(all) {
-		cursor = ""
-	}
 	return all[i:end], end < len(all), cursor, nil
 }
 

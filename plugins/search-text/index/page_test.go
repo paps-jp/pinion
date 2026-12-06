@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 package index
 
 import (
@@ -77,14 +79,11 @@ func pagedWith(t *testing.T, b *Bucket, term string, o SearchOptions, limit, per
 			after = om.Docs[0].Key
 		}
 		offset += len(pg.Objects)
-		if !pg.More {
-			if pg.Cursor != "" {
-				t.Fatalf("%s page %d: a cursor on the last page", term, n)
-			}
-			return out
-		}
 		if o.Relevance != (pg.Cursor != "") {
 			t.Fatalf("%s page %d: cursor %q in relevance order %v", term, n, pg.Cursor, o.Relevance)
+		}
+		if !pg.More {
+			return out
 		}
 		if cursor {
 			cur = pg.Cursor
