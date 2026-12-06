@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.17
 
 - A server waiting to be added announces itself from every network interface, by multicast and by broadcast on the interface's network. It sent multicast by the default route only, which on Windows with Hyper-V, WSL or a VPN is a virtual adapter, and multicast is filtered on some networks; the cluster's listener takes both. The waiting server prints its addresses for Find by address and that TCP 9000 must be let in; the Console says which ports to open.
 - Tiering: a version written after a Transition that stopped half way was lost at the next Transition. A move that stops after its copy leaves the key in both pools; reads and writes kept using the standard copy, and the next Transition found the key in the cold pool and removed the standard copy without comparing them, with the versions written since (a version deleted since came back the same way). Before a key changes (write, delete, tags, multipart completion, Transition, decommission), the copies are now settled under the key lock: the copy reads use stays, and a copy whose versions it all holds is removed. Copies that differ both ways (left by rc.16) stay as they are and the key refuses to move, with an error naming the pools.

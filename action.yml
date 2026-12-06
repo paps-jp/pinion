@@ -10,7 +10,7 @@ inputs:
     default: ghcr.io/paps-jp/pinion
   version:
     description: Image tag.
-    default: v1.0.0-rc.16
+    default: v1.0.0-rc.17
   port:
     description: Host port for the S3 API.
     default: "9000"
