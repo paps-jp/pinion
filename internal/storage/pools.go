@@ -345,8 +345,11 @@ func (c *ClusterLayer) holders(ctx context.Context, bucket, key string) []int {
 // stopped after its copy leaves. The copy that reads use (where) stays; a
 // copy whose versions it all holds is removed, so that the key changes in
 // one place only and a later move cannot drop what was written since. A copy
-// with versions the read copy lacks stays (the key then refuses to move),
-// rather than guessing which copy is right. The caller holds the key lock.
+// in a draining pool is removed whatever it holds when the copy read is in
+// a pool taking data: reads and writes have used that one since the copy
+// (a version deleted there is gone). Another copy with versions the read
+// copy lacks stays (the key then refuses to move), rather than guessing
+// which copy is right. The caller holds the key lock.
 func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) error {
 	if !c.multi() {
 		return nil
@@ -356,6 +359,7 @@ func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) err
 		return nil
 	}
 	keep := c.where(ctx, bucket, key)
+	keepActive := !c.view().pools[keep].draining.Load()
 	kv, err := c.setIn(keep, bucket, key).ListVersions(ctx, bucket, key)
 	if err != nil {
 		return err
@@ -373,9 +377,12 @@ func (c *ClusterLayer) settleLocked(ctx context.Context, bucket, key string) err
 		if err != nil {
 			return err
 		}
-		held := true
-		for _, v := range ov {
-			held = held && ids[v.VersionID]
+		held := keepActive && c.view().pools[p].draining.Load()
+		if !held {
+			held = true
+			for _, v := range ov {
+				held = held && ids[v.VersionID]
+			}
 		}
 		mv, ok := s.(keyMover)
 		if !held || !ok {
@@ -565,6 +572,63 @@ func (c *ClusterLayer) drainPass(ctx context.Context, p int, pr *DrainProgress, 
 		}
 	}
 	return found, save(true)
+}
+
+// SettlePool settles every key of the pool at position p that another pool
+// holds too (settleLocked), before a canceled decommission makes the pool
+// take data again: while it drains, a copy left in it by an interrupted move
+// is stale and reads skip it, but once it takes data, reads would choose
+// between the copies by position. It returns how many copies it removed,
+// and an error naming a key it could not settle.
+func (c *ClusterLayer) SettlePool(ctx context.Context, p int) (int, error) {
+	if !c.multi() {
+		return 0, nil
+	}
+	if !c.view().pools[p].draining.Load() {
+		return 0, fmt.Errorf("pool %d is not being decommissioned", c.view().pools[p].id)
+	}
+	bs, err := c.view().sets[0].ListBuckets(ctx)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	var failed error
+	for _, b := range bs {
+		for _, s := range c.view().pools[p].sets {
+			it := &setIter{b: s, bucket: b.Name, includeDeleted: true}
+			for {
+				if err := ctx.Err(); err != nil {
+					return removed, err
+				}
+				o, err := it.peek(ctx)
+				if err != nil {
+					return removed, err
+				}
+				if o == nil {
+					break
+				}
+				it.pos++
+				if len(c.holders(ctx, b.Name, o.Key)) < 2 {
+					continue
+				}
+				unlock, err := c.lockKey(ctx, b.Name, o.Key)
+				if err != nil {
+					return removed, err
+				}
+				err = c.settleLocked(ctx, b.Name, o.Key)
+				if err == nil && !has(ctx, c.setIn(p, b.Name, o.Key), b.Name, o.Key) {
+					removed++
+				} else if err == nil && len(c.holders(ctx, b.Name, o.Key)) > 1 {
+					err = fmt.Errorf("its copies in pool %d and another pool differ", c.view().pools[p].id)
+				}
+				unlock()
+				if err != nil && failed == nil {
+					failed = fmt.Errorf("%s/%s: %w", b.Name, o.Key, err)
+				}
+			}
+		}
+	}
+	return removed, failed
 }
 
 // drainKey moves one key off pool p (n < 0: it was gone).

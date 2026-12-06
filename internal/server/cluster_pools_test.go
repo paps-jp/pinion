@@ -483,8 +483,38 @@ func TestDistributedDecommission(t *testing.T) {
 	// Decommission pool 0 through a node of pool 1 (forwarded to the
 	// metadata leader).
 	adm, _ := client.New(nodes[2].url, rootUser, rootPass, "us-east-1")
+	var ps struct {
+		Pools []struct {
+			Index   int    `json:"index"`
+			State   string `json:"state"`
+			Objects int64  `json:"objects"`
+		} `json:"pools"`
+	}
+	// Started and canceled at once, the pool takes data again (the keys it
+	// shares with another pool settled first); then it starts for good.
 	if err := adm.Admin(ctx, http.MethodPost, "/pools/0/decommission", nil, nil, nil); err != nil {
 		t.Fatalf("decommission: %v", err)
+	}
+	if err := adm.Admin(ctx, http.MethodPost, "/pools/0/cancel", nil, nil, nil); err == nil {
+		canceled := time.Now()
+		for deadline := time.Now().Add(20 * time.Second); ; { // the other nodes learn it shortly
+			if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
+				t.Fatal(err)
+			}
+			if ps.Pools[0].State == "active" {
+				t.Logf("the cancel reached node 3 in %v", time.Since(canceled).Round(time.Millisecond))
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("pool 0 after the cancel: %+v", ps.Pools)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if err := adm.Admin(ctx, http.MethodPost, "/pools/0/decommission", nil, nil, nil); err != nil {
+			t.Fatalf("decommission again: %v", err)
+		}
+	} else if !strings.Contains(err.Error(), "not being decommissioned") {
+		t.Fatalf("cancel: %v", err) // (the drain may have finished already)
 	}
 	// Writes go on meanwhile.
 	for i := 30; i < 40; i++ {
@@ -492,13 +522,6 @@ func TestDistributedDecommission(t *testing.T) {
 			Key: aws.String(fmt.Sprintf("k/%d", i)), Body: bytes.NewReader(body(i))}); err != nil {
 			t.Fatalf("put during the decommission: %v", err)
 		}
-	}
-	var ps struct {
-		Pools []struct {
-			Index   int    `json:"index"`
-			State   string `json:"state"`
-			Objects int64  `json:"objects"`
-		} `json:"pools"`
 	}
 	for deadline := time.Now().Add(90 * time.Second); ; {
 		if err := adm.Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {

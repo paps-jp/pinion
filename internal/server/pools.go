@@ -616,17 +616,40 @@ func (m *poolManager) mutate(ctx context.Context, drives []drive.Drive, fn func(
 }
 
 // Cancel stops a decommission: the pool takes new data again (the keys
-// moved stay where they are).
+// moved stay where they are). Before it does, the keys an interrupted move
+// left both in the pool and in another one are settled, so that reads keep
+// the copy they used; when that fails, the decommission goes on.
 func (m *poolManager) Cancel(ctx context.Context, index int) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	e := m.reg.Entry(index)
 	if e == nil || e.State != erasure.PoolDecommissioning {
+		m.mu.Unlock()
 		return fmt.Errorf("%w: pool %d is not being decommissioned", errPoolState, index)
 	}
+	stopped := false
 	if c := m.cancel[index]; c != nil {
 		c()
 		delete(m.cancel, index)
+		stopped = true
+	}
+	m.mu.Unlock()
+	if p := m.position(index); p >= 0 {
+		n, err := m.layer.SettlePool(ctx, p)
+		if n > 0 {
+			m.log.Info("removed copies left by interrupted moves", "pool", index, "keys", n)
+		}
+		if err != nil {
+			if stopped {
+				m.run(index)
+			}
+			return fmt.Errorf("%w: cannot cancel the decommission of pool %d yet: %v; it goes on", errPoolState, index, err)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e = m.reg.Entry(index)
+	if e == nil || e.State != erasure.PoolDecommissioning {
+		return fmt.Errorf("%w: pool %d is not being decommissioned", errPoolState, index)
 	}
 	e.State = erasure.PoolActive
 	if p := m.position(index); p >= 0 {

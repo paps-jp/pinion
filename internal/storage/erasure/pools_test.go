@@ -290,6 +290,75 @@ func TestPoolsListingDedup(t *testing.T) {
 	}
 }
 
+// A move off a draining pool stops after its copy, and the copy that reads
+// use changes afterwards. Canceling the decommission settles such keys
+// first, so that reads do not switch to the stale copy in the pool.
+func TestCanceledDecommissionSettles(t *testing.T) {
+	ctx := context.Background()
+	c, sets := twoPools(t)
+	if err := c.MakeBucket(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UpdateBucketConfig(ctx, "b", func(cfg *storage.BucketConfig) error {
+		cfg.Versioning = storage.VersioningEnabled
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var v1 string
+	for _, body := range []string{"k1", "k2"} {
+		info, err := sets[0].PutObject(ctx, "b", "k", bytes.NewReader([]byte(body)), storage.PutOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v1 == "" {
+			v1 = info.VersionID
+		}
+	}
+	c.SetDraining(0, true)
+	// A write moves the key off the draining pool; the move stops after
+	// the copy, as a crash would.
+	stop := fmt.Errorf("stopped after the copy")
+	testAfterCopy = func() error { return stop }
+	_, err := c.PutObject(ctx, "b", "k", bytes.NewReader([]byte("k3")), storage.PutOptions{})
+	testAfterCopy = nil
+	if err == nil || !strings.Contains(err.Error(), stop.Error()) {
+		t.Fatalf("interrupted move: %v", err)
+	}
+	// A server without the settling check deleted a version from the copy
+	// reads use (the pool taking data).
+	if _, err := sets[1].DeleteObject(ctx, "b", "k", storage.DeleteOptions{VersionID: v1}); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		vs, err := c.ListVersions(ctx, "b", "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(vs)
+	}
+	if count() != 1 {
+		t.Fatal("reads do not use the copy in the pool taking data")
+	}
+	// Without settling, canceling brings the deleted version back.
+	c.SetDraining(0, false)
+	if count() != 2 {
+		t.Fatal("the stale copy was not read after the cancel (test setup)")
+	}
+	c.SetDraining(0, true)
+	n, err := c.SettlePool(ctx, 0)
+	if err != nil || n != 1 {
+		t.Fatalf("settle: %d %v", n, err)
+	}
+	if sets[0].Contains("b", "k") {
+		t.Fatal("the stale copy is still in the draining pool")
+	}
+	c.SetDraining(0, false)
+	if vs, _ := c.ListVersions(ctx, "b", "k"); len(vs) != 1 || vs[0].VersionID == v1 {
+		t.Fatalf("versions after the cancel: %+v", vs)
+	}
+}
+
 // Writers keep changing keys while the pool drains: no write is lost and
 // no key stays behind.
 func TestPoolsDrainUnderWrites(t *testing.T) {
