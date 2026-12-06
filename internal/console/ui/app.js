@@ -49,7 +49,7 @@ const I18N = {
     "prot.l2": "複数ノードの EC", "prot.l2.d": "ディスクとノードの故障に耐えます。",
     "prot.l3": "+ ゴミ箱 + 別拠点へのレプリケーション", "prot.l3.d": "誤削除と拠点の障害からも守ります。",
     "prot.l4": "+ 書き換えできないコピー（Object Lock）", "prot.l4.d": "ランサムウェアからも守ります（3-2-1 ルール）。",
-    "prot.trashOff": "{name}：ゴミ箱を有効にする", "prot.offsite": "別の S3 へ自動で写す：下の「レプリケーションの送り先」で送り先を登録し、各バケットの「設定」で有効にします",
+    "prot.trashOff": "{name}：ゴミ箱を有効にする", "prot.offsite": "別のサーバーへ自動で写す：別の Pinion なら上の「バックアップを設定」で受け取りコードを入れるだけです。ほかの S3 なら、下の「レプリケーションの送り先」で送り先を登録し、各バケットの「設定」で有効にします",
     "prot.backupCfg": "IAM とバケットの設定をバックアップする：下の「設定のバックアップ」からダウンロードします",
     "prot.buckets": "バケットごとの状態", "prot.enable7": "7 日で有効にする",
     "drives.title": "ドライブ", "drives.online": "稼働中", "drives.offline": "停止", "drives.free": "空き",
@@ -155,6 +155,39 @@ const I18N = {
     "rep.insecure": "TLS の証明書を確かめない（試すときだけ）", "rep.dest": "送り先", "rep.queued": "待ち", "rep.completed": "完了", "rep.failed": "失敗", "rep.lag": "遅れ",
     "rep.none": "送り先はまだありません。", "rep.confirmDelete": "送り先 {name} の登録を消しますか？これを使うバケットのレプリケーションは止まります。",
     "rep.resyncLine": "{b} の再送：{s}、{n} 個のキーを確認、{q} 個のバージョンを送る準備", "rep.state.running": "実行中", "rep.state.finished": "完了", "rep.state.stopped": "停止", "rep.state.failed": "失敗",
+    "pair.title": "サーバー間のバックアップ", "pair.desc": "別の Pinion にバケットのバックアップを送ります。送り先で受け取りコードを出し、ここで入れるだけです。ユーザー、鍵、受け取り用のバケットは自動で作られます。",
+    "pair.setup": "バックアップを設定", "pair.receive": "バックアップを受け取る", "pair.none": "まだありません。",
+    "pair.sendingTo": "{name} に送っています", "pair.receivingFrom": "{name} から受け取っています",
+    "pair.code": "受け取りコード", "pair.address": "アドレス",
+    "pair.codeHint": "送り先の「バックアップを受け取る」に出る 16 文字です。「まとめてコピー」した 1 行をそのまま貼ってもかまいません。",
+    "pair.addressHint": "同じネットワークで見つからないときだけ入れます（例：http://192.168.1.20:9000）。",
+    "pair.setupDesc": "送り先のサーバーの管理画面で「保護」→「バックアップを受け取る」を押し、出たコードを入れてください。",
+    "pair.next": "次へ", "pair.start": "始める", "pair.dest": "送り先：{name}",
+    "pair.pinned": "送り先の証明書をこのサーバーに記録し、毎回確かめます（自己署名の証明書でも安全に送れます）。",
+    "pair.plain": "送り先は HTTP です。鍵は暗号化して受け取りますが、データは暗号化されずにネットワークを流れます。",
+    "pair.buckets": "送るバケット", "pair.future": "あとで作るバケットも送る", "pair.deletes": "削除も送り先に反映する",
+    "pair.deletesHint": "切のままなら、ここでオブジェクトを消しても送り先には残ります。誤って消したときや、ランサムウェアへの備えになります。",
+    "pair.versioning": "送るバケットと受け取り用のバケットでは、バージョン管理を有効にします。上書きや削除の前の版が残るため、使う容量が増えます。",
+    "pair.noneChosen": "バケットを 1 つ以上選んでください。", "pair.startedSend": "{name} へのバックアップを始めました",
+    "pair.receiveTitle": "バックアップを受け取る", "pair.receiveDesc": "送り元のサーバーの管理画面で「保護」→「バックアップを設定」を押し、このコードを入れてください。",
+    "pair.once": "15 分間、1 回だけ使えます。残り {t}", "pair.copyAll": "まとめてコピー", "pair.otherAddr": "ほかのアドレス",
+    "pair.waiting": "送り元からの接続を待っています…", "pair.started": "{name} から受け取り始めました。",
+    "pair.expired": "コードは使えなくなりました（期限切れ、または間違いが続いたため）。もう一度「バックアップを受け取る」を押してください。",
+    "pair.state.waiting": "準備中", "pair.state.copying": "初回コピー中（{n} 件を確認）", "pair.state.sending": "送信中（残り {q} 件）",
+    "pair.state.failing": "送れていません", "pair.state.ok": "最新です", "pair.sent": "{n} 件を送りました",
+    "pair.addBuckets": "バケットを追加", "pair.stop": "やめる", "pair.noMore": "追加できるバケットはありません。",
+    "pair.confirmStop": "{name} へのバックアップをやめますか？送り先にあるバックアップは残ります。",
+    "pair.stopReceiving": "受け取りをやめる", "pair.confirmStopReceiving": "{name} からの受け取りをやめますか？送り元の鍵は使えなくなります。受け取ったデータは残ります。",
+    "pair.forget": "一覧から消す", "pair.stoppedHere": "受け取りをやめました", "pair.stoppedSender": "送り元がやめました",
+    "pair.last": "最後に受け取った時刻：{t}", "pair.lastNone": "まだ受け取っていません（サーバーを再起動したあとは、次に受け取るまで表示されません）",
+    "pair.deletesOn": "削除も反映", "pair.badge": "バックアップ（{name}）",
+    "pair.why.denied": "送り先が受け取りをやめたか、鍵が無効です。", "pair.why.unreachable": "送り先につながりません。電源、ネットワーク、ポートを確かめてください。",
+    "pair.why.cert": "送り先の証明書が変わりました。バックアップを設定し直してください。", "pair.why.bucket": "送り先にバケットがありません。",
+    "pair.err.BadCode": "コードが違うか、期限が切れています。送り先で新しいコードを出してください。",
+    "pair.err.NotFound": "このネットワークで、このコードを出しているサーバーが見つかりません。送り先のアドレスも入れてください。",
+    "pair.err.Unreachable": "送り先につながりません。アドレスと S3 のポート（ふつうは 9000）を確かめてください。",
+    "pair.err.Certificate": "送り先の証明書が、送り先が名乗るものと違います。間に別の機器が入っているおそれがあります。",
+    "pair.err.Refused": "送り先が断りました：", "pair.err.Stopped": "送り先が受け取りをやめています。",
     "bak.title": "設定のバックアップ", "bak.desc": "IAM（ユーザー、グループ、ポリシー、アクセスキー）と、すべてのバケットの設定を、パスフレーズで暗号化したファイルとしてダウンロードします。オブジェクトのデータは含みません。",
     "bak.pass": "パスフレーズ（12 文字以上）", "bak.passHint": "パスフレーズは保存しません。忘れると復元できないので、別の場所に控えてください。",
     "bak.download": "ダウンロード", "bak.downloaded": "バックアップをダウンロードしました", "bak.short": "パスフレーズは 12 文字以上にしてください",
@@ -297,7 +330,7 @@ const I18N = {
     "prot.l2": "Erasure coding across nodes", "prot.l2.d": "Survives disk and node failures.",
     "prot.l3": "+ trash + offsite replication", "prot.l3.d": "Also protects against mistakes and site outages.",
     "prot.l4": "+ immutable copy (Object Lock)", "prot.l4.d": "Also protects against ransomware (3-2-1 rule).",
-    "prot.trashOff": "{name}: enable the trash", "prot.offsite": "Replicate to another S3 automatically: register a destination under Replication destinations below, then turn it on in a bucket's Settings",
+    "prot.trashOff": "{name}: enable the trash", "prot.offsite": "Copy to another server automatically: to another Pinion, press Set up a backup above and enter its receiving code; to another S3, register a destination under Replication destinations below, then turn it on in a bucket's Settings",
     "prot.backupCfg": "Back up IAM and the bucket settings: download a backup under Configuration backup below",
     "prot.buckets": "Buckets", "prot.enable7": "Enable (7 days)",
     "drives.title": "Drives", "drives.online": "online", "drives.offline": "offline", "drives.free": "free",
@@ -403,6 +436,39 @@ const I18N = {
     "rep.insecure": "Do not verify the TLS certificate (for tests only)", "rep.dest": "Destination", "rep.queued": "Queued", "rep.completed": "Done", "rep.failed": "Failed", "rep.lag": "Lag",
     "rep.none": "No destinations yet.", "rep.confirmDelete": "Remove destination {name}? Buckets replicating to it stop replicating.",
     "rep.resyncLine": "Resync of {b}: {s}, {n} key(s) looked at, {q} version(s) queued", "rep.state.running": "running", "rep.state.finished": "finished", "rep.state.stopped": "stopped", "rep.state.failed": "failed",
+    "pair.title": "Backups between servers", "pair.desc": "Send backups of buckets to another Pinion. Show a receiving code on that server and enter it here: the user, the keys and the receiving buckets are created for you.",
+    "pair.setup": "Set up a backup", "pair.receive": "Receive backups", "pair.none": "None yet.",
+    "pair.sendingTo": "Sending to {name}", "pair.receivingFrom": "Receiving from {name}",
+    "pair.code": "Receiving code", "pair.address": "Address",
+    "pair.codeHint": "The 16 characters shown by Receive backups on the other server. You can paste the line copied with Copy all.",
+    "pair.addressHint": "Only needed when the server is not found on this network (for example http://192.168.1.20:9000).",
+    "pair.setupDesc": "On the server that keeps the backups, open Protection and press Receive backups, then enter the code it shows.",
+    "pair.next": "Next", "pair.start": "Start", "pair.dest": "Destination: {name}",
+    "pair.pinned": "This server records the destination's certificate and checks it every time (safe with a self-signed certificate).",
+    "pair.plain": "The destination uses HTTP: the keys arrive encrypted, but the data crosses the network unencrypted.",
+    "pair.buckets": "Buckets to send", "pair.future": "Also send buckets created later", "pair.deletes": "Also apply deletions to the backup",
+    "pair.deletesHint": "Left off, an object deleted here stays in the backup: a safeguard against mistakes and ransomware.",
+    "pair.versioning": "Versioning is turned on for the buckets sent and the receiving buckets: versions before an overwrite or a deletion are kept, so they use more space.",
+    "pair.noneChosen": "Choose at least one bucket.", "pair.startedSend": "Backups to {name} started",
+    "pair.receiveTitle": "Receive backups", "pair.receiveDesc": "On the server whose buckets are backed up, open Protection, press Set up a backup and enter this code.",
+    "pair.once": "Valid for 15 minutes, once. {t} left", "pair.copyAll": "Copy all", "pair.otherAddr": "Other addresses",
+    "pair.waiting": "Waiting for the other server…", "pair.started": "Receiving backups from {name}.",
+    "pair.expired": "The code can no longer be used (it expired, or too many wrong attempts). Press Receive backups again.",
+    "pair.state.waiting": "Setting up", "pair.state.copying": "First copy ({n} checked)", "pair.state.sending": "Sending ({q} left)",
+    "pair.state.failing": "Not sent", "pair.state.ok": "Up to date", "pair.sent": "{n} sent",
+    "pair.addBuckets": "Add buckets", "pair.stop": "Stop", "pair.noMore": "No other bucket can be added.",
+    "pair.confirmStop": "Stop the backups to {name}? The backups already there stay.",
+    "pair.stopReceiving": "Stop receiving", "pair.confirmStopReceiving": "Stop receiving from {name}? Its keys stop working. The data received stays.",
+    "pair.forget": "Remove from the list", "pair.stoppedHere": "Receiving stopped", "pair.stoppedSender": "The sender stopped",
+    "pair.last": "Last received: {t}", "pair.lastNone": "Nothing received yet (after a restart, shown again once something arrives)",
+    "pair.deletesOn": "deletions applied", "pair.badge": "backup ({name})",
+    "pair.why.denied": "The destination stopped receiving, or the keys are no longer valid.", "pair.why.unreachable": "The destination cannot be reached: check its power, the network and the port.",
+    "pair.why.cert": "The destination's certificate changed: set the backup up again.", "pair.why.bucket": "The bucket is missing on the destination.",
+    "pair.err.BadCode": "The code is wrong or expired: show a new one on the destination.",
+    "pair.err.NotFound": "No server on this network shows this code: enter the destination's address too.",
+    "pair.err.Unreachable": "The destination cannot be reached: check the address and its S3 port (usually 9000).",
+    "pair.err.Certificate": "The destination's certificate is not the one it states: something between the servers may be answering in its place.",
+    "pair.err.Refused": "The destination refused: ", "pair.err.Stopped": "The destination no longer receives backups from this server.",
     "bak.title": "Configuration backup", "bak.desc": "Download IAM (users, groups, policies, access keys) and the settings of every bucket as a file encrypted with a passphrase. Object data is not included.",
     "bak.pass": "Passphrase (12+ characters)", "bak.passHint": "The passphrase is not stored. Without it the backup cannot be restored, so keep it somewhere else.",
     "bak.download": "Download", "bak.downloaded": "Backup downloaded", "bak.short": "Use a passphrase of at least 12 characters",
@@ -1202,6 +1268,7 @@ async function viewProtection(main) {
   main.append(h("section", { class: "panel" }, h("h1", {}, t("prot.title")),
     h("p", {}, h("strong", {}, t("prot.current", { n: level })), " ", allTrash ? h("span", { class: "badge on" }, t("trash.title") + " ✓") : ""),
     info.server && info.server.protection ? h("p", { class: "muted" }, info.server.protection) : "", levels));
+  if (me && me.admin) await backupLinks(main);
   const srv = info.server || {};
   if (srv.driveStatus && srv.driveStatus.length) {
     const tbody = h("tbody");
@@ -1694,7 +1761,7 @@ async function replicationTargets(main) {
     targets.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("rep.id")), h("th", {}, t("rep.dest")), h("th", { class: "num" }, t("rep.queued")),
       h("th", { class: "num hide-sm" }, t("rep.completed")), h("th", { class: "num hide-sm" }, t("rep.failed")), h("th", { class: "num" }, t("rep.lag")), h("th", {}))),
     h("tbody", {}, targets.map((x) => h("tr", {},
-      h("td", { class: "mono" }, x.id),
+      h("td", { class: "mono" }, x.id, x.link ? h("div", {}, h("span", { class: "badge" }, t("pair.badge", { name: x.peer || "" }))) : ""),
       h("td", {}, h("div", { class: "mono break" }, x.endpoint + "/" + x.bucket), x.lastError ? h("div", { class: "error small" }, x.lastError) : ""),
       h("td", { class: "num" }, String(x.queued || 0)), h("td", { class: "num hide-sm" }, String(x.completed || 0)),
       h("td", { class: "num hide-sm" }, String(x.failed || 0)), h("td", { class: "num" }, x.queued ? lag(x.oldestSeconds || 0) : "—"),
@@ -1702,6 +1769,205 @@ async function replicationTargets(main) {
         act(() => adm("DELETE", "/replication/targets/" + enc(x.id)), t("objects.deleted")) }, t("delete"))))))) : h("p", { class: "muted" }, t("rep.none")),
     (st.resyncs || []).length ? h("ul", { class: "small" }, st.resyncs.map((r) => h("li", {}, t("rep.resyncLine", { b: r.bucket, s: I18N.en["rep.state." + r.state] ? t("rep.state." + r.state) : r.state, n: r.scanned || 0, q: r.queued || 0 })))) : "",
     h("div", { class: "row" }, btn("plus", t("rep.add"), { class: "ghost", onclick: editor }))));
+}
+
+// pairErr turns an error of the backup setup into words (the server's codes).
+function pairErr(e) {
+  if (!e || !e.code || !I18N.en["pair.err." + e.code]) return e;
+  const msg = e.code === "Refused" ? t("pair.err.Refused") + e.message : t("pair.err." + e.code);
+  return new Error(msg);
+}
+
+// pairWhy explains the last error of a bucket that is not sent.
+function pairWhy(msg) {
+  if (!msg) return "";
+  if (/AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|\b403\b/.test(msg)) return t("pair.why.denied");
+  if (/certificate/i.test(msg)) return t("pair.why.cert");
+  if (/NoSuchBucket/.test(msg)) return t("pair.why.bucket");
+  if (/refused|no such host|timeout|timed out|unreachable|EOF|reset by peer|no route/i.test(msg)) return t("pair.why.unreachable");
+  return msg;
+}
+
+// pairState describes a bucket of a backup link.
+function pairState(b) {
+  const badge = { ok: "on", copying: "", sending: "", waiting: "", failing: "danger" }[b.state];
+  let label = t("pair.state." + b.state, { n: (b.resync && b.resync.scanned) || 0, q: b.queued || 0 });
+  if (!I18N.en["pair.state." + b.state]) label = b.state;
+  const why = b.state === "failing" ? pairWhy(b.lastError) : b.state === "waiting" ? pairWhy(b.pending) : "";
+  return [h("span", { class: "badge " + (badge || ""), title: b.lastError || b.pending || "" }, label),
+    why ? h("div", { class: "error small" }, why) : "",
+    b.completed ? h("div", { class: "muted small" }, t("pair.sent", { n: b.completed })) : ""];
+}
+
+// backupLinks shows the backups between Pinion servers set up by code: the
+// servers this one sends to and the ones that send here.
+async function backupLinks(main) {
+  let send, recv;
+  try { [send, recv] = await Promise.all([adm("GET", "/backup/links"), adm("GET", "/backup/receive")]); } catch (e) { return; }
+  const panel = h("section", { class: "panel" });
+  main.append(panel);
+  const receivingBuckets = (r) => new Set((r.links || []).flatMap((l) => (l.buckets || []).map((b) => b.bucket)));
+  const draw = () => {
+    const out = [h("h2", {}, t("pair.title")), h("p", { class: "muted" }, t("pair.desc")),
+      h("div", { class: "row" }, btn("plus", t("pair.setup"), { onclick: () => pairWizard(receivingBuckets(recv)) }),
+        btn("download", t("pair.receive"), { class: "ghost", onclick: () => receiveDialog() }))];
+    for (const l of send.links || []) {
+      out.push(h("h3", {}, t("pair.sendingTo", { name: l.peer })),
+        h("p", { class: "muted small" }, h("span", { class: "mono" }, l.endpoint),
+          l.pinned ? " · 🔒" : "", l.deletes ? " · " + t("pair.deletesOn") : ""),
+        h("table", {}, h("tbody", {}, (l.buckets || []).map((b) => h("tr", {},
+          h("td", { class: "mono" }, b.source + (b.bucket ? " → " + b.bucket : "")),
+          h("td", {}, pairState(b)))))),
+        h("div", { class: "row" },
+          h("button", { class: "ghost", onclick: () => addPairBuckets(l, receivingBuckets(recv)) }, t("pair.addBuckets")),
+          h("button", { class: "danger", onclick: () => confirm(t("pair.confirmStop", { name: l.peer })) &&
+            act(() => adm("DELETE", "/backup/links/" + enc(l.id))) }, t("pair.stop"))));
+    }
+    for (const l of recv.links || []) {
+      const stopped = l.stopped === "here" ? t("pair.stoppedHere") : l.stopped === "sender" ? t("pair.stoppedSender") : "";
+      out.push(h("h3", {}, t("pair.receivingFrom", { name: l.source }), stopped ? " " : "", stopped ? h("span", { class: "badge" }, stopped) : ""),
+        h("p", { class: "muted small" }, l.from ? h("span", { class: "mono" }, l.from) : "", l.from ? " · " : "",
+          l.lastReceived ? t("pair.last", { t: fmtDate(l.lastReceived) }) : t("pair.lastNone")),
+        h("ul", { class: "small" }, (l.buckets || []).map((b) => h("li", { class: "mono" }, b.source + " → ", h("a", { href: "#/buckets/" + enc(b.bucket) }, b.bucket)))),
+        h("div", { class: "row" }, l.stopped
+          ? h("button", { class: "ghost", onclick: () => act(() => adm("DELETE", "/backup/receive/" + enc(l.id) + "?forget=1")) }, t("pair.forget"))
+          : h("button", { class: "danger", onclick: () => confirm(t("pair.confirmStopReceiving", { name: l.source })) &&
+            act(() => adm("DELETE", "/backup/receive/" + enc(l.id))) }, t("pair.stopReceiving"))));
+    }
+    if (!(send.links || []).length && !(recv.links || []).length) out.push(h("p", { class: "muted" }, t("pair.none")));
+    panel.replaceChildren(...out);
+  };
+  draw();
+  const refresh = async () => {
+    if (!panel.isConnected) return;
+    if (!document.querySelector("dialog[open]")) {
+      try { [send, recv] = await Promise.all([adm("GET", "/backup/links"), adm("GET", "/backup/receive")]); draw(); } catch (e) { /* keep the last state */ }
+    }
+    setTimeout(refresh, 5000);
+  };
+  setTimeout(refresh, 5000);
+}
+
+// receiveDialog shows a receiving code until a server uses it.
+async function receiveDialog() {
+  let before, v;
+  try {
+    before = await adm("GET", "/backup/receive");
+    v = await adm("POST", "/backup/receive/code");
+  } catch (e) { showErr(e); return; }
+  const known = new Set((before.links || []).map((l) => l.id));
+  const host = location.hostname;
+  const loopback = !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  const addr = loopback ? ((v.urls || [])[0] || "") : v.scheme + "://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + v.port;
+  const line = (addr ? addr + " " : "") + v.code;
+  const left = h("span");
+  const status = h("p", { class: "notice" }, t("pair.waiting"));
+  const copy = h("button", { type: "button", onclick: async () => {
+    try { await navigator.clipboard.writeText(line); toast(t("iam.copied")); } catch (e) { toast(t("iam.copyFailed"), true); }
+  } }, t("pair.copyAll"));
+  const row = (k, val) => h("tr", {}, h("th", {}, k), h("td", { class: "mono break" }, val));
+  const others = (v.urls || []).filter((u) => u !== addr);
+  const dlg = modal(t("pair.receiveTitle"), [h("p", {}, t("pair.receiveDesc")),
+    h("table", { class: "kv" }, h("tbody", {}, row(t("pair.code"), h("strong", { class: "pair-code" }, v.code)), addr ? row(t("pair.address"), addr) : "")),
+    h("p", { class: "hint" }, left), h("div", { class: "row" }, copy),
+    others.length ? h("details", {}, h("summary", {}, t("pair.otherAddr")), h("ul", { class: "small" }, others.map((u) => h("li", { class: "mono" }, u)))) : "",
+    status]);
+  let done = false;
+  const expires = new Date(v.expires).getTime();
+  const tick = () => {
+    const s = Math.max(0, Math.round((expires - Date.now()) / 1000));
+    left.textContent = t("pair.once", { t: Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") });
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  const poll = async () => {
+    if (done || !dlg.isConnected) return;
+    try {
+      const r = await adm("GET", "/backup/receive");
+      const l = (r.links || []).find((x) => !known.has(x.id));
+      if (l) {
+        done = true;
+        clearInterval(timer);
+        left.textContent = "";
+        status.textContent = t("pair.started", { name: l.source });
+        status.className = "notice ok";
+        return;
+      }
+      if (!r.code) {
+        done = true;
+        clearInterval(timer);
+        left.textContent = "";
+        status.textContent = t("pair.expired");
+        status.className = "error";
+        return;
+      }
+    } catch (e) { /* try again */ }
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 3000);
+  dlg.addEventListener("close", () => {
+    clearInterval(timer);
+    if (!done) adm("DELETE", "/backup/receive/code").catch(() => {});
+    render();
+  });
+}
+
+// pairWizard sets up backups to the server that shows a receiving code.
+function pairWizard(receiving) {
+  const code = h("input", { type: "text", required: true, autocomplete: "off", spellcheck: "false", class: "mono", placeholder: "K7QM-2XRD-9FPA-HT3W" });
+  const address = h("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: "http://192.168.1.20:9000" });
+  const addrField = field(t("pair.address"), address, t("pair.addressHint"));
+  addrField.hidden = true;
+  const body = h("div", {}, h("p", {}, t("pair.setupDesc")), field(t("pair.code"), code, t("pair.codeHint")), addrField);
+  let peer, list, future, deletes;
+  const dlg = modal(t("pair.setup"), body, t("pair.next"), async () => {
+    if (!peer) {
+      try {
+        peer = await adm("POST", "/backup/links/hello", { code: code.value, address: address.value.trim() || undefined });
+      } catch (e) {
+        if (e.code === "NotFound") addrField.hidden = false;
+        throw pairErr(e);
+      }
+      const names = (peer.buckets || []).filter((b) => !receiving.has(b));
+      list = checklist(names, names, t("pair.buckets"));
+      future = h("input", { type: "checkbox", checked: true });
+      deletes = h("input", { type: "checkbox" });
+      body.replaceChildren(
+        h("p", {}, h("strong", {}, t("pair.dest", { name: peer.name })), " ", h("span", { class: "muted mono" }, peer.url + " · " + peer.version)),
+        peer.pinned ? h("p", { class: "hint" }, t("pair.pinned")) : !peer.secure ? h("p", { class: "hint" }, t("pair.plain")) : "",
+        field(t("pair.buckets"), list),
+        h("label", { class: "check" }, future, h("span", {}, t("pair.future"))),
+        h("label", { class: "check" }, deletes, h("span", {}, t("pair.deletes"))),
+        h("p", { class: "hint" }, t("pair.deletesHint")),
+        h("p", { class: "notice" }, t("pair.versioning")));
+      dlg.querySelector("button[type=submit]").textContent = t("pair.start");
+      return false;
+    }
+    const chosen = list.values();
+    if (!chosen.length) throw new Error(t("pair.noneChosen"));
+    try {
+      await adm("POST", "/backup/links", { code: code.value, address: peer.url, buckets: chosen, future: future.checked, deletes: deletes.checked });
+    } catch (e) { throw pairErr(e); }
+    toast(t("pair.startedSend", { name: peer.name }));
+    render();
+  }, { wide: true });
+}
+
+// addPairBuckets sends more buckets over a link.
+async function addPairBuckets(l, receiving) {
+  let data;
+  try { data = await api("GET", "/buckets"); } catch (e) { showErr(e); return; }
+  const have = new Set((l.buckets || []).map((b) => b.source));
+  const names = data.buckets.map((b) => b.name).filter((n) => !have.has(n) && !receiving.has(n));
+  if (!names.length) { toast(t("pair.noMore")); return; }
+  const list = checklist(names, [], t("pair.buckets"));
+  modal(t("pair.addBuckets"), [h("p", {}, t("pair.sendingTo", { name: l.peer })), list], t("pair.start"), async () => {
+    const chosen = list.values();
+    if (!chosen.length) throw new Error(t("pair.noneChosen"));
+    try { await adm("POST", "/backup/links/" + enc(l.id) + "/buckets", { buckets: chosen }); } catch (e) { throw pairErr(e); }
+    toast(t("saved"));
+    render();
+  });
 }
 
 // backupPanel downloads and restores the encrypted configuration backup

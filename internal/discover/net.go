@@ -118,6 +118,20 @@ func announceTargets() []announceTarget {
 	return out
 }
 
+// Interface is an IPv4 address of a network interface that is up, with the
+// broadcast address of its network (nil when it has none).
+type Interface struct{ IP, Broadcast net.IP }
+
+// Interfaces lists the addresses announcements leave from (loopback and
+// link-local left out).
+func Interfaces() []Interface {
+	var out []Interface
+	for _, tg := range announceTargets() {
+		out = append(out, Interface{IP: tg.from, Broadcast: tg.broadcast})
+	}
+	return out
+}
+
 // Addresses returns this machine's IPv4 addresses that announcements leave
 // from (loopback and link-local left out).
 func Addresses() []string {

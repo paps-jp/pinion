@@ -29,15 +29,22 @@ const HeaderReplica = "X-Pinion-Replication"
 
 // Target is a remote bucket.
 type Target struct {
-	ID        string    `json:"id"`
-	Endpoint  string    `json:"endpoint"` // http(s)://host:port
-	Bucket    string    `json:"bucket"`
-	Region    string    `json:"region,omitempty"`
-	AccessKey string    `json:"accessKey"`
-	SecretKey string    `json:"secretKey,omitempty"`
-	Insecure  bool      `json:"insecure,omitempty"`
-	CA        string    `json:"ca,omitempty"` // PEM
-	Created   time.Time `json:"created"`
+	ID        string `json:"id"`
+	Endpoint  string `json:"endpoint"` // http(s)://host:port
+	Bucket    string `json:"bucket"`
+	Region    string `json:"region,omitempty"`
+	AccessKey string `json:"accessKey"`
+	SecretKey string `json:"secretKey,omitempty"`
+	Insecure  bool   `json:"insecure,omitempty"`
+	CA        string `json:"ca,omitempty"` // PEM
+	// FP pins the server's certificate (SHA-256 hex): set by a pairing with
+	// a server whose certificate no CA vouches for.
+	FP string `json:"fp,omitempty"`
+	// Link is the backup link (pairing) the target belongs to, and Peer the
+	// name of the server it goes to.
+	Link    string    `json:"link,omitempty"`
+	Peer    string    `json:"peer,omitempty"`
+	Created time.Time `json:"created"`
 }
 
 // ARN identifies the target in ReplicationConfiguration destinations.
@@ -134,6 +141,49 @@ func Parse(raw []byte, known func(id string) bool) (*Config, error) {
 		}
 	}
 	return &c, nil
+}
+
+// WithRule returns a stored configuration (nil: none) with rule added, in
+// place of a rule with the same ID.
+func WithRule(raw []byte, rule Rule) ([]byte, error) {
+	c := &Config{}
+	if len(raw) > 0 {
+		var err error
+		if c, err = Parse(raw, nil); err != nil {
+			return nil, err
+		}
+	}
+	out := []Rule{rule}
+	for _, r := range c.Rules {
+		if r.ID != rule.ID {
+			out = append(out, r)
+		}
+	}
+	c.Rules = out
+	return c.Marshal(), nil
+}
+
+// WithoutRule returns a stored configuration without the rule id (nil when
+// no rule is left).
+func WithoutRule(raw []byte, id string) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	c, err := Parse(raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := c.Rules[:0]
+	for _, r := range c.Rules {
+		if r.ID != id {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	c.Rules = out
+	return c.Marshal(), nil
 }
 
 // Marshal encodes the configuration.

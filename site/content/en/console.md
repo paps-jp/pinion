@@ -179,8 +179,9 @@ The Protection page shows how well this server protects its data, as a level fro
 
 Next steps lists what raises the level. Buckets without a trash get an Enable (7 days) button that sets a 7-day trash at once.
 
-Administrators also see two panels:
+Administrators also see three panels:
 
+- **Backups between servers**: backups to and from other Pinion servers. **Receive backups** shows a one-time receiving code. **Set up a backup** takes that code from the other server, then lets you choose the buckets to send, whether buckets created later are sent too, and whether deletions are applied to the backup. Each link shows the state of every bucket and has **Add buckets** and **Stop**. On the receiving side, **Stop receiving** disables the link's keys. See [Set up backups in the Console](/replication/#set-up-backups-in-the-console).
 - **Replication destinations**: the S3 servers buckets can be copied to (another Pinion, MinIO, AWS S3 and so on), with their queue, failures, lag and last error. Register destination takes a name, the endpoint, the destination bucket (which must exist), a key that can write there, and optionally a region and a CA certificate. Which buckets are copied is set in each bucket's Settings. Removing a destination stops the replication of the buckets that use it.
 - **Configuration backup**: download IAM and the settings of every bucket as a file encrypted with a passphrase of at least 12 characters (the same file as `pinion admin backup-config`), or restore one. A restore replaces the current users and policies and creates missing buckets; object data is not part of the backup.
 

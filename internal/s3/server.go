@@ -25,6 +25,7 @@ import (
 	"github.com/paps-jp/pinion/internal/metrics"
 	"github.com/paps-jp/pinion/internal/otel"
 	"github.com/paps-jp/pinion/internal/plugin"
+	"github.com/paps-jp/pinion/internal/replication"
 	"github.com/paps-jp/pinion/internal/s3err"
 	"github.com/paps-jp/pinion/internal/storage"
 )
@@ -85,8 +86,24 @@ type Server struct {
 	Plugins *plugin.Manager
 	// MCP serves the Model Context Protocol at /pinion/mcp (optional).
 	MCP MCPHandler
+	// Pairing serves the backup pairing endpoints under PairingPrefix
+	// (optional). Their first steps are not signed: the receiving code
+	// authenticates them.
+	Pairing PairingHandler
+	// ReplicaSeen is told the access key of every write a replicator makes
+	// (optional).
+	ReplicaSeen func(accessKey string)
 
 	completed completedUploads
+}
+
+// PairingPrefix is the path of the backup pairing endpoints.
+const PairingPrefix = "/pinion/pair/v1/backup/"
+
+// PairingHandler serves the backup pairing endpoints. accessKey is "" for
+// an unsigned request.
+type PairingHandler interface {
+	ServePairing(w http.ResponseWriter, r *http.Request, accessKey string, body io.Reader)
 }
 
 // AdminHandler serves the admin API for an authenticated identity.
@@ -238,6 +255,12 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		s.serveMCP(q)
 		return
 	}
+	pairing := s.Pairing != nil && strings.HasPrefix(r.URL.Path, PairingPrefix)
+	if pairing && r.Header.Get("Authorization") == "" && !r.URL.Query().Has("X-Amz-Signature") {
+		q.bucket, q.key, q.api = "", "", "pairing"
+		s.Pairing.ServePairing(w, r, "", r.Body)
+		return
+	}
 	res, err := s.Auth.Verify(r)
 	if err != nil {
 		q.writeError(err)
@@ -247,6 +270,18 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if q.ident, err = s.identity(res); err != nil {
 		q.writeError(err)
 		return
+	}
+	if pairing {
+		q.bucket, q.key, q.api = "", "", "pairing"
+		if res.Anonymous {
+			q.writeError(s3err.AccessDenied)
+			return
+		}
+		s.Pairing.ServePairing(w, r, res.AccessKey, res.Body)
+		return
+	}
+	if s.ReplicaSeen != nil && !res.Anonymous && r.Header.Get(replication.HeaderReplica) != "" {
+		s.ReplicaSeen(res.AccessKey)
 	}
 	if isAdminPath(r.URL.Path) {
 		if s.Admin == nil || res.Anonymous {

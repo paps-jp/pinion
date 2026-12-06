@@ -302,6 +302,9 @@ th { white-space: nowrap; }
 input.num-in { width: 96px; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 .small { font-size: 12.5px; }
+.pair-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 22px; letter-spacing: 2px; }
+.notice.ok { background: var(--ok-soft); color: var(--ok); }
+td .error.small { margin-top: 2px; min-height: 0; }
 .error.small { margin-top: 2px; min-height: 0; }
 h2.sub2 { margin-top: 20px; }
 pre.policy { max-height: 280px; overflow: auto; margin: 0 0 12px; background: var(--side); }

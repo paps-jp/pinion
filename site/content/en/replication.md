@@ -5,6 +5,53 @@ description: Copy new object versions asynchronously and one way to a bucket on 
 
 Replication automatically copies the versions newly written to a bucket into a bucket on another server. If a server or a whole site is lost, a copy remains elsewhere. Pinion's replication is asynchronous and one-way: writes complete immediately and the copies are sent in the background. The destination can be any server that speaks the S3 API, such as another Pinion, MinIO, AWS S3 or Cloudflare R2.
 
+## Set up backups in the Console
+
+Between two Pinion servers, the Console sets up replication with a one-time code. You don't create users, keys or buckets by hand.
+
+1. On the server that keeps the backups, open **Protection** and press **Receive backups**. It shows a receiving code such as `K7QM-2XRD-9FPA-HT3W` and this server's address. The code works once, within 15 minutes.
+2. On the server whose buckets are backed up, open **Protection** and press **Set up a backup**. Enter the code. You can also paste the line that **Copy all** copied: it holds the address too.
+   - On the same LAN the code alone finds the other server. Otherwise you are asked for its address.
+3. Check the destination's name and version. Then choose:
+   - The buckets to send. All are chosen at first.
+   - **Also send buckets created later** (on at first).
+   - **Also apply deletions to the backup** (off at first).
+4. Press **Start**.
+
+Then everything runs by itself:
+
+- The receiving server creates:
+  - A user for this link only, with a policy that can write only to its buckets.
+  - A versioned receiving bucket for each bucket sent. It has the same name, or `NAME-SOURCE` if the name is taken.
+- The sending server:
+  - Registers one destination per bucket, pinned to the receiving server's certificate.
+  - Enables versioning on the bucket.
+  - Adds a replication rule and sends the objects already there.
+
+Both Consoles show the progress. The sending side shows copying, up to date, or the reason it cannot send. The receiving side shows the sender, its buckets and when something last arrived.
+
+To stop:
+
+- On the sending side, **Stop** removes the rules and tells the receiving server. The backups already sent stay.
+- On the receiving side, **Stop receiving** disables the link's keys. The data received stays.
+
+The CLI does the same:
+
+```sh
+pinion backup receive nas     # on the receiving server: shows the code
+pinion backup pair local K7QM-2XRD-9FPA-HT3W --address http://10.10.50.8:9000 --future
+pinion backup status local
+```
+
+Notes:
+
+- **Both servers need this version or later.** Older servers don't answer the code.
+- **Ports.** The sending server must reach the receiving server's S3 port (9000 by default). To find it on the LAN without an address, the sending server sends a UDP broadcast and multicast (239.255.80.73) on port 9079. The receiving server listens there only while a code is valid. If a firewall blocks UDP 9079, enter the address.
+- **The code and the keys.** The keys and the certificate fingerprint are exchanged encrypted with a key derived from the code. So they can't be read even over plain HTTP. Over HTTPS with a self-signed certificate you don't need to set up a CA: the sending server pins the certificate it was shown.
+- **Deletions are not sent by default.** An object deleted on the sending server stays in the backup. This guards against mistakes and ransomware. Turn on **Also apply deletions to the backup** only if the backup must mirror the source.
+- **Space.** Versioning keeps the earlier version when an object is overwritten or deleted, on both servers. Leave room for it. Old versions are not removed automatically.
+- To send to MinIO, AWS S3 or other servers, use the manual setup below.
+
 ## How it works
 
 1. When a version matching a replication rule is written, its replication status (`x-amz-replication-status`) becomes `PENDING` and it is put on a queue on disk.

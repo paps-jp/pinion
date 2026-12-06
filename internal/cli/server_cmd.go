@@ -514,8 +514,13 @@ func runServer(a *App, args []string) error {
 		return mainSrv.Shutdown(sctx)
 	}
 	idp := a.openID()
+	var tlsCert []byte // what the S3 port presents: a backup pairing states it
+	if tlsCfg != nil && len(tlsCfg.Certificates) > 0 && len(tlsCfg.Certificates[0].Certificate) > 0 {
+		tlsCert = tlsCfg.Certificates[0].Certificate[0]
+	}
 	inst, err := server.New(ctx, server.Config{
-		OIDC: idp, Dev: *dev, PluginsDir: *pluginsDir, BundledPluginsDir: a.bundledPluginsDir(), KMSPlugin: a.env("PINION_KMS_PLUGIN"),
+		TLSCert: tlsCert,
+		OIDC:    idp, Dev: *dev, PluginsDir: *pluginsDir, BundledPluginsDir: a.bundledPluginsDir(), KMSPlugin: a.env("PINION_KMS_PLUGIN"),
 		Drives: drives, DriveGroups: groups, Address: ln.Addr().String(), Gate: gate, RPCTLS: rpcTLS, ClusterDir: clusterDirPath(cdir), Bootstrap: ccfg.Bootstrap, Standby: standby, Converted: ccfg.Converted,
 		Telemetry:    a.telemetry(log),
 		KMSSecretKey: kmsKey, AllowInsecureSSEC: *dev || a.env("PINION_SSEC_INSECURE") == "1",

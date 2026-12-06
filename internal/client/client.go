@@ -8,9 +8,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -786,6 +788,14 @@ func (c *Client) IsDev(ctx context.Context) (bool, error) {
 // in is sent as JSON (or raw when it is []byte); out receives the JSON
 // response (or the raw body when it is *[]byte).
 func (c *Client) Admin(ctx context.Context, method, path string, h http.Header, in, out any) error {
+	return c.JSON(ctx, method, "/pinion/admin/v1"+path, h, in, out)
+}
+
+// JSON sends a signed request with a JSON body (in: nil, []byte or a value
+// to encode) to a path of the server and decodes the JSON answer into out
+// (nil discards it, *[]byte keeps it raw). Errors in the admin API's JSON
+// form are reported as an *APIError.
+func (c *Client) JSON(ctx context.Context, method, path string, h http.Header, in, out any) error {
 	var body io.Reader
 	var size int64
 	switch v := in.(type) {
@@ -808,7 +818,7 @@ func (c *Client) Admin(ctx context.Context, method, path string, h http.Header, 
 		path = p
 		q, _ = url.ParseQuery(raw)
 	}
-	resp, err := c.doPath(ctx, method, "/pinion/admin/v1"+path, q, h, body, size)
+	resp, err := c.doPath(ctx, method, path, q, h, body, size)
 	if err != nil {
 		// The admin API answers with JSON errors; do() only parses XML.
 		var ae *APIError
@@ -913,6 +923,34 @@ func (c *Client) SetTLSPEM(pem []byte, insecure bool) error {
 	tr.TLSClientConfig = cfg
 	c.HTTP = &http.Client{Transport: tr}
 	return nil
+}
+
+// SetTLSPin trusts exactly the server certificate whose SHA-256 (hex) is
+// fp, whoever signed it: a self-signed certificate a pairing vouched for.
+func (c *Client) SetTLSPin(fp string) {
+	tr := newTransport()
+	tr.TLSClientConfig = PinnedTLS(fp)
+	c.HTTP = &http.Client{Transport: tr}
+}
+
+// PinnedTLS returns a TLS configuration that accepts only the certificate
+// with SHA-256 (hex) fp.
+func PinnedTLS(fp string) *tls.Config {
+	fp = strings.ToLower(fp)
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, //nolint:gosec // checked against the fingerprint below
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("the server presented no certificate")
+			}
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if hex.EncodeToString(sum[:]) != fp {
+				return errors.New("the server's certificate is not the one paired with (it changed, or something between the servers answers)")
+			}
+			return nil
+		},
+	}
 }
 
 // GetBucketPolicy returns the bucket policy JSON, or nil when none is set.

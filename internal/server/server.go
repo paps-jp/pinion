@@ -67,6 +67,16 @@ type Config struct {
 	// Address is the S3 listen address (host:port) of this node; it
 	// identifies the node's own endpoints in a distributed pool.
 	Address string
+	// TLSCert is the certificate the S3 port presents (DER; nil: plain
+	// HTTP). A backup pairing states its fingerprint, which the sending
+	// server pins.
+	TLSCert []byte
+	// PairingPort is the UDP port this server answers on for its receiving
+	// code (0: pairing.Port, negative: it does not answer).
+	PairingPort int
+	// BackupEvery is how often the backup links are completed (new buckets,
+	// failed setups; 0: 30 s).
+	BackupEvery time.Duration
 	// Gate serves the internal RPC while the server starts (required for a
 	// distributed pool; see NewGate).
 	Gate *Gate
@@ -205,6 +215,7 @@ type Instance struct {
 	heal     time.Duration
 	// Distributed pool state (nil on a single node).
 	cluster  *cluster
+	backup   *backupService
 	textDuty *textDuty // in a cluster with text search
 	dev      bool
 	iamRepl  *iamReplicator
@@ -655,6 +666,10 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	h.MCP = in.mcpHTTP(cfg.Region)
 	h.Dev = cfg.Dev
 	adm.Replication = repl
+	in.backup = newBackupService(in, cl, rootKey, lay.roots)
+	h.Pairing = in.backup
+	h.ReplicaSeen = in.backup.replicaSeen
+	adm.Backups = in.backup
 	in.kms = keys
 	h.Admin = adm
 	for _, b := range cfg.Buckets {
@@ -1079,6 +1094,13 @@ func (in *Instance) Start(ctx context.Context) {
 		in.Takeover.Start(ctx) // resumes a conversion in progress
 	}
 	go in.Scanner.Run(ctx)
+	if in.backup != nil {
+		every := in.cfg.BackupEvery
+		if every <= 0 {
+			every = 30 * time.Second
+		}
+		go in.backup.run(ctx, every)
+	}
 	fresh := map[string]bool{}
 	if in.erasureInfo() != nil {
 		for _, d := range in.erasureInfo().FreshDrives {

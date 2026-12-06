@@ -243,6 +243,10 @@ func Client(t Target) (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if t.FP != "" {
+		c.SetTLSPin(t.FP)
+		return c, nil
+	}
 	if err := c.SetTLSPEM([]byte(t.CA), t.Insecure); err != nil {
 		return nil, err
 	}

@@ -266,6 +266,16 @@ pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2 [--id NAME] [--prefix P] [
        pinion replicate target rm ALIAS ID
 ```
 
+## pinion backup
+
+Back up buckets to another Pinion with a receiving code (no keys to copy).
+
+```
+pinion backup receive ALIAS   (show a receiving code: valid 15 minutes, once)
+       pinion backup pair ALIAS CODE [--address URL] [--buckets a,b] [--future] [--deletes]
+       pinion backup status ALIAS | stop ALIAS LINK | stop-receiving ALIAS LINK
+```
+
 ## pinion dev
 
 Run a multi-node cluster in one process for learning and tests (chaos enabled).
