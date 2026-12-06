@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Console, text search: the Japanese wording follows the rest of the Console ("オブジェクト" for objects, "有効にする/無効にする", "プラグイン"), the Search page explains that Search contents too appears once a bucket has text search, counts are formatted (12,000), and the size and Download columns of search results no longer wrap a letter per line on narrow screens.
+
 ## v1.0.0-rc.18
 
 - Event notification status (`pinion events targets`, /notify/targets) could show an event in the dead-letter queue with fewer failures than it took to get there: it copied the counters before it listed the queues. It now lists them first.

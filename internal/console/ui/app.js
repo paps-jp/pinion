@@ -62,33 +62,33 @@ const I18N = {
     "err.network": "サーバーに接続できません", saved: "保存しました", cancel: "キャンセル", root: "root",
     "brand.console": "Console", "search.global": "オブジェクトを検索", "nav.search": "検索", "nav.about": "このサーバーについて", language: "言語",
     "role.admin": "管理者", "role.user": "ユーザー",
-    "search.title": "検索", "search.lead": "すべてのバケットから、キー・サイズ・更新日時・タグで探します。「中身も探す」を付けると、物の中身からも探します。", "col.bucket": "バケット",
+    "search.title": "検索", "search.lead": "すべてのバケットから、キー・サイズ・更新日時・タグで探します。中身の検索を有効にしたバケットは、「中身も探す」に印を付けると、オブジェクトの中身からも探します。", "col.bucket": "バケット",
     "search.examples": "例", "buckets.lead": "{n} 個のバケット", "buckets.new": "バケットを作成",
     "buckets.emptyLead": "用途を選ぶだけで、おすすめの設定のバケットを作れます。",
     "about.title": "このサーバーについて", "about.version": "バージョン", "about.commit": "コミット", "about.deployment": "デプロイメント ID",
     "about.uptime": "稼働時間", "about.region": "リージョン", "about.buckets": "バケット数", "about.users": "IAM ユーザー数",
     "about.level": "保護レベル", "about.drives": "ドライブ", "about.dev": "開発モード", "about.noadmin": "サーバーの詳しい情報は管理者だけが見られます。",
     "about.docs": "ドキュメント", "about.signedIn": "サインイン中", "online": "稼働中",
-    "search.contents": "中身も探す", "search.contentsHint": "文書・PDF・Office などの中身から、入れた言葉を探します（中身の検索を入れたバケットだけ）。",
+    "search.contents": "中身も探す", "search.contentsHint": "文書・PDF・Office などの中身から、入れた言葉を探します（中身の検索を有効にしたバケットだけ）。",
     "search.indexing": "{b} は索引を作っている途中です（{p}%）。結果が欠けることがあります。",
     "search.byRelevance": "関連する順", "search.byName": "名前の順",
     "field.title": "表題", "field.heading": "見出し", "field.description": "説明", "field.alt": "画像の説明", "field.body": "本文",
     "docs.line": "{n} 行目", "docs.more": "ほかに {n} 件の文書",
-    "ti.title": "中身の検索", "ti.desc": "このバケットの物の中身（テキスト・Markdown・HTML・JSON・PDF・Office）を索引して、検索で探せるようにします。索引はこのサーバーの中にあり、物から作り直せます。",
-    "ti.enable": "中身で探せるようにする", "ti.disable": "切る", "ti.reindex": "作り直す", "ti.skipped": "索引できなかった物を見る",
-    "ti.estimate": "{bucket}：{n} 個の物のうち、約 {t} 個が文字の物です。索引は約 {size}、作るのに{time}かかります（見込み）。始めますか？",
-    "ti.confirmDisable": "{bucket} の中身の検索を切り、索引を捨てます。よろしいですか？",
+    "ti.title": "中身の検索", "ti.desc": "このバケットのオブジェクトの中身（テキスト・Markdown・HTML・JSON・PDF・Office）を索引して、検索で探せるようにします。索引はこのサーバーの中にあり、オブジェクトからいつでも作り直せます。",
+    "ti.enable": "中身で探せるようにする", "ti.disable": "無効にする", "ti.reindex": "作り直す", "ti.skipped": "索引できなかったオブジェクトを見る",
+    "ti.estimate": "{bucket}：{n} 個のオブジェクトのうち、約 {t} 個が中身を索引できる形式です。索引の大きさは約 {size}、作り終えるまで {time}の見込みです。始めますか？",
+    "ti.confirmDisable": "{bucket} の中身の検索を無効にし、索引を捨てます。よろしいですか？",
     "ti.confirmReindex": "{bucket} の索引を捨てて作り直します。終わるまで、中身の検索の結果が欠けます。よろしいですか？",
-    "ti.enabled": "中身の検索を入れました。索引は裏で作られます。", "ti.disabled": "中身の検索を切りました", "ti.reindexing": "作り直しを始めました",
-    "ti.ready": "使えます", "ti.indexing": "索引中 {p}%", "ti.unavailable": "中身の検索の担い手（pinion-search-text）が動いていません。",
-    "ti.stats": "索引した物 {n} 個・飛ばした物 {k} 個・索引の大きさ {size}・最後の更新 {time}",
+    "ti.enabled": "中身の検索を有効にしました。索引はバックグラウンドで作ります。", "ti.disabled": "中身の検索を無効にしました", "ti.reindexing": "作り直しを始めました",
+    "ti.ready": "使えます", "ti.indexing": "索引中 {p}%", "ti.unavailable": "中身の検索のプラグイン（pinion-search-text）が動いていません。",
+    "ti.stats": "索引したオブジェクト {n} 個・索引できなかったオブジェクト {k} 個・索引の大きさ {size}・最後の更新 {time}",
     "ti.bundles": "束の決まり {b} 個 ({m})・索引した文書 {n} 件",
-    "ti.retry": "新しい取り出し役で {n} 個を送り直しています。", "ti.none": "索引できなかった物はありません。",
-    "ti.minutes": "約 {n} 分", "ti.seconds": "1 分未満", "ti.hours": "約 {n} 時間",
+    "ti.retry": "本文の取り出し処理が新しくなったので、{n} 個を索引し直しています。", "ti.none": "索引できなかったオブジェクトはありません。",
+    "ti.minutes": "{n} 分ほど", "ti.seconds": "1 分未満", "ti.hours": "{n} 時間ほど",
     "reason.too-large": "大きすぎる", "reason.encrypted": "暗号化されている", "reason.encrypted-file": "暗号化されたファイル",
     "reason.unsupported-format": "読めない形式", "reason.unsupported-charset": "読めない文字コード", "reason.unsupported-font": "読めない字体",
-    "reason.binary": "文字の物ではない", "reason.no-text": "文字が無い", "reason.damaged-file": "壊れている",
-    "reason.extract-failed": "取り出しに失敗", "reason.read-failed": "読めなかった", "reason.too-large-inflated": "展開すると大きすぎる",
+    "reason.binary": "テキストを含まない形式", "reason.no-text": "文字が無い", "reason.damaged-file": "壊れている",
+    "reason.extract-failed": "本文の取り出しに失敗", "reason.read-failed": "読めなかった", "reason.too-large-inflated": "展開すると大きすぎる",
     "create.text": "中身で探せるようにする",
     "about.plugins": "プラグイン", "col.state": "状態", "col.api": "拡張点", "col.calls": "呼び出し", "col.failures": "失敗",
     "iam.lead": "ユーザー、グループ、ポリシー、アクセスキーを管理します。", "iam.leadSelf": "自分のアクセスキーを管理します。",
@@ -310,7 +310,7 @@ const I18N = {
     "err.network": "Cannot reach the server", saved: "Saved", cancel: "Cancel", root: "root",
     "brand.console": "Console", "search.global": "Search objects", "nav.search": "Search", "nav.about": "About this server", language: "Language",
     "role.admin": "Admin", "role.user": "User",
-    "search.title": "Search", "search.lead": "Find objects in every bucket by key, size, modification time and tags. With Search contents too, the contents of objects are searched as well.", "col.bucket": "Bucket",
+    "search.title": "Search", "search.lead": "Find objects in every bucket by key, size, modification time and tags. In buckets with text search, Search contents too looks in the contents of objects as well.", "col.bucket": "Bucket",
     "search.examples": "Examples", "buckets.lead": "{n} bucket(s)", "buckets.new": "Create bucket",
     "buckets.emptyLead": "Pick a purpose and Pinion creates a bucket with recommended settings.",
     "about.title": "About this server", "about.version": "Version", "about.commit": "Commit", "about.deployment": "Deployment ID",
@@ -1122,7 +1122,7 @@ async function enableTextSearch(bucket, ask) {
   if (ask) {
     const d = await api("PUT", "/text-index/" + enc(bucket) + "?dryRun=true");
     const e = d.estimate || {};
-    if (!confirm(t("ti.estimate", { bucket, n: e.objects, t: e.indexableObjects, size: fmtSize(e.estimatedIndexBytes || 0), time: fmtDuration(e.estimatedSeconds || 0) }))) return false;
+    if (!confirm(t("ti.estimate", { bucket, n: (e.objects || 0).toLocaleString(), t: (e.indexableObjects || 0).toLocaleString(), size: fmtSize(e.estimatedIndexBytes || 0), time: fmtDuration(e.estimatedSeconds || 0) }))) return false;
   }
   await api("PUT", "/text-index/" + enc(bucket));
   toast(t("ti.enabled"));
@@ -1154,7 +1154,7 @@ async function textIndexPanel(main, bucket) {
     return;
   }
   if (!st.backfillDone) sec.append(h("progress", { max: "100", value: String(pct), "aria-label": t("ti.indexing", { p: pct }) }));
-  sec.append(h("p", {}, t("ti.stats", { n: st.objects, k: st.skipped, size: fmtSize(st.diskBytes || 0), time: st.updated ? fmtDate(st.updated) : "-" })));
+  sec.append(h("p", {}, t("ti.stats", { n: (st.objects || 0).toLocaleString(), k: (st.skipped || 0).toLocaleString(), size: fmtSize(st.diskBytes || 0), time: st.updated ? fmtDate(st.updated) : "-" })));
   if ((st.bundles || []).length) sec.append(h("p", { class: "muted" }, t("ti.bundles", { b: st.bundles.length, m: st.bundles.map((b) => b.match).join(", "), n: st.documents || 0 })));
   if (st.retry) sec.append(h("p", { class: "muted" }, t("ti.retry", { n: st.retry })));
   if (st.mergeNote) sec.append(h("p", { class: "notice" }, st.mergeNote));
@@ -2152,10 +2152,10 @@ function searchTable(objects, withBucket) {
       withBucket ? h("td", {}, h("a", { class: "name", href: "#/b/" + enc(o.bucket) + "/" }, icon("bucket"), o.bucket)) : "",
       h("td", {}, name, (o.snippets || []).map(snippetEl), documentsEl(o),
         !(o.snippets || []).length && !(o.documents || []).length && (o.textFields || []).length ? h("div", { class: "snippet" }, o.textFields.map((f) => h("span", { class: "badge" }, t("field." + f)))) : ""),
-      h("td", { class: "num" }, fmtSize(o.size)),
+      h("td", { class: "num nowrap" }, fmtSize(o.size)),
       h("td", { class: "hide-sm" }, fmtDate(o.modified)),
       h("td", { class: "hide-sm" }, Object.entries(o.tags || {}).map(([k, v]) => h("span", { class: "badge" }, k + "=" + v))),
-      h("td", { class: "num" }, h("a", { href: "api/buckets/" + enc(o.bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));
+      h("td", { class: "num nowrap" }, h("a", { href: "api/buckets/" + enc(o.bucket) + "/download?key=" + enc(o.key), download: "" }, t("download")))));
   }
   return h("table", {}, h("thead", {}, h("tr", {}, withBucket ? h("th", {}, t("col.bucket")) : "", h("th", {}, t("col.name")),
     h("th", { class: "num" }, t("col.size")), h("th", { class: "hide-sm" }, t("col.modified")), h("th", { class: "hide-sm" }), h("th", {}))), tb);
