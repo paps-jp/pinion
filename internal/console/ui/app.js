@@ -162,7 +162,7 @@ const I18N = {
     "bak.restoreBtn": "復元する", "bak.noFile": "バックアップのファイルを選んでください",
     "bak.confirm": "IAM とバケットの設定を、このバックアップの内容に戻しますか？今のユーザーとポリシーは置き換わります。",
     "bak.restored": "復元しました（バケット {b} 個、ユーザー {u} 人）",
-    "nav.cluster": "分散構成", "cl.nodes": "ノード", "cl.count": "{n} 台", "cl.node": "ノード", "cl.role": "メタデータでの役割", "cl.self": "このノード",
+    "nav.cluster": "分散構成", "cl.nodes": "ノード", "cl.count": "{n} 台", "cl.node": "ノード", "cl.role": "メタデータでの役割", "cl.version": "版", "cl.self": "このノード",
     "cl.role.leader": "リーダー", "cl.role.voter": "投票メンバー", "cl.role.learner": "追従メンバー",
     "cl.meta": "メタデータ（Raft）：{state}・リーダー {leader}・任期 {term}",
     "cl.remove": "メンバーから外す", "cl.removed": "メンバーから外しました",
@@ -410,7 +410,7 @@ const I18N = {
     "bak.restoreBtn": "Restore", "bak.noFile": "Choose a backup file",
     "bak.confirm": "Restore IAM and the bucket settings from this backup? The current users and policies are replaced.",
     "bak.restored": "Restored ({b} bucket(s), {u} user(s))",
-    "nav.cluster": "Cluster", "cl.nodes": "Nodes", "cl.count": "{n} node(s)", "cl.node": "Node", "cl.role": "Metadata role", "cl.self": "this node",
+    "nav.cluster": "Cluster", "cl.nodes": "Nodes", "cl.count": "{n} node(s)", "cl.node": "Node", "cl.role": "Metadata role", "cl.version": "Version", "cl.self": "this node",
     "cl.role.leader": "leader", "cl.role.voter": "voter", "cl.role.learner": "learner",
     "cl.meta": "Metadata (Raft): {state}, leader {leader}, term {term}",
     "cl.remove": "Remove member", "cl.removed": "Member removed",
@@ -1260,17 +1260,20 @@ async function viewCluster(main) {
     const md = cl.metadata || {};
     main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes"), " ", h("span", { class: "badge" }, t("cl.count", { n: (cl.nodes || []).length }))),
       h("p", { class: "muted" }, t("cl.meta", { state: md.state || "?", leader: md.leader || "—", term: md.term || 0 })),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("cl.node")), h("th", {}, t("col.status")), h("th", {}, t("cl.role")), h("th", {}))),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("cl.node")), h("th", {}, t("col.status")), h("th", {}, t("cl.role")), h("th", {}, t("cl.version")), h("th", {}))),
         h("tbody", {}, (cl.nodes || []).map((n) => h("tr", {},
           h("td", { class: "mono" }, n.url, n.self ? h("span", { class: "badge" }, t("cl.self")) : ""),
           h("td", {}, n.online ? h("span", { class: "badge on" }, t("online")) : h("span", { class: "badge danger" }, t("drives.offline"))),
           h("td", {}, n.raft ? t("cl.role." + n.raft) : "—"),
+          h("td", { class: "mono" }, n.version
+            ? (n.version === srv.version ? n.version : h("span", { class: "badge warn" }, n.version))
+            : "—"),
           h("td", { class: "num" }, n.self ? "" : h("button", { class: "danger", onclick: () => {
             if (prompt(t("cl.confirmRemove", { node: n.url })) !== n.url) return;
             act(() => adm("POST", "/cluster/remove?node=" + enc(n.url)), t("cl.removed"));
           } }, t("cl.remove"))))),
           (cl.witnesses || []).map((w) => h("tr", {}, h("td", { class: "mono" }, w), h("td", {}, h("span", { class: "badge" }, t("wit.badge"))),
-            h("td", {}, t("wit.role")), h("td", {}))))),
+            h("td", {}, t("wit.role")), h("td", {}), h("td", {}))))),
       h("p", { class: "hint" }, t("cl.removeHint"))));
   } else {
     main.append(h("section", { class: "panel" }, h("h2", {}, t("cl.nodes")), h("p", { class: "muted" }, t("cl.single"))));

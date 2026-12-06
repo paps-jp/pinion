@@ -85,6 +85,12 @@ type Options struct {
 	// OnChange is called after a bucket (key == "") or a key changed, so
 	// other nodes can refresh their caches.
 	OnChange func(bucket, key string)
+	// MetaVersion returns the newest meta.json version every node of the
+	// deployment reads (nil: this build's, objmeta.MetaVersion). While
+	// nodes run different versions (a rolling upgrade), new objects are
+	// written without the features older nodes cannot read: inline data,
+	// block hashes other than SHA-256.
+	MetaVersion func() int
 	// Name identifies the set the same way on every node (its pool and its
 	// place in the pool), for the key locks it takes through Locker and for
 	// change notifications. The index given to Open is this node's
@@ -132,6 +138,14 @@ func (s *Set) cleanTmp(ctx context.Context) {
 		}
 		return nil
 	})
+}
+
+// metaVersion is the newest meta.json version new objects may need.
+func (s *Set) metaVersion() int {
+	if s.opts.MetaVersion == nil {
+		return objmeta.MetaVersion
+	}
+	return min(s.opts.MetaVersion(), objmeta.MetaVersion)
 }
 
 // recent reports whether path changed within staleTmp on any drive, so
@@ -307,7 +321,7 @@ func (s *Set) ecFor(key string) objmeta.EC {
 		dist[p] = (p + rot) % n
 	}
 	h := ec.HashCRC32C
-	if s.opts.SHA256 {
+	if s.opts.SHA256 || s.metaVersion() < objmeta.MetaVersionHash {
 		h = ec.HashSHA256
 	}
 	return objmeta.EC{K: n - s.opts.Parity, M: s.opts.Parity, BlockSize: int64(s.opts.BlockSize), Dist: dist, Hash: h.Name()}

@@ -329,7 +329,7 @@ func (in *Instance) openAddedPool(ctx context.Context, e erasure.PoolEntry) erro
 	for s := 0; s < len(drives)/e.SetSize; s++ {
 		idx, name := base+s, setName(e.Index, s)
 		o := erasure.Options{Parity: parity, Log: in.cfg.Log, InlineMax: in.cfg.InlineMax, SHA256: in.cfg.BitrotSHA256,
-			Distributed: true, Locker: cl.locker, Name: name, OnChange: func(bucket, key string) { cl.notify(idx, name, bucket, key) }}
+			Distributed: true, Locker: cl.locker, MetaVersion: cl.metaVersion, Name: name, OnChange: func(bucket, key string) { cl.notify(idx, name, bucket, key) }}
 		set, err := erasure.Open(ctx, idx, drives[s*e.SetSize:(s+1)*e.SetSize], o)
 		if err != nil {
 			return fmt.Errorf("open set %d: %w", s+1, err)

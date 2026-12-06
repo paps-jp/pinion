@@ -31,6 +31,8 @@ import (
 	"github.com/paps-jp/pinion/internal/rpc"
 	"github.com/paps-jp/pinion/internal/storage/drive"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 // ---------------------------------------------------------------- gate
@@ -257,7 +259,11 @@ type cluster struct {
 	mu      sync.Mutex
 	online  []bool                 // by node index; grows before the view does
 	peerRev []int64                // the pools.json revision each node reported
+	builds  []build                // the build each node reported (kept while it is offline)
 	extra   map[string]*rpc.Client // members outside the endpoint list
+	// olderNodes is set while nodes that answered read fewer formats than
+	// this build (logged once).
+	olderNodes bool
 
 	// Cluster metadata (Raft).
 	raft      *raft.Node
@@ -349,7 +355,7 @@ func newCluster(cfg Config, gate *Gate) (*cluster, error) {
 	}
 	c := &cluster{self: self, selfURL: nodes[self], log: cfg.Log,
 		key: rpc.Key(cfg.RootUser, cfg.RootPassword), locks: dlock.NewTable(), online: make([]bool, len(nodes)),
-		peerRev: make([]int64, len(nodes)), extra: map[string]*rpc.Client{}, driveOf: map[string]drive.Drive{},
+		peerRev: make([]int64, len(nodes)), builds: make([]build, len(nodes)), extra: map[string]*rpc.Client{}, driveOf: map[string]drive.Drive{},
 		sealer: rootSealer{secret: cfg.RootPassword, old: cfg.RootPasswordOld}, standby: cfg.Standby, witness: cfg.Witness != ""}
 	if cfg.ClusterDir != "" {
 		c.dir = &clusterdir.Dir{Path: cfg.ClusterDir}
@@ -424,6 +430,7 @@ func (c *cluster) addEndpoints(urls []string, fsync bool) ([]drive.Drive, error)
 			v.clients = append(v.clients, rpc.NewClient(base, c.key, c.rpcT))
 			c.online = append(c.online, true) // not "back online" at its first ping (that reloads every cache)
 			c.peerRev = append(c.peerRev, 0)
+			c.builds = append(c.builds, build{})
 		}
 		e := endpoint{url: a, node: n, path: path}
 		if n == c.self {
@@ -499,6 +506,10 @@ func (c *cluster) registerPeer() {
 		}
 		slices.Sort(gone)
 		e.String(6, strings.Join(gone, "\n"))
+		// The build, and the newest formats it reads (see build).
+		e.String(7, version.Version)
+		e.Int64(8, objmeta.MetaVersion)
+		e.Int64(9, erasure.FormatVersion)
 		return e.Bytes(), nil
 	})
 	c.srv.Unary(mChanged, func(ctx context.Context, b []byte) ([]byte, error) {
@@ -633,6 +644,7 @@ func (c *cluster) checkPeers(ctx context.Context) error {
 		resp, err := cl.Unary(cctx, mPing, nil)
 		var hash, url, list, peerGone string
 		var node, rev int64 = -1, 0
+		var b build
 		if err == nil {
 			proto.Decode(resp, func(f proto.Field) error {
 				switch f.Num {
@@ -648,14 +660,22 @@ func (c *cluster) checkPeers(ctx context.Context) error {
 					list = f.String()
 				case 6:
 					peerGone = f.String()
+				case 7:
+					b.version = f.String()
+				case 8:
+					b.meta = int(f.Int64())
+				case 9:
+					b.format = int(f.Int64())
 				}
 				return nil
 			})
+			b.known = true
 		}
 		c.mu.Lock()
 		c.online[i] = err == nil
 		if err == nil {
 			c.peerRev[i] = rev
+			c.setBuild(i, b)
 		}
 		c.mu.Unlock()
 		if err != nil {
@@ -944,6 +964,9 @@ type NodeStatus struct {
 	Self   bool   `json:"self,omitempty"`
 	// Role in the metadata Raft group: leader, voter, learner or "".
 	Raft string `json:"raft,omitempty"`
+	// Version the node runs (as last reported; empty for builds that do
+	// not report it or a node not heard from).
+	Version string `json:"version,omitempty"`
 }
 
 // Nodes returns the nodes of a distributed pool (nil on a single node).
@@ -963,7 +986,7 @@ func (c *cluster) status() []NodeStatus {
 		st = c.raft.Status()
 	}
 	for i, n := range c.view().nodes {
-		out[i] = NodeStatus{URL: n, Online: c.online[i], Self: i == c.self}
+		out[i] = NodeStatus{URL: n, Online: c.online[i], Self: i == c.self, Version: c.nodeVersion(i)}
 		switch {
 		case st.Leader == n:
 			out[i].Raft = "leader"

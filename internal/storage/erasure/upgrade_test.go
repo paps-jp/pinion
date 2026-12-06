@@ -4,12 +4,14 @@ package erasure
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/storage"
+	"github.com/paps-jp/pinion/internal/storage/objmeta"
 )
 
 // These tests cover what a node must leave alone while the nodes of a
@@ -193,5 +195,53 @@ func TestOpenInClusterKeepsAnUploadBeingCreated(t *testing.T) {
 	r.reopen()
 	if !exists(t, r.dirs[0], up) {
 		t.Fatal("upload being created was removed")
+	}
+}
+
+func TestOlderNodesGetFormatsTheyRead(t *testing.T) {
+	r := newRig(t, 4, 2)
+	r.inlineMax = 0 // the default limit
+	limit := objmeta.MetaVersionPlain
+	r.metaVersion = func() int { return limit }
+	r.reopen()
+	ctx := context.Background()
+	r.set.MakeBucket(ctx, "b")
+	meta := func(key string) (int, *objmeta.Meta) {
+		t.Helper()
+		raw, err := r.drives[0].ReadFile(ctx, objDir("b", key)+"/meta.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := objmeta.Parse(raw, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var probe struct{ V int }
+		json.Unmarshal(raw, &probe)
+		return probe.V, m
+	}
+	// A node reads version 2 only: no inline data, SHA-256 block hashes.
+	r.put("b", "small", []byte("tiny"))
+	r.put("b", "big", random(3000))
+	for _, key := range []string{"small", "big"} {
+		v, m := meta(key)
+		if v != objmeta.MetaVersionPlain || m.Versions[0].IsInline() || m.Versions[0].EC.Hash != "" {
+			t.Fatalf("%s with an old node: v%d inline=%v hash=%q", key, v, m.Versions[0].IsInline(), m.Versions[0].EC.Hash)
+		}
+	}
+	// Every node upgraded: the formats of this build.
+	limit = objmeta.MetaVersion
+	r.put("b", "small2", []byte("tiny"))
+	r.put("b", "big2", random(100<<10)) // over the inline limit
+	if v, m := meta("small2"); v != objmeta.MetaVersionInline || !m.Versions[0].IsInline() {
+		t.Fatalf("small object after the upgrade: v%d", v)
+	}
+	if v, m := meta("big2"); v != objmeta.MetaVersionHash || m.Versions[0].EC.Hash == "" {
+		t.Fatalf("large object after the upgrade: v%d", v)
+	}
+	for _, key := range []string{"small", "big", "small2", "big2"} {
+		if _, err := r.get("b", key, "", 0, -1); err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
 	}
 }

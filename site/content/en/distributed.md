@@ -244,11 +244,11 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
    ```
 
    ```text
-   NODE                               ONLINE   METADATA
-   https://node1:9000                 true     voter      (answering)
-   https://node2:9000                 true     leader
-   https://node3:9000                 true     voter
-   https://node4:9000                 true     voter
+   NODE                               ONLINE   METADATA  VERSION
+   https://node1:9000                 true     voter     v1.0.0          (answering)
+   https://node2:9000                 true     leader    v1.0.0
+   https://node3:9000                 true     voter     v1.0.0
+   https://node4:9000                 true     voter     v1.0.0
 
    metadata log: leader https://node2:9000, term 1, commit 1
    ```
@@ -259,7 +259,7 @@ Instead of preparing certificates by hand, `pinion cluster` creates a CA for the
 | `pinion cluster init --advertise https://HOST:PORT DIR...` | makes a server that runs alone node 1 of a cluster, with its drives and data ([Turn a single server into a cluster](#turn-a-single-server-into-a-cluster)) |
 | `pinion cluster join TOKEN --advertise https://HOST:PORT` | checks the CA named in the token, joins and receives a node certificate |
 | `pinion cluster token` | issues a new join token (only on the node with the CA); the previous token stops working |
-| `pinion cluster status ALIAS` | shows the nodes and their role in the metadata (Raft) group |
+| `pinion cluster status ALIAS` | shows the nodes, their role in the metadata (Raft) group and the version they run |
 | `pinion cluster remove ALIAS NODE_URL` | removes a node from the metadata membership |
 | `pinion cluster add ALIAS --nodes N [--drives PATH...]` | opens a request for new machines and prints `pinion join TOKEN` ([Add nodes to a distributed deployment](#add-nodes-to-a-distributed-deployment)); `--status` shows its progress, `--cancel` closes it |
 | `pinion cluster add ALIAS --witness` | opens a request for a witness, a machine with no drive that votes and holds locks ([A witness for two machines](#a-witness-for-two-machines)) |

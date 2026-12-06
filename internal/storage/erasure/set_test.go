@@ -103,12 +103,14 @@ type rig struct {
 	distributed bool
 	// now is Options.Now (nil: the clock).
 	now func() time.Time
+	// metaVersion is Options.MetaVersion (nil: this build's).
+	metaVersion func() int
 }
 
 // options returns the Options open uses.
 func (r *rig) options() Options {
 	return Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax, SHA256: r.sha256,
-		Distributed: r.distributed, Now: r.now}
+		Distributed: r.distributed, Now: r.now, MetaVersion: r.metaVersion}
 }
 
 // reopen opens the set again on the rig's drives as they are (a drive

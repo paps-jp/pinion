@@ -28,12 +28,18 @@ import (
 const MetaVersion = 4
 
 const (
-	// metaVersionPlain is the version written for metadata without inline
-	// data or a newer block hash.
-	metaVersionPlain = 2
-	// metaVersionInline is the version written for metadata with inline
+	// MetaVersionPlain is the version written for metadata without inline
+	// data or a newer block hash; every build since v2 reads it.
+	MetaVersionPlain = 2
+	// MetaVersionInline is the version written for metadata with inline
 	// data.
-	metaVersionInline = 3
+	MetaVersionInline = 3
+	// MetaVersionHash is the version written for metadata whose shard
+	// files use a block hash other than SHA-256.
+	MetaVersionHash = 4
+
+	metaVersionPlain  = MetaVersionPlain
+	metaVersionInline = MetaVersionInline
 )
 
 // Inline data: a small object is stored inside meta.json instead of in a
@@ -282,7 +288,7 @@ func Marshal(m *Meta) ([]byte, error) {
 	for i := range m.Versions {
 		v := &m.Versions[i]
 		if v.EC != nil && v.EC.Hash != "" {
-			m.V = MetaVersion
+			m.V = MetaVersionHash
 			break
 		}
 		if v.IsInline() {

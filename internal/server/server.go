@@ -877,6 +877,7 @@ func openLayout(ctx context.Context, cfg Config, cl *cluster) (*layout, error) {
 			set, name := si, setName(0, si)
 			o.Distributed = true
 			o.Locker = cl.locker
+			o.MetaVersion = cl.metaVersion
 			o.Name = name
 			o.OnChange = func(bucket, key string) { cl.notify(set, name, bucket, key) }
 		}

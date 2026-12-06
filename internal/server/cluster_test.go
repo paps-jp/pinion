@@ -24,6 +24,7 @@ import (
 
 	"github.com/paps-jp/pinion/internal/client"
 	"github.com/paps-jp/pinion/internal/server"
+	"github.com/paps-jp/pinion/internal/version"
 )
 
 const (
@@ -272,6 +273,12 @@ func TestDistributedCluster(t *testing.T) {
 	}
 	if leaders != 1 {
 		t.Fatalf("%d metadata leaders", leaders)
+	}
+	// Every node reports its version to the others.
+	for _, st := range nodes[1].inst.Nodes() {
+		if st.Version != version.Version {
+			t.Fatalf("node %s reports version %q", st.URL, st.Version)
+		}
 	}
 
 	// Concurrent writers on different nodes are serialized by the

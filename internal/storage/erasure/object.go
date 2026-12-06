@@ -101,7 +101,11 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}
-	data, rest, inline, err := objmeta.ReadInline(r, s.inlineMax)
+	limit := s.inlineMax
+	if s.metaVersion() < objmeta.MetaVersionInline {
+		limit = 0 // a node of the deployment cannot read inline data
+	}
+	data, rest, inline, err := objmeta.ReadInline(r, limit)
 	if err != nil {
 		return storage.ObjectInfo{}, err
 	}

@@ -244,11 +244,11 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
    ```
 
    ```text
-   NODE                               ONLINE   METADATA
-   https://node1:9000                 true     voter      (answering)
-   https://node2:9000                 true     leader
-   https://node3:9000                 true     voter
-   https://node4:9000                 true     voter
+   NODE                               ONLINE   METADATA  VERSION
+   https://node1:9000                 true     voter     v1.0.0          (answering)
+   https://node2:9000                 true     leader    v1.0.0
+   https://node3:9000                 true     voter     v1.0.0
+   https://node4:9000                 true     voter     v1.0.0
 
    metadata log: leader https://node2:9000, term 1, commit 1
    ```
@@ -259,7 +259,7 @@ PINION_STORAGE_CLASS_STANDARD=EC:3 pinion server /mnt/disk{1...8}
 | `pinion cluster init --advertise https://HOST:PORT DIR...` | 1 台で動いているサーバーを、ドライブとデータを残したまま、クラスタのノード 1 にします（[1 台のサーバーをクラスタにする](#1-台のサーバーをクラスタにする)） |
 | `pinion cluster join TOKEN --advertise https://HOST:PORT` | トークンの CA を確かめてから参加し、ノードの証明書を受け取ります |
 | `pinion cluster token` | 新しい参加トークンを発行します（CA のあるノードだけ）。前のトークンは使えなくなります |
-| `pinion cluster status ALIAS` | ノードの状態と、メタデータ（Raft）での役割を表示します |
+| `pinion cluster status ALIAS` | ノードの状態、メタデータ（Raft）での役割、動いている版を表示します |
 | `pinion cluster remove ALIAS NODE_URL` | ノードをメタデータの構成から外します |
 | `pinion cluster add ALIAS --nodes N [--drives PATH...]` | 新しいマシンの受付を始め、`pinion join TOKEN` を表示します（[分散構成にノードを足す](#分散構成にノードを足す)）。`--status` で進み具合、`--cancel` で取り消し |
 | `pinion cluster add ALIAS --witness` | 立会い役（ドライブを持たず、投票とロックだけをするマシン）の受付を始めます（[2 台のための立会い役](#2-台のための立会い役)） |

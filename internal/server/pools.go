@@ -363,6 +363,7 @@ func openPools(ctx context.Context, cfg Config, lay *layout, drives []drive.Driv
 				idx, name := si, setName(e.Index, s)
 				o.Distributed = true
 				o.Locker = cl.locker
+				o.MetaVersion = cl.metaVersion
 				o.Name = name
 				o.OnChange = func(bucket, key string) { cl.notify(idx, name, bucket, key) }
 			}

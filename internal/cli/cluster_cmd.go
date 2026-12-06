@@ -126,10 +126,11 @@ func runCluster(a *App, args []string) error {
 		var st struct {
 			Self  string `json:"self"`
 			Nodes []struct {
-				URL    string `json:"url"`
-				Online bool   `json:"online"`
-				Self   bool   `json:"self"`
-				Raft   string `json:"raft"`
+				URL     string `json:"url"`
+				Online  bool   `json:"online"`
+				Self    bool   `json:"self"`
+				Raft    string `json:"raft"`
+				Version string `json:"version,omitempty"`
 			} `json:"nodes"`
 			Metadata  map[string]any             `json:"metadata"`
 			Members   map[string]json.RawMessage `json:"members"`
@@ -143,7 +144,8 @@ func runCluster(a *App, args []string) error {
 			a.printJSON(a.Stdout, st)
 			return nil
 		}
-		fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s\n", "NODE", "ONLINE", "METADATA")
+		fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s %-16s\n", "NODE", "ONLINE", "METADATA", "VERSION")
+		versions := map[string]bool{}
 		for _, n := range st.Nodes {
 			mark := ""
 			if n.Self {
@@ -153,10 +155,18 @@ func runCluster(a *App, args []string) error {
 			if role == "" {
 				role = "-"
 			}
-			fmt.Fprintf(a.Stdout, "%-34s %-8v %-9s%s\n", n.URL, n.Online, role, mark)
+			ver := n.Version
+			if ver == "" {
+				ver = "-"
+			}
+			versions[ver] = true
+			fmt.Fprintf(a.Stdout, "%-34s %-8v %-9s %-16s%s\n", n.URL, n.Online, role, ver, mark)
 		}
 		for _, w := range st.Witnesses {
-			fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s  (witness: votes and locks, no data)\n", w, "-", "voter")
+			fmt.Fprintf(a.Stdout, "%-34s %-8s %-9s %-16s  (witness: votes and locks, no data)\n", w, "-", "voter", "-")
+		}
+		if len(versions) > 1 {
+			fmt.Fprintln(a.Stdout, "\nThe nodes run different versions (or one was not heard from): new objects use only the formats every node reads until all run the same version.")
 		}
 		fmt.Fprintf(a.Stdout, "\nmetadata log: leader %v, term %v, commit %v\n", st.Metadata["leader"], st.Metadata["term"], st.Metadata["commit"])
 		for i, g := range st.LockNodes {
