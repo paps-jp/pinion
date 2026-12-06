@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install Pinion from the release binaries, Docker, Docker Compose or the source, run it as a systemd service, and upgrade or remove it.
+description: Install Pinion from the release binaries, Docker, Docker Compose or the source, run it as a systemd or Windows service, and upgrade or remove it.
 ---
 
 Pinion is a single binary (`pinion`, or `pinion.exe` on Windows) that is both the server and the client. It is written with the Go standard library only, so it needs no shared libraries or runtime. This page covers every way to install it, the settings for running it like a production service, and how to upgrade and uninstall it. To simply try it out, start with the [Quickstart](/quickstart/).
@@ -400,16 +400,68 @@ To start the server at boot and restart it when it fails, run it as a systemd se
 
 For several drives, write `PINION_VOLUMES=/mnt/disk{1...4}/pinion`. For TLS, metrics and logging, see [Operations](/operations/).
 
+## Run as a Windows service
+
+`pinion service` registers the server as a Windows service. It starts at boot without anyone signing in, and Windows restarts it when it fails (after 5 seconds, then 5 seconds, then 30 seconds). Run these commands in PowerShell opened with **Run as administrator**.
+
+1. Put the binary in a lasting folder; the service runs the file where it is.
+
+   ```powershell
+   New-Item -ItemType Directory -Force "C:\Program Files\Pinion" | Out-Null
+   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion"
+   ```
+
+2. Install the service. Arguments after the service's own flags go to `pinion server`; here the data goes to `D:\pinion-data`. Without a data path it goes to `C:\ProgramData\pinion\data`.
+
+   ```powershell
+   & "C:\Program Files\Pinion\pinion.exe" service install D:\pinion-data
+   ```
+
+   The service runs as LocalSystem. Its folder `C:\ProgramData\pinion` holds the settings file, the log, the generated credentials and the CLI configuration; only SYSTEM and Administrators may open it.
+
+3. To choose the root user and password, write them to `C:\ProgramData\pinion\pinion.env` before the first start (one `KEY=VALUE` per line). Any setting of `pinion server` can go there, for example `PINION_ADDRESS` or `PINION_PLUGINS_DIR`. Without the file, the server generates credentials into `C:\ProgramData\pinion\credentials.json`.
+
+   ```ini
+   PINION_ROOT_USER=admin
+   PINION_ROOT_PASSWORD=replace-with-a-long-random-secret
+   ```
+
+4. Start the service and check it.
+
+   ```powershell
+   & "C:\Program Files\Pinion\pinion.exe" service start
+   & "C:\Program Files\Pinion\pinion.exe" service status
+   Get-Content C:\ProgramData\pinion\pinion.log -Tail 20 -Wait
+   ```
+
+   When the server cannot start (a port in use, a drive missing), `pinion service start` prints the end of the log. The log is moved to `pinion.log.1` at 32 MiB.
+
+   The service does not register the `local` alias. Register it for your own user:
+
+   ```powershell
+   pinion alias set local http://127.0.0.1:9000 admin 'replace-with-a-long-random-secret'
+   ```
+
+5. Let other computers reach it. Windows Defender Firewall does not ask for a service, so allow the ports yourself:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName Pinion -Direction Inbound -Protocol TCP -LocalPort 9000,9001 -Action Allow
+   ```
+
+| Command | What it does |
+|---|---|
+| `pinion service install [--name pinion] [--config-dir DIR] [--manual] [SERVER ARGS...]` | Register the service (`--manual`: do not start at boot) |
+| `pinion service start` / `stop` | Start, or stop and wait until it has stopped |
+| `pinion service status` | State, process, start mode, command line and the folder |
+| `pinion service uninstall` | Stop and remove the service; the folder and the data are kept |
+
+`--name` runs several servers side by side, each with its own folder (`C:\ProgramData\NAME`) and its own ports. To change the arguments, run `pinion service uninstall` and install again; the data stays. `services.msc` and `Get-Service pinion` show the service too.
+
 ## Windows notes
 
 - The configuration directory is `%USERPROFILE%\.pinion` (for example `C:\Users\you\.pinion`). Data goes to `%USERPROFILE%\.pinion\data` by default.
 - By default the server listens on every network, so Windows Defender Firewall may ask for permission the first time. To use it only on this PC, run `pinion server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001`.
-- Running as a Windows service is not supported (a service registered with `sc.exe create` does not answer the service control manager). To start it at sign-in, use Task Scheduler:
-
-  ```powershell
-  schtasks /Create /TN Pinion /SC ONLOGON /TR "C:\pinion\pinion.exe server D:\pinion-data"
-  ```
-
+- To keep the server running without anyone signed in, run it as a service ([Run as a Windows service](#run-as-a-windows-service)).
 - Ctrl+C stops the server.
 - When the CLI takes a local file, a path with a drive letter (`C:\photos\cat.jpg`) or one starting with `.` (`.\cat.jpg`) is always read as local.
 - The temporary data of `pinion server --dev` goes under `%TEMP%` and is deleted on exit.
@@ -451,6 +503,14 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    sudo systemctl start pinion
    ```
 
+   As a Windows service (in an administrator PowerShell):
+
+   ```powershell
+   & "C:\Program Files\Pinion\pinion.exe" service stop
+   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion" -Force
+   & "C:\Program Files\Pinion\pinion.exe" service start
+   ```
+
    With Docker Compose, change the `image` tag to the new version, then run:
 
    ```sh
@@ -483,6 +543,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
      sudo systemctl daemon-reload
      ```
 
+   - Windows service: `pinion service uninstall` (in an administrator PowerShell)
    - Docker: `docker rm -f pinion`
    - Docker Compose: `docker compose down`
 
@@ -493,6 +554,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    ```sh
    rm -rf ~/.pinion                      # default configuration directory (includes the default data)
    sudo rm -rf /var/lib/pinion /etc/pinion   # created in the systemd example
+   Remove-Item -Recurse C:\ProgramData\pinion  # Windows service (PowerShell as administrator)
    docker volume rm pinion-data           # Docker named volume
    ```
 

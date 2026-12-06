@@ -1,6 +1,6 @@
 ---
 title: インストール
-description: リリースのバイナリ、Docker、Docker Compose、ソースからのビルドで Pinion を入れ、systemd のサービスとして動かし、更新・削除するまでの手順です。
+description: リリースのバイナリ、Docker、Docker Compose、ソースからのビルドで Pinion を入れ、systemd や Windows のサービスとして動かし、更新・削除するまでの手順です。
 ---
 
 Pinion は 1 つのバイナリ（`pinion`、Windows では `pinion.exe`）で、サーバーとクライアントの両方の役割を持ちます。本体は Go の標準ライブラリだけで書いていて、実行に必要なライブラリやランタイムはありません。このページでは、使う環境に合わせた入れ方と、本番に近い形で動かすための設定、更新と削除の方法を説明します。とりあえず動かしてみたいときは[クイックスタート](/quickstart/)から始めてください。
@@ -400,16 +400,68 @@ go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version
 
 複数のドライブを使うときは `PINION_VOLUMES=/mnt/disk{1...4}/pinion` のように書きます。TLS、メトリクス、ログの設定は[本番での運用](/operations/)を見てください。
 
+## Windows のサービスとして動かす
+
+`pinion service` で、サーバーを Windows のサービスとして登録できます。誰もサインインしていなくても OS の起動とともに立ち上がり、落ちたときは Windows が起動し直します（5 秒後、5 秒後、その後は 30 秒後）。以下のコマンドは、「管理者として実行」で開いた PowerShell で実行します。
+
+1. バイナリを、ずっと置いておくフォルダーに置きます。サービスはその場所のファイルを動かします。
+
+   ```powershell
+   New-Item -ItemType Directory -Force "C:\Program Files\Pinion" | Out-Null
+   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion"
+   ```
+
+2. サービスを登録します。サービス用のフラグ以外の引数は、`pinion server` に渡ります。この例ではデータを `D:\pinion-data` に置きます。データの場所を書かないときは `C:\ProgramData\pinion\data` です。
+
+   ```powershell
+   & "C:\Program Files\Pinion\pinion.exe" service install D:\pinion-data
+   ```
+
+   サービスは LocalSystem で動きます。フォルダー `C:\ProgramData\pinion` には、設定ファイル、ログ、自動で作った鍵、CLI の設定を置きます。開けるのは SYSTEM と Administrators だけです。
+
+3. root のユーザー名とパスワードを自分で決めるときは、最初に起動する前に `C:\ProgramData\pinion\pinion.env` に書きます（1 行に 1 つ、`KEY=VALUE`）。`PINION_ADDRESS` や `PINION_PLUGINS_DIR` など、`pinion server` の設定はどれも書けます。このファイルがなければ、サーバーが鍵を作って `C:\ProgramData\pinion\credentials.json` に保存します。
+
+   ```ini
+   PINION_ROOT_USER=admin
+   PINION_ROOT_PASSWORD=replace-with-a-long-random-secret
+   ```
+
+4. サービスを起動して、状態を確かめます。
+
+   ```powershell
+   & "C:\Program Files\Pinion\pinion.exe" service start
+   & "C:\Program Files\Pinion\pinion.exe" service status
+   Get-Content C:\ProgramData\pinion\pinion.log -Tail 20 -Wait
+   ```
+
+   サーバーが起動できないとき（ポートが使われている、ドライブがないなど）は、`pinion service start` がログの最後を表示します。ログは 32 MiB を超えると `pinion.log.1` に移します。
+
+   サービスは別名 `local` を登録しません。自分のユーザーで登録します。
+
+   ```powershell
+   pinion alias set local http://127.0.0.1:9000 admin 'replace-with-a-long-random-secret'
+   ```
+
+5. ほかのコンピューターから使えるようにします。サービスについては Windows Defender ファイアウォールが確認を出さないので、ポートを自分で開けます。
+
+   ```powershell
+   New-NetFirewallRule -DisplayName Pinion -Direction Inbound -Protocol TCP -LocalPort 9000,9001 -Action Allow
+   ```
+
+| コマンド | すること |
+|---|---|
+| `pinion service install [--name pinion] [--config-dir DIR] [--manual] [サーバーの引数...]` | サービスを登録する（`--manual`：OS の起動時には立ち上げない） |
+| `pinion service start` / `stop` | 起動する／止まるまで待って止める |
+| `pinion service status` | 状態、プロセス、起動の種類、コマンドライン、フォルダー |
+| `pinion service uninstall` | 止めて登録を消す。フォルダーとデータは残る |
+
+`--name` を使うと、複数のサーバーを並べて動かせます。それぞれに専用のフォルダー（`C:\ProgramData\名前`）とポートを使います。引数を変えるときは、`pinion service uninstall` してから登録し直します。データはそのまま残ります。`services.msc` や `Get-Service pinion` でも見られます。
+
 ## Windows で使うときの注意
 
 - 設定ディレクトリは `%USERPROFILE%\.pinion` です（例：`C:\Users\you\.pinion`）。データの既定の置き場所は `%USERPROFILE%\.pinion\data` です。
 - 既定ではすべてのネットワークで待ち受けるため、初回の起動時に Windows Defender ファイアウォールの確認が出ることがあります。この PC の中だけで使うなら `pinion server --address 127.0.0.1:9000 --console-address 127.0.0.1:9001` とします。
-- Windows のサービスとしての登録には対応していません（`sc.exe create` で登録しても、サービスの制御に応答しません）。ログオン時に自動で起動したいときは、タスク スケジューラを使います。
-
-  ```powershell
-  schtasks /Create /TN Pinion /SC ONLOGON /TR "C:\pinion\pinion.exe server D:\pinion-data"
-  ```
-
+- 誰もサインインしていなくても動かし続けるには、サービスにします（[Windows のサービスとして動かす](#windows-のサービスとして動かす)）。
 - サーバーは Ctrl+C で止まります。
 - CLI でローカルのファイルを指定するときは、`C:\photos\cat.jpg` のようなドライブ名付きのパスか、`.\cat.jpg` のように `.` で始まるパスを使うと確実です。
 - `pinion server --dev` の一時データは `%TEMP%` の下に作られ、終了時に消えます。
@@ -451,6 +503,14 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
    sudo systemctl start pinion
    ```
 
+   Windows のサービスでは、管理者の PowerShell で次を実行します。
+
+   ```powershell
+   & "C:\Program Files\Pinion\pinion.exe" service stop
+   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion" -Force
+   & "C:\Program Files\Pinion\pinion.exe" service start
+   ```
+
    Docker Compose では、`image` のタグを新しい版に書き換えてから次を実行します。
 
    ```sh
@@ -483,6 +543,7 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
      sudo systemctl daemon-reload
      ```
 
+   - Windows のサービス：`pinion service uninstall`（管理者の PowerShell で）
    - Docker：`docker rm -f pinion`
    - Docker Compose：`docker compose down`
 
@@ -493,6 +554,7 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
    ```sh
    rm -rf ~/.pinion                      # 既定の設定ディレクトリ（既定のデータを含む）
    sudo rm -rf /var/lib/pinion /etc/pinion   # systemd の例で作ったもの
+   Remove-Item -Recurse C:\ProgramData\pinion  # Windows のサービス（管理者の PowerShell で）
    docker volume rm pinion-data           # Docker の名前付きボリューム
    ```
 

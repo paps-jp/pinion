@@ -81,6 +81,7 @@ func init() {
 		{"dev", devUsage, "Run a multi-node cluster in one process for learning and tests (chaos enabled)", runDev},
 		{"cluster", clusterUsage, "Create (init), join and inspect multi-node clusters with automatic mutual TLS", runCluster},
 		{"join", joinUsage, "Add this machine to a running cluster as a node of a new pool, then run the server", runJoin},
+		{"service", serviceUsage, "Run the server as a Windows service (install, start, stop, status, uninstall)", runService},
 		{"chaos", chaosUsage, "Inject drive faults into a dev or PINION_CHAOS=1 server (kill, slow, corrupt, revive)", runChaos},
 		{"doctor", "doctor [ALIAS] [--data-dir DIR] [--port 9000]", "Diagnose connectivity, clocks, TLS, protection and local disks", runDoctor},
 		{"events", "events add|ls|rm ALIAS/BUCKET ... | events targets|replay|retry ALIAS", "Bucket event notifications (webhooks), replay and dead-letter retry", runEvents},
