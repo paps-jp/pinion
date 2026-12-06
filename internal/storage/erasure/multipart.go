@@ -58,7 +58,12 @@ func (s *Set) loadUploads(ctx context.Context) error {
 	for id := range ids {
 		v := s.vote(ctx, uploadDir(id)+"/upload.json")
 		if v.votes() < rq {
-			s.removeAll(ctx, uploadDir(id))
+			// A leftover of an interrupted create or abort, unless the
+			// missing copies are on drives that did not answer, or another
+			// node is creating it right now.
+			if v.failed == 0 && !s.recent(ctx, uploadDir(id)) {
+				s.removeAll(ctx, uploadDir(id))
+			}
 			continue
 		}
 		var u upload
@@ -66,7 +71,9 @@ func (s *Set) loadUploads(ctx context.Context) error {
 			return fmt.Errorf("corrupt upload %s: %w", id, err)
 		}
 		if _, ok := s.buckets[u.Bucket]; !ok {
-			s.removeAll(ctx, uploadDir(id))
+			if !s.recent(ctx, uploadDir(id)) {
+				s.removeAll(ctx, uploadDir(id))
+			}
 			continue
 		}
 		s.uploads[u.UploadID] = &u
@@ -415,7 +422,7 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 	// that misses a part file gets the metadata only and is healed later.
 	var moves []move
 	for i := range v.Parts {
-		newName := "d-" + topology.NewID()
+		newName := dataPrefix + topology.NewID()
 		moves = append(moves, move{src: dir + "/" + v.Parts[i].File, dst: newName})
 		v.Parts[i].File = newName
 	}

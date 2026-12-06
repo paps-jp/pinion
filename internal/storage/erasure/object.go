@@ -119,7 +119,7 @@ func (s *Set) PutObject(ctx context.Context, bucketName, key string, r io.Reader
 	if opts.Checksums != nil {
 		sums = opts.Checksums()
 	}
-	file := "d-" + topology.NewID()
+	file := dataPrefix + topology.NewID()
 	v := objmeta.Version{
 		Size: size, ETag: md5hex, ModTime: s.now(),
 		ContentType: opts.ContentType, UserMeta: opts.UserMeta, SysMeta: opts.SysMeta,
@@ -186,7 +186,7 @@ func (s *Set) spillInline(ctx context.Context, key string, v *objmeta.Version) (
 	if err != nil {
 		return nil, nil, err
 	}
-	file := "d-" + topology.NewID()
+	file := dataPrefix + topology.NewID()
 	v.Parts[0].File = file
 	v.EC = &e
 	v.Inline, v.InlineCRC = nil, ""

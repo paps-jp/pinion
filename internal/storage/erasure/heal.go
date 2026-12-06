@@ -327,11 +327,20 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 		}
 	}
 	if key == "" {
-		// No readable metadata anywhere: a leftover of an interrupted write.
-		if v.failed > 0 {
+		it.Key = strings.TrimPrefix(dir, bucketDir(bucketName)+"/objects/")
+		for _, p := range v.present {
+			if p {
+				// Metadata this build cannot read: written by a newer version
+				// (during a rolling upgrade) or damaged. Never remove it.
+				it.State, it.Detail = storage.HealFailed, "metadata this version cannot read"
+				return it
+			}
+		}
+		// No metadata anywhere: a leftover of an interrupted write, unless
+		// a drive did not answer or a write is still putting files there.
+		if v.failed > 0 || s.touchedSince(ctx, dir, s.now().Add(-staleTmp)) {
 			return it
 		}
-		it.Key = strings.TrimPrefix(dir, bucketDir(bucketName)+"/objects/")
 		if o.DryRun {
 			it.State, it.Detail = storage.HealDamaged, "directory without metadata"
 			return it
@@ -435,7 +444,8 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 			}
 		}
 	}
-	// Unreferenced files (old versions whose removal missed a drive).
+	// Unreferenced data files (old versions whose removal missed a drive).
+	// Only the names this code writes: a file a newer version added stays.
 	garbage := make([][]string, n)
 	s.each(ctx, func(p int, d drive.Drive) error {
 		ents, err := d.List(ctx, dir)
@@ -443,7 +453,7 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 			return err
 		}
 		for _, e := range ents {
-			if !e.Dir && !referenced[e.Name] && !strings.Contains(e.Name, ".tmp-") {
+			if !e.Dir && !referenced[e.Name] && strings.HasPrefix(e.Name, dataPrefix) && !strings.Contains(e.Name, ".tmp-") {
 				garbage[p] = append(garbage[p], e.Name)
 			}
 		}
@@ -477,11 +487,9 @@ func (s *Set) healDirLocked(ctx context.Context, bucketName, dir string, o stora
 			it.State, it.Detail = storage.HealFailed, err.Error()
 		}
 	}
-	raw, err := objmeta.Marshal(m)
-	if err != nil {
-		it.State, it.Detail = storage.HealFailed, err.Error()
-		return it
-	}
+	// The quorum's bytes, not m encoded again: every copy stays identical,
+	// whichever version wrote it.
+	raw := v.raw
 	for _, p := range fix {
 		d := s.drives[p]
 		for _, g := range garbage[p] {

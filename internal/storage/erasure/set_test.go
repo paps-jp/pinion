@@ -99,6 +99,31 @@ type rig struct {
 	inlineMax int64
 	// sha256 is Options.SHA256 (new shard files hashed with SHA-256).
 	sha256 bool
+	// distributed is Options.Distributed (drives shared with other nodes).
+	distributed bool
+	// now is Options.Now (nil: the clock).
+	now func() time.Time
+}
+
+// options returns the Options open uses.
+func (r *rig) options() Options {
+	return Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax, SHA256: r.sha256,
+		Distributed: r.distributed, Now: r.now}
+}
+
+// reopen opens the set again on the rig's drives as they are (a drive
+// switched off stays off), as a restarting node does.
+func (r *rig) reopen() {
+	r.t.Helper()
+	ds := make([]drive.Drive, len(r.drives))
+	for i, d := range r.drives {
+		ds[i] = d
+	}
+	s, err := Open(context.Background(), 0, ds, r.options())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.set = s
 }
 
 func newRig(t *testing.T, n, parity int) *rig {
@@ -129,7 +154,7 @@ func (r *rig) open() {
 	if _, err := LoadPool(ctx, ds, len(ds), r.parity); err != nil {
 		r.t.Fatal(err)
 	}
-	s, err := Open(ctx, 0, ds, Options{Parity: r.parity, BlockSize: 1000, InlineMax: r.inlineMax, SHA256: r.sha256})
+	s, err := Open(ctx, 0, ds, r.options())
 	if err != nil {
 		r.t.Fatal(err)
 	}

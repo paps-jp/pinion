@@ -118,7 +118,7 @@ func (s *Set) MoveKey(ctx context.Context, bucketName, key string, dst storage.S
 				if err != nil {
 					return 0, fmt.Errorf("move %s/%s: write version %s part %d: %w", bucketName, key, v.VersionID, p.N, err)
 				}
-				file := "d-" + topology.NewID()
+				file := dataPrefix + topology.NewID()
 				moves = append(moves, move{src: tmp, dst: file})
 				if n != p.Size {
 					return 0, fmt.Errorf("move %s/%s: version %s part %d: read %d of %d bytes", bucketName, key, v.VersionID, p.N, n, p.Size)

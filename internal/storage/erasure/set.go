@@ -45,6 +45,7 @@ import (
 const (
 	sysDir        = ".pinion.sys"
 	tmpDir        = sysDir + "/tmp"
+	dataPrefix    = "d-" // shard files in an object directory
 	mpDir         = sysDir + "/multipart"
 	bucketsDir    = "buckets"
 	bucketPrefix  = "bkt-"
@@ -90,6 +91,70 @@ type Options struct {
 	// position of the set, which differs between nodes that run with and
 	// without a decommissioned pool. Empty: "set<index>".
 	Name string
+}
+
+// staleTmp is how long a file in the temporary folder must have been left
+// alone before a starting node removes it. Writes in flight keep their
+// files' modification times current.
+const staleTmp = time.Hour
+
+// cleanTmp removes what interrupted writes left in the temporary folder of
+// every drive. A single node owns its drives, so it empties the folder. In
+// a cluster the drives are shared: other nodes may be writing there right
+// now, so only entries untouched for staleTmp go.
+func (s *Set) cleanTmp(ctx context.Context) {
+	if !s.opts.Distributed {
+		s.each(ctx, func(_ int, d drive.Drive) error {
+			if err := d.Remove(ctx, tmpDir); err != nil {
+				return err
+			}
+			return d.WriteFile(ctx, tmpDir+"/.keep", nil)
+		})
+		return
+	}
+	cutoff := s.now().Add(-staleTmp)
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		ents, err := d.List(ctx, tmpDir)
+		if drive.IsNotFound(err) {
+			return d.WriteFile(ctx, tmpDir+"/.keep", nil)
+		}
+		if err != nil {
+			return err
+		}
+		for _, e := range ents {
+			if e.Name == ".keep" {
+				continue
+			}
+			p := tmpDir + "/" + e.Name
+			if fi, err := d.Stat(ctx, p); err == nil && fi.ModTime.Before(cutoff) {
+				d.Remove(ctx, p)
+			}
+		}
+		return nil
+	})
+}
+
+// recent reports whether path changed within staleTmp on any drive, so
+// cleanup leaves it to the node that may still be writing it. A single
+// node has no other writers: never.
+func (s *Set) recent(ctx context.Context, path string) bool {
+	return s.opts.Distributed && s.touchedSince(ctx, path, s.now().Add(-staleTmp))
+}
+
+// touchedSince reports whether path changed after cutoff on any drive.
+func (s *Set) touchedSince(ctx context.Context, path string, cutoff time.Time) bool {
+	var mu sync.Mutex
+	found := false
+	s.each(ctx, func(_ int, d drive.Drive) error {
+		fi, err := d.Stat(ctx, path)
+		if err == nil && fi.ModTime.After(cutoff) {
+			mu.Lock()
+			found = true
+			mu.Unlock()
+		}
+		return err
+	})
+	return found
 }
 
 // Set is an erasure-coded storage.SetBackend.
@@ -177,15 +242,7 @@ func Open(ctx context.Context, index int, drives []drive.Drive, opts Options) (*
 	s := &Set{index: index, drives: drives, opts: opts, buckets: map[string]*bucket{}, uploads: map[string]*upload{},
 		inlineMax: objmeta.InlineLimit(opts.InlineMax, n)}
 	s.heal.init()
-	s.each(ctx, func(_ int, d drive.Drive) error {
-		if err := d.Remove(ctx, tmpDir); err != nil {
-			return err
-		}
-		if err := d.WriteFile(ctx, tmpDir+"/.keep", nil); err != nil {
-			return err
-		}
-		return nil
-	})
+	s.cleanTmp(ctx)
 	if err := s.loadBuckets(ctx); err != nil {
 		return nil, err
 	}
