@@ -196,12 +196,38 @@ func (r Remote) Unlock(ctx context.Context, res, owner string) error {
 
 // Locker acquires locks on a majority of nodes.
 type Locker struct {
-	Nodes   []Node
+	Nodes []Node
+	// Groups, when set, are groups of Nodes (by index): a lock then needs a
+	// majority of every group instead of a majority of Nodes. A node in
+	// several groups grants the lock once, so the groups never compete
+	// with each other for it (the lock service while it moves to other
+	// nodes).
+	Groups  [][]int
 	TTL     time.Duration
 	Timeout time.Duration
 	// OnLost is called when a held lock can no longer be refreshed on a
 	// majority (e.g. a network partition); it may be nil.
 	OnLost func(resource string)
+}
+
+// quorate reports whether the grants in got make a majority of Nodes, or
+// of every group.
+func (l *Locker) quorate(got []bool) bool {
+	if len(l.Groups) == 0 {
+		return count(got) >= len(l.Nodes)/2+1
+	}
+	for _, g := range l.Groups {
+		n := 0
+		for _, i := range g {
+			if i < len(got) && got[i] {
+				n++
+			}
+		}
+		if n < len(g)/2+1 {
+			return false
+		}
+	}
+	return true
 }
 
 func (l *Locker) ttl() time.Duration {
@@ -252,11 +278,10 @@ func (l *Locker) Lock(ctx context.Context, resource string) (func(), error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	owner := newOwner()
-	quorum := len(l.Nodes)/2 + 1
 	ttl := l.ttl()
 	for attempt := 0; ; attempt++ {
 		got := l.each(func(n Node) (bool, error) { return n.Lock(ctx, resource, owner, ttl) })
-		if count(got) >= quorum {
+		if l.quorate(got) {
 			return l.held(resource, owner), nil
 		}
 		// Release partial grants so another contender can win.
@@ -308,7 +333,7 @@ func (l *Locker) held(resource, owner string) func() {
 				ctx, cancel := context.WithTimeout(context.Background(), ttl/3)
 				ok := l.each(func(n Node) (bool, error) { return n.Refresh(ctx, resource, owner, ttl) })
 				cancel()
-				if count(ok) < len(l.Nodes)/2+1 && l.OnLost != nil {
+				if !l.quorate(ok) && l.OnLost != nil {
 					l.OnLost(resource)
 				}
 			}

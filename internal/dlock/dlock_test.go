@@ -55,6 +55,42 @@ func TestMutualExclusion(t *testing.T) {
 	}
 }
 
+// While the lock service moves from nodes {a, b} to {a, b, c}, a lock needs
+// a majority of both groups. a and b are in both: they grant it once, and
+// it excludes the lockers of either group alone.
+func TestOverlappingGroups(t *testing.T) {
+	ctx := context.Background()
+	a, b, c := NewTable(), NewTable(), NewTable()
+	joint := &Locker{Nodes: []Node{a, b, c}, Groups: [][]int{{0, 1}, {0, 1, 2}}, Timeout: 2 * time.Second}
+	start := time.Now()
+	unlock, err := joint.Lock(ctx, "r")
+	if err != nil || time.Since(start) > time.Second {
+		t.Fatalf("joint lock: %v after %v", err, time.Since(start))
+	}
+	old := &Locker{Nodes: []Node{a, b}, Timeout: 100 * time.Millisecond}
+	next := &Locker{Nodes: []Node{a, b, c}, Timeout: 100 * time.Millisecond}
+	for name, l := range map[string]*Locker{"old": old, "new": next} {
+		if _, err := l.Lock(ctx, "r"); !errors.Is(err, ErrTimeout) {
+			t.Fatalf("%s group took the lock the joint holder has: %v", name, err)
+		}
+	}
+	unlock()
+	for name, l := range map[string]*Locker{"old": old, "new": next} {
+		u, err := l.Lock(ctx, "r")
+		if err != nil {
+			t.Fatalf("%s group after the release: %v", name, err)
+		}
+		u()
+	}
+	// A majority of the new group alone (a and c, with b held by another
+	// owner) is not enough: the old group has only a.
+	_, _ = b.Lock(ctx, "s", "x", time.Minute)
+	short := &Locker{Nodes: joint.Nodes, Groups: joint.Groups, Timeout: 100 * time.Millisecond}
+	if _, err := short.Lock(ctx, "s"); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("joint lock with one node of the old group: %v", err)
+	}
+}
+
 func TestNoQuorumTimesOut(t *testing.T) {
 	l := &Locker{Nodes: []Node{NewTable(), down{}, down{}}, Timeout: 100 * time.Millisecond}
 	if _, err := l.Lock(context.Background(), "r"); !errors.Is(err, ErrTimeout) {

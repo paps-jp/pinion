@@ -30,29 +30,18 @@ type lockSwitch struct {
 }
 
 type lockGroups struct {
-	nodes  [][]string // the groups, by node URL (for comparison)
-	groups []*dlock.Locker
+	nodes [][]string // the groups, by node URL (for comparison)
+	// locker asks every node of the groups once and needs a majority of
+	// each group. Locking the groups one after the other (each with its own
+	// owner) made a node of both groups refuse the second grant, so every
+	// lock taken while the service moved waited for its timeout.
+	locker *dlock.Locker
 }
 
-// Lock takes resource on every group (in order, so that two writers never
-// wait for each other) and returns the function that releases it.
+// Lock takes resource on a majority of every group and returns the function
+// that releases it.
 func (s *lockSwitch) Lock(ctx context.Context, resource string) (func(), error) {
-	g := s.cur.Load()
-	var unlocks []func()
-	release := func() {
-		for i := len(unlocks) - 1; i >= 0; i-- {
-			unlocks[i]()
-		}
-	}
-	for _, l := range g.groups {
-		u, err := l.Lock(ctx, resource)
-		if err != nil {
-			release()
-			return nil, err
-		}
-		unlocks = append(unlocks, u)
-	}
-	return release, nil
+	return s.cur.Load().locker.Lock(ctx, resource)
 }
 
 // setLockGroups makes the lock service use groups (each a list of node
@@ -63,29 +52,35 @@ func (c *cluster) setLockGroups(groups [][]string) {
 	}
 	v := c.view()
 	g := &lockGroups{nodes: groups}
+	l := &dlock.Locker{OnLost: func(res string) {
+		c.log.Warn("lost the distributed lock quorum while holding a lock", "resource", res)
+	}}
+	var urls []string // the members of l.Nodes, each once
 	for _, nodes := range groups {
-		var members []dlock.Node
+		var idx []int
 		for _, n := range nodes {
-			if n == c.selfURL {
-				members = append(members, c.locks)
+			if i := slices.Index(urls, n); i >= 0 {
+				idx = append(idx, i)
 				continue
 			}
-			i := slices.Index(v.nodes, n)
-			if i < 0 {
-				// A witness: it holds locks but no drive.
-				if cl := c.clientFor(n); cl != nil {
-					members = append(members, dlock.Remote{C: cl})
-					continue
-				}
+			var member dlock.Node
+			if n == c.selfURL {
+				member = c.locks
+			} else if i := slices.Index(v.nodes, n); i >= 0 {
+				member = dlock.Remote{C: v.clients[i]}
+			} else if cl := c.clientFor(n); cl != nil {
+				member = dlock.Remote{C: cl} // a witness: it holds locks but no drive
+			} else {
 				c.log.Warn("a node of the lock group is not in the deployment", "node", n)
 				continue
 			}
-			members = append(members, dlock.Remote{C: v.clients[i]})
+			idx = append(idx, len(urls))
+			urls = append(urls, n)
+			l.Nodes = append(l.Nodes, member)
 		}
-		g.groups = append(g.groups, &dlock.Locker{Nodes: members, OnLost: func(res string) {
-			c.log.Warn("lost the distributed lock quorum while holding a lock", "resource", res)
-		}})
+		l.Groups = append(l.Groups, idx)
 	}
+	g.locker = l
 	if old := c.locker.cur.Load(); old != nil {
 		c.log.Info("lock group changed", "groups", groups)
 	}
