@@ -359,6 +359,24 @@ func TestDistributedPoolExpansion(t *testing.T) {
 			t.Fatalf("old/%d read through node 4 differs", i)
 		}
 	}
+	// A node just started may answer 503 until it has reached the drives
+	// of the others (slow on a loaded machine): wait until each writes.
+	for i := range c {
+		for deadline := time.Now().Add(20 * time.Second); ; {
+			_, err := c[i].PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("grow"), Key: aws.String(fmt.Sprintf("probe/%d", i)),
+				Body: strings.NewReader("x")})
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("node %d does not take writes: %v", i+1, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if _, err := c[i].DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String("grow"), Key: aws.String(fmt.Sprintf("probe/%d", i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// New objects go to both pools and are read on every node.
 	for i := 0; i < 40; i++ {
 		if _, err := c[i%4].PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("grow"), Key: aws.String(fmt.Sprintf("new/%d", i)),
