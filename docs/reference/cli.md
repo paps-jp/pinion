@@ -325,10 +325,10 @@ pinion mcp ALIAS [--allow-write [--no-approval]] [--session ID] | mcp approvals 
 
 ## pinion search
 
-Find objects by key, size, age, content type, metadata and tags.
+Find objects by key, size, age, content type, metadata, tags and contents (text:).
 
 ```
-pinion search ALIAS[/BUCKET] QUERY... [--limit 100] [--all]
+pinion search ALIAS[/BUCKET] QUERY... [--limit 100] [--all] [--sort relevance|key] [--per-object 10] [--per-group N] [--all-documents]
 ```
 
 ## pinion wait

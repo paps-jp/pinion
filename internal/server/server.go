@@ -41,6 +41,7 @@ import (
 	"github.com/paps-jp/pinion/internal/storage/drive"
 	"github.com/paps-jp/pinion/internal/storage/erasure"
 	"github.com/paps-jp/pinion/internal/storage/overlay"
+	"github.com/paps-jp/pinion/internal/textindex"
 	"github.com/paps-jp/pinion/internal/topology"
 	"github.com/paps-jp/pinion/internal/version"
 )
@@ -108,6 +109,10 @@ type Config struct {
 	// PluginsDir holds the WASM and gRPC plugins to load (one directory
 	// per plugin with a pinion-plugin.yaml; PINION_PLUGINS_DIR).
 	PluginsDir string
+	// BundledPluginsDir holds the plugins shipped with Pinion (the
+	// plugins directory next to the executable; "" loads none). A plugin
+	// of the same name in PluginsDir replaces the bundled one.
+	BundledPluginsDir string
 	// KMSPlugin names a kms/v1 plugin that issues the keys of new SSE-S3
 	// and SSE-KMS objects (PINION_KMS_PLUGIN).
 	KMSPlugin string
@@ -175,8 +180,12 @@ type Instance struct {
 	Handler *s3.Server
 	// Approvals gates the MCP write tools of AI agents.
 	Approvals *approval.Manager
-	// Plugins are the WASM and gRPC plugins (nil without PluginsDir).
-	Plugins  *plugin.Manager
+	// Plugins are the WASM and gRPC plugins (nil without PluginsDir and
+	// bundled plugins).
+	Plugins *plugin.Manager
+	// Text feeds object contents to the text search plugin (nil without
+	// plugins).
+	Text     *textindex.Feeder
 	IAM      *iam.Store
 	Scanner  *lifecycle.Scanner
 	Notifier *notify.Notifier
@@ -196,6 +205,7 @@ type Instance struct {
 	heal     time.Duration
 	// Distributed pool state (nil on a single node).
 	cluster  *cluster
+	textDuty *textDuty // in a cluster with text search
 	dev      bool
 	iamRepl  *iamReplicator
 	chaosCtl *chaosControl
@@ -524,8 +534,10 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	h.ExtraMetrics = in.writeMetrics
 	h.Hooks = cfg.Hooks
 	notifyTargets := cfg.NotifyTargets
-	if cfg.PluginsDir != "" {
+	if cfg.PluginsDir != "" || cfg.BundledPluginsDir != "" {
 		pm := plugin.NewManager(cfg.PluginsDir, cfg.Log)
+		pm.Bundled = cfg.BundledPluginsDir
+		pm.DataDir = filepath.Join(root, ".pinion.sys", "plugin-data")
 		if err := pm.Load(); err != nil {
 			return nil, fmt.Errorf("plugins: %w", err)
 		}
@@ -533,6 +545,22 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		h.Plugins = pm
 		h.Hooks = append(h.Hooks, pm.Hook())
 		notifyTargets = append(notifyTargets, pm.EventTargets()...)
+		local := func() textindex.Plugin {
+			if ts := pm.TextSearch(); ts != nil {
+				return ts
+			}
+			return nil
+		}
+		in.Text = &textindex.Feeder{Layer: layer, Log: cfg.Log, Plugin: local}
+		if cl != nil { // one node, the metadata leader, holds the index
+			in.textDuty = &textDuty{c: cl, local: local}
+			in.Text.Plugin, in.Text.Duty, in.Text.DutyNode = in.textDuty.plugin, in.textDuty.holds, in.textDuty.node
+		}
+		if keys != nil {
+			in.Text.KMS = keys
+		}
+		in.Text.ExternalKMS = cfg.KMSPlugin != ""
+		notifyTargets = append(notifyTargets, in.Text.Target())
 		if cfg.KMSPlugin != "" {
 			k, err := pm.KMS(cfg.KMSPlugin)
 			if err != nil {
@@ -620,6 +648,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	adm.PlanApproval = in.planApproval(cfg.Region)
 	if in.Plugins != nil {
 		adm.Plugins = in.Plugins
+		adm.Text = in.Text
 	}
 	if iamRepl != nil {
 		adm.IAMSync = iamRepl.wait
@@ -1096,6 +1125,12 @@ func (in *Instance) Start(ctx context.Context) {
 	}
 	if in.Notifier != nil {
 		in.Notifier.Start(ctx)
+	}
+	if in.Text != nil {
+		in.Text.Start(ctx, time.Minute)
+		if in.textDuty != nil {
+			go in.textDuty.watch(ctx, in.Text)
+		}
 	}
 	in.Replication.Start(ctx)
 	if in.Handler.Telemetry != nil {

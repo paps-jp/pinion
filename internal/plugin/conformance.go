@@ -145,6 +145,12 @@ func LoadTestFile(dir string) (*TestFile, error) {
 func Conformance(ctx context.Context, dir string, log *slog.Logger) ([]Result, error) {
 	m := NewManager(filepath.Dir(dir), log)
 	defer m.Close()
+	data, err := os.MkdirTemp("", "pinion-plugin-data-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(data)
+	m.DataDir = data
 	start := time.Now()
 	if err := m.LoadPlugin(dir); err != nil {
 		return []Result{{Name: "loads", Message: err.Error(), Duration: time.Since(start)}}, nil
@@ -219,6 +225,95 @@ func Conformance(ctx context.Context, dir string, log *slog.Logger) ([]Result, e
 				return errors.New(r.Error)
 			}
 			return nil
+		})
+	case "search/v1":
+		ts := m.TextSearch()
+		const bucket = "conformance"
+		check("search/v1: indexes objects and a removal", func() error {
+			return ts.Index(ctx, IndexRequest{BackfillBucket: bucket, BackfillAfter: "c.txt", BackfillDone: true, Items: []IndexItem{
+				{Bucket: bucket, Key: "a.txt", ETag: "1", ContentType: "text/plain", Body: []byte("conformance invoice 請求書")},
+				{Bucket: bucket, Key: "b.txt", ETag: "2", ContentType: "text/plain", Body: []byte("other words")},
+				{Bucket: bucket, Key: "c.txt", ETag: "3", ContentType: "text/plain", Body: []byte("請求書 too")},
+				{Bucket: bucket, Key: "c.txt", Removed: true},
+				{Bucket: bucket, Key: "big.bin", Skipped: "too-large"},
+			}})
+		})
+		check("search/v1: finds an object by its contents, in key order", func() error {
+			for _, term := range []string{"請求書", "invoice"} {
+				r, err := ts.Search(ctx, SearchTextRequest{Bucket: bucket, Term: term, Limit: 10})
+				if err != nil {
+					return err
+				}
+				if r.Error != "" {
+					return fmt.Errorf("the term was refused: %s", r.Error)
+				}
+				if len(r.Candidates) != 1 || r.Candidates[0].Key != "a.txt" || r.Candidates[0].ETag != "1" {
+					return fmt.Errorf("want only a.txt (ETag 1), got %+v", r.Candidates)
+				}
+			}
+			r, err := ts.Search(ctx, SearchTextRequest{Bucket: bucket, Term: "請求書", Keys: []string{"b.txt", "a.txt"}})
+			if err == nil && (len(r.Candidates) != 1 || r.Candidates[0].Key != "a.txt") {
+				err = fmt.Errorf("keys: want a.txt, got %+v", r.Candidates)
+			}
+			return err
+		})
+		check("search/v1: lists the objects it did not index", func() error {
+			r, err := ts.ListSkipped(ctx, ListSkippedRequest{Bucket: bucket})
+			if err != nil {
+				return err
+			}
+			if len(r.Objects) != 1 || r.Objects[0].Key != "big.bin" || r.Objects[0].Reason != "too-large" {
+				return fmt.Errorf("want big.bin (too-large), got %+v", r.Objects)
+			}
+			return nil
+		})
+		check("search/v1: a refused term is not repeated in the error", func() error {
+			const odd = "x"
+			r, err := ts.Search(ctx, SearchTextRequest{Bucket: bucket, Term: odd})
+			if err != nil {
+				return err
+			}
+			if strings.Contains(r.Error, odd+" ") || strings.Contains(r.Error, `"`+odd) || strings.Contains(r.Error, "'"+odd) {
+				return fmt.Errorf("the error repeats the term: %q", r.Error)
+			}
+			return nil
+		})
+		check("search/v1: counts documents (an optional RPC)", func() error {
+			r, err := ts.Count(ctx, CountRequest{Bucket: bucket})
+			if errors.Is(err, ErrNotProvided) {
+				return nil // a plugin from before Count
+			}
+			if err != nil {
+				return err
+			}
+			if r.Error != "" || len(r.Rows) != 1 || r.Rows[0].Count != 2 {
+				return fmt.Errorf("want one row counting a.txt and b.txt, got %+v", r)
+			}
+			r, err = ts.Count(ctx, CountRequest{Bucket: bucket, Term: "請求書", Verify: true, By: []string{"group"}})
+			if err == nil && (r.Error != "" || len(r.Rows) != 1 || r.Rows[0].Count != 1) {
+				err = fmt.Errorf("the documents holding a term: want 1, got %+v", r)
+			}
+			return err
+		})
+		check("search/v1: reports the index and the backfill", func() error {
+			sts, err := ts.IndexStatus(ctx, IndexStatusRequest{Bucket: bucket})
+			if err != nil {
+				return err
+			}
+			if len(sts) != 1 || sts[0].Bucket != bucket || !sts[0].BackfillDone || sts[0].BackfillAfter != "c.txt" {
+				return fmt.Errorf("status: %+v", sts)
+			}
+			return nil
+		})
+		check("search/v1: drops an index", func() error {
+			if err := ts.DropIndex(ctx, bucket); err != nil {
+				return err
+			}
+			sts, err := ts.IndexStatus(ctx, IndexStatusRequest{Bucket: bucket})
+			if err == nil && len(sts) != 0 && sts[0].BackfillDone {
+				err = fmt.Errorf("still there after DropIndex: %+v", sts)
+			}
+			return err
 		})
 	case "kms/v1":
 		k, _ := m.KMS(man.Name)

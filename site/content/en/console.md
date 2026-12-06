@@ -149,7 +149,7 @@ Search in the sidebar, or the search box in the app bar, finds objects in every 
 | `tag.project=x` | tag `project` is `x` |
 | `type=image/png` | content type is `image/png` |
 
-Results come 200 at a time; Show more loads the next page. Each result has a Download link. The same search is available as `pinion search` in the CLI and as the MCP tool `search_objects` for AI agents (see [AI agents](/ai-agents/)).
+Results come 200 at a time; Show more loads the next page. Each result has a Download link. The same search is available as `pinion search` in the CLI and as the MCP tool `search_objects` for AI agents (see [AI agents](/ai-agents/)). In buckets with text search, Search contents too finds words in the contents of objects as well (see [Text search](/text-search/)).
 
 ## Setup wizard
 

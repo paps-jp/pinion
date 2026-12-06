@@ -136,7 +136,7 @@ func (q *request) writeEncryption() (*sseRequest, error) {
 	return &sseRequest{alg: algS3}, nil
 }
 
-func objectAAD(bucket, key, context string) string { return bucket + "/" + key + "\x00" + context }
+func objectAAD(bucket, key, context string) string { return sse.ObjectAAD(bucket, key, context) }
 
 func (q *request) kek(keyID string) ([]byte, error) {
 	if q.s.KMS == nil {

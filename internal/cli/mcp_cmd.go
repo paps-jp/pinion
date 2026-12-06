@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -188,12 +189,21 @@ func runSearch(a *App, args []string) error {
 	fl := newFlags()
 	limit := fl.String("limit", "100")
 	all := fl.Bool("all")
+	sortBy := fl.String("sort", "")
+	perObject := fl.String("per-object", "0")
+	perGroup := fl.String("per-group", "0")
+	allDocs := fl.Bool("all-documents")
 	pos, err := fl.Parse(args)
 	if err != nil {
 		return err
 	}
 	if len(pos) < 1 {
 		return usagef("expected `pinion %s`", searchUsage)
+	}
+	switch *sortBy {
+	case "", "relevance", "key":
+	default:
+		return usagef("--sort must be relevance or key")
 	}
 	t, err := a.parseTarget(pos[0], true)
 	if err != nil {
@@ -206,12 +216,24 @@ func runSearch(a *App, args []string) error {
 	if _, err := fmt.Sscan(*limit, &n); err != nil || n < 1 || n > 10000 {
 		return usagef("--limit must be 1-10000")
 	}
+	so := client.SearchOptions{Sort: *sortBy, AllDocuments: *allDocs}
+	if _, err := fmt.Sscan(*perObject, &so.PerObject); err != nil || so.PerObject < 0 || so.PerObject > 1000 {
+		return usagef("--per-object must be 1-1000")
+	}
+	if _, err := fmt.Sscan(*perGroup, &so.PerGroup); err != nil || so.PerGroup < 0 || so.PerGroup > 100000 {
+		return usagef("--per-group must be 1-100000")
+	}
 	query := strings.Join(pos[1:], " ")
 	after, found, scanned := "", 0, 0
+	warned := false
 	for {
-		res, err := t.c.Search(a.Ctx, t.Bucket, query, n-found, after)
+		res, err := t.c.SearchWith(a.Ctx, t.Bucket, query, n-found, after, so)
 		if err != nil {
 			return err
+		}
+		if len(res.Indexing) > 0 && !warned && !a.JSON {
+			warned = true
+			fmt.Fprintf(a.Stderr, "Still indexing the contents of %s: text: results may be incomplete (pinion search-text status).\n", strings.Join(res.Indexing, ", "))
 		}
 		scanned += res.Scanned
 		for _, o := range res.Objects {
@@ -220,7 +242,29 @@ func runSearch(a *App, args []string) error {
 				a.printJSON(a.Stdout, o)
 				continue
 			}
-			fmt.Fprintf(a.Stdout, "%s  %8s  %s/%s\n", o.Modified.Local().Format(time.DateTime), humanSize(o.Size), o.Bucket, o.Key)
+			in := ""
+			if len(o.TextFields) > 0 {
+				in = "  (" + strings.Join(o.TextFields, ", ") + ")"
+			}
+			fmt.Fprintf(a.Stdout, "%s  %8s  %s/%s%s\n", o.Modified.Local().Format(time.DateTime), humanSize(o.Size), o.Bucket, o.Key, in)
+			printSnippets(a.Stdout, "    ", o.Snippets)
+			for _, d := range o.Documents {
+				var about []string
+				if d.Group != "" {
+					about = append(about, d.Group)
+				}
+				if !d.Time.IsZero() {
+					about = append(about, d.Time.Local().Format(time.DateTime))
+				}
+				if len(d.Fields) > 0 {
+					about = append(about, strings.Join(d.Fields, ", "))
+				}
+				fmt.Fprintf(a.Stdout, "    line %d  %s  (%s)\n", d.Line, d.Key, strings.Join(about, "; "))
+				printSnippets(a.Stdout, "        ", d.Snippets)
+			}
+			if more := o.DocumentsMatched - len(o.Documents); more > 0 {
+				fmt.Fprintf(a.Stdout, "    ... %d more document(s) (--per-object)\n", more)
+			}
 		}
 		if !res.Truncated || res.Next == "" || (!*all && found >= n) {
 			if !a.JSON {
@@ -239,7 +283,22 @@ func runSearch(a *App, args []string) error {
 	}
 }
 
-const searchUsage = `search ALIAS[/BUCKET] QUERY... [--limit 100] [--all]`
+const searchUsage = `search ALIAS[/BUCKET] QUERY... [--limit 100] [--all] [--sort relevance|key] [--per-object 10] [--per-group N] [--all-documents]`
+
+// printSnippets prints snippets, the text term in brackets.
+func printSnippets(w io.Writer, indent string, sns []client.SearchSnippet) {
+	for _, sn := range sns {
+		var b strings.Builder
+		for _, p := range sn.Parts {
+			if p.Hit {
+				b.WriteString("[" + p.Text + "]")
+			} else {
+				b.WriteString(p.Text)
+			}
+		}
+		fmt.Fprintf(w, "%s%s: %s\n", indent, sn.Field, b.String())
+	}
+}
 
 // runMCPToken creates temporary credentials for an AI client that speaks
 // MCP over HTTP (POST /pinion/mcp with Authorization: Bearer ...).

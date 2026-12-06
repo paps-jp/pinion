@@ -248,6 +248,19 @@ dialog.preview::backdrop { background: rgba(10,14,22,.6); }
 }
 td.num > .row { justify-content: flex-end; flex-wrap: nowrap; }
 
+/* Text search */
+label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--text); white-space: nowrap; cursor: pointer; }
+label.check input { margin: 0; }
+.notice { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+.snippet { margin-top: 4px; font-size: 13px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.snippet .badge { font-size: 11px; padding: 0 7px; }
+.docs { list-style: none; margin: 6px 0 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); }
+.docs li { margin: 6px 0; }
+.doc-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 13px; overflow-wrap: anywhere; }
+.doc-head .badge { font-size: 11px; padding: 0 7px; }
+mark { background: var(--warn-soft); color: var(--text); font-weight: 650; border-radius: 3px; padding: 0 2px; }
+progress { width: 100%; height: 8px; accent-color: var(--accent); }
+h2.pad { padding: 14px 16px 0; }
 /* ---------------------------------------------------------------- tabs and forms in dialogs */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -6px 0 16px; overflow-x: auto; }
 .tabs a { padding: 8px 14px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 600; white-space: nowrap; text-decoration: none !important; }

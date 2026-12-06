@@ -209,7 +209,7 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			lvl = slog.LevelWarn
 		}
 		s.Log.Log(r.Context(), lvl, "request", "method", r.Method, "path", r.URL.Path,
-			"query", r.URL.RawQuery, "status", w.status, "bytes", w.bytes,
+			"query", loggedQuery(r), "status", w.status, "bytes", w.bytes,
 			"duration", time.Since(start).String(), "requestId", id, "remote", r.RemoteAddr)
 	}()
 	if s.serveHealth(w, r) {
@@ -260,6 +260,20 @@ func (s *Server) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	if err := q.dispatch(); err != nil {
 		q.writeError(err)
 	}
+}
+
+// loggedQuery returns the query string for the request log, without the
+// search query of the admin search endpoint (it may hold text: words, which
+// are never logged; such a request is refused, but it reached the log).
+func loggedQuery(r *http.Request) string {
+	if !strings.HasSuffix(r.URL.Path, "/search") || !isAdminPath(r.URL.Path) || !strings.Contains(r.URL.RawQuery, "q=") {
+		return r.URL.RawQuery
+	}
+	v := r.URL.Query()
+	if v.Has("q") {
+		v.Set("q", "REDACTED")
+	}
+	return v.Encode()
 }
 
 var healthPaths = map[string]bool{

@@ -15,10 +15,18 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version.Version=${VERSION} -X github.com/paps-jp/pinion/internal/version.Commit=${COMMIT}" \
       -o /out/pinion ./cmd/pinion \
- && mkdir -p /out/data /out/config
+ && cd plugins/search-text \
+ && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/pinion-search-text . \
+ && mkdir -p /out/plugins/search-text /out/data /out/config \
+ && cp pinion-plugin.yaml extract/cid/LICENSE-Adobe-cmap-resources.md /out/plugins/search-text/
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/pinion /usr/bin/pinion
+# The bundled text search plugin (it indexes nothing until text search is
+# enabled for a bucket; PINION_BUNDLED_PLUGINS=off does not load it).
+COPY --from=build /out/pinion-search-text /usr/bin/pinion-search-text
+COPY --from=build /out/plugins /usr/lib/pinion/plugins
+ENV PINION_BUNDLED_PLUGINS_DIR=/usr/lib/pinion/plugins
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/config /home/nonroot/.pinion
 ENV PINION_CONFIG_DIR=/home/nonroot/.pinion

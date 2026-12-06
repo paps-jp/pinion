@@ -9,7 +9,7 @@
   "properties": {
     "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"},
     "version": {"type": "string", "description": "Semantic version"},
-    "api": {"enum": ["hook/v1", "transform/v1", "event-target/v1", "metadata/v1", "auth/v1", "kms/v1", "backend/v1", "cli/v1", "mcp-tool/v1", "console/v1", "job/v1"]},
+    "api": {"enum": ["hook/v1", "transform/v1", "event-target/v1", "metadata/v1", "auth/v1", "kms/v1", "backend/v1", "cli/v1", "mcp-tool/v1", "console/v1", "job/v1", "search/v1"]},
     "runtime": {"enum": ["wasm", "grpc", "webhook", "exec", "go"], "description": "wasm: a module run by the built-in interpreter; grpc: a supervised child process (docs/plugins/abi-v1.md)"},
     "entry": {"type": "string", "description": "Module file (.wasm), URL (webhook) or executable (grpc), relative to the manifest"},
     "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments of a gRPC plugin's executable"},

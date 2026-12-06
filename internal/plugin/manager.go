@@ -37,7 +37,14 @@ const ManifestFile = "pinion-plugin.yaml"
 // extension points.
 type Manager struct {
 	Dir string
-	Log *slog.Logger
+	// Bundled holds the plugins shipped with Pinion (loaded before Dir; a
+	// plugin of the same name in Dir replaces the bundled one).
+	Bundled string
+	// DataDir, when set, gives every gRPC plugin a directory of its own
+	// (DataDir/<name>, passed as PINION_PLUGIN_DATA_DIR) for state such as
+	// an index.
+	DataDir string
+	Log     *slog.Logger
 	// Loaded, when set, is called after each plugin is loaded or reloaded
 	// (the server registers event-target/v1 plugins loaded after the start).
 	// Set it before the manager is used concurrently.
@@ -57,26 +64,67 @@ func NewManager(dir string, log *slog.Logger) *Manager {
 // Load loads (or reloads) every plugin of the directory. Plugins that
 // fail to load are reported by Status and LoadErrors; the others run.
 func (m *Manager) Load() error {
-	ents, err := os.ReadDir(m.Dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	user := map[string]bool{}
+	if m.Dir != "" {
+		dirs, err := pluginDirs(m.Dir)
+		if err != nil {
+			return err
 		}
+		for _, dir := range dirs {
+			if man, err := Load(filepath.Join(dir, ManifestFile)); err == nil {
+				user[man.Name] = true
+			}
+		}
+	}
+	if m.Bundled != "" {
+		dirs, err := pluginDirs(m.Bundled)
+		if err != nil {
+			m.Log.Warn("bundled plugins not loaded", "dir", m.Bundled, "err", err)
+		}
+		for _, dir := range dirs {
+			if man, err := Load(filepath.Join(dir, ManifestFile)); err == nil && user[man.Name] {
+				continue // replaced by the plugin of the same name in Dir
+			}
+			if err := m.LoadPlugin(dir); err != nil {
+				m.Log.Warn("bundled plugin not loaded", "dir", dir, "err", err)
+			}
+		}
+	}
+	if m.Dir == "" {
+		return nil
+	}
+	dirs, err := pluginDirs(m.Dir)
+	if err != nil {
 		return err
 	}
-	for _, e := range ents {
-		if !e.IsDir() {
-			continue
-		}
-		dir := filepath.Join(m.Dir, e.Name())
-		if _, err := os.Stat(filepath.Join(dir, ManifestFile)); err != nil {
-			continue
-		}
+	for _, dir := range dirs {
 		if err := m.LoadPlugin(dir); err != nil {
 			m.Log.Warn("plugin not loaded", "dir", dir, "err", err)
 		}
 	}
 	return nil
+}
+
+// pluginDirs lists the sub-directories of root holding a manifest.
+func pluginDirs(root string) ([]string, error) {
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		if _, err := os.Stat(filepath.Join(dir, ManifestFile)); err == nil {
+			out = append(out, dir)
+		}
+	}
+	return out, nil
 }
 
 // LoadPlugin loads (or replaces) the plugin in dir.
@@ -107,7 +155,23 @@ func (m *Manager) loadPlugin(dir string) error {
 	case "wasm":
 		p, err = LoadWASM(man, filepath.Join(dir, man.Entry), m.Log)
 	case "grpc":
-		p, err = StartGRPC(man, dir, m.Log)
+		var env []string
+		if m.DataDir != "" {
+			data := filepath.Join(m.DataDir, man.Name)
+			if err := os.MkdirAll(data, 0o700); err != nil {
+				return fmt.Errorf("%s: data directory: %w", man.Name, err)
+			}
+			env = append(env, "PINION_PLUGIN_DATA_DIR="+data)
+		}
+		if man.API == "search/v1" {
+			// A search plugin keeps its index in its data directory, so the
+			// process it replaces stops before the new one opens it: two
+			// processes never write one index. Calls fail meanwhile
+			// (searches with SearchUnavailable); events are retried from
+			// the queue and backfills resume.
+			m.stop(man.Name)
+		}
+		p, err = startGRPC(man, dir, m.Log, env)
 	default:
 		return fmt.Errorf("%s: the %s runtime is configured elsewhere (webhooks: PINION_HOOK_*; CLI plugins: pinion-<name> on PATH)", man.Name, man.Runtime)
 	}
@@ -127,6 +191,17 @@ func (m *Manager) loadPlugin(dir string) error {
 		m.Loaded(man)
 	}
 	return nil
+}
+
+// stop stops and forgets the plugin of a name, if one is loaded.
+func (m *Manager) stop(name string) {
+	m.mu.Lock()
+	old := m.plugins[name]
+	delete(m.plugins, name)
+	m.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 // Reload reloads one plugin by name, or all of them when name is empty.

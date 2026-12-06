@@ -151,6 +151,17 @@ func Handler(token string) http.Handler {
 				return
 			}
 		default:
+			if method, ok := strings.CutPrefix(r.URL.Path, "/pinion.plugin.v1.Plugin/"); ok && searchHandler != nil {
+				out, known, err := callSearch(method, req)
+				if known {
+					if err != nil {
+						fail(codeInternal, err.Error())
+						return
+					}
+					res = out
+					break
+				}
+			}
 			fail(codeUnimplemented, "unknown method "+r.URL.Path)
 			return
 		}

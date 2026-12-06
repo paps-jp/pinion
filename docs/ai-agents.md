@@ -15,7 +15,8 @@
 | Tool | What it does |
 |---|---|
 | `list_buckets` / `list_objects` / `list_versions` | List buckets, objects and versions |
-| `search_objects` | Search by tags, user metadata, size, modification time, Content-Type and key ("Metadata search" below) |
+| `search_objects` | Search by tags, user metadata, size, modification time, Content-Type and key ("Metadata search" below), and by contents with `text:WORD` in buckets with text search; the matching documents of bundles (JSON Lines) are listed under their objects (`perObject`, `perGroup`) |
+| `count_documents` | Count the documents of a bucket with text search, optionally holding a `text:` term, by day (in a time zone) and group |
 | `stat_object` | Get the metadata |
 | `get_object_text` | Read UTF-8 text (at most 1 MiB; binary objects are not read) |
 | `presign_get` | Create a time-limited download URL |

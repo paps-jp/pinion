@@ -89,12 +89,201 @@ message DecryptResponse {
   bytes plaintext = 1;
 }
 
+// search/v1 (gRPC plugins only): index the contents of objects and find
+// them (pinion search 'text:...'). Pinion reads the objects of the buckets
+// where text search is enabled and sends their contents; the plugin never
+// reads objects itself and holds no credentials. The plugin must not log
+// search terms.
+message IndexItem {
+  string bucket = 1;
+  string key = 2;
+  string version_id = 3;
+  string etag = 4;
+  string content_type = 5;
+  int64 size = 6;
+  int64 modified_unix_nano = 7;
+  bytes body = 8;                  // the whole object (unless removed or skipped)
+  bool removed = 9;                // the key has no current version any more
+  string skipped = 10;             // non-empty: the body is not sent (too-large, encrypted)
+}
+
+message IndexRequest {
+  repeated IndexItem items = 1;    // in the order Pinion read them; a later item wins
+  map<string, string> config = 2;
+  // Set when the items come from listing a bucket (backfill): the plugin
+  // stores the cursor with the items, so a backfill resumes after a restart
+  // and starts over when the index is lost.
+  string backfill_bucket = 3;
+  string backfill_after = 4;       // the last key listed
+  bool backfill_done = 5;
+  // The bucket's text search settings (JSON), such as {"bundles": [...]}:
+  // which objects are bundles of documents (JSON Lines) and how to read them.
+  string settings = 6;
+  // The index key of every bucket of the request whose index is encrypted
+  // (see SearchTextRequest.index_key).
+  map<string, bytes> index_keys = 7;
+}
+
+message IndexResponse {
+  string error = 1;                // non-empty: the items are sent again later
+}
+
+message SearchTextRequest {
+  string bucket = 1;
+  string term = 2;                 // one text: term as typed; the plugin normalizes it
+  int32 limit = 3;                 // at most this many candidates
+  string after = 4;                // only keys after this one
+  repeated string keys = 5;        // non-empty: only check these keys
+  map<string, string> config = 6;
+  bool verify = 7;                 // drop candidates whose text does not hold the term
+  bool snippets = 8;               // return the text around the term
+  string sort = 9;                 // "" (key order) or "relevance"
+  int32 offset = 10;               // relevance order: skip this many candidates (instead of after)
+  int32 per_object = 11;           // documents of a bundle returned per object (0: 10)
+  bool dedupe = 12;                // of bundle documents with the same key, keep the newest
+  int32 per_group = 13;            // bundle documents kept per group, best first (0: no limit)
+  // Set when Pinion encrypts the bucket's index (its objects are encrypted
+  // by default): 32 bytes to encrypt everything the plugin writes about the
+  // bucket. It is the bucket's: an index made with another key, or plain,
+  // must not be used. Keep it in memory only.
+  bytes index_key = 14;
+}
+
+// A document of a bundle that holds the term.
+message DocumentHit {
+  string key = 1;
+  string group = 2;
+  int64 time_unix_nano = 3;
+  int32 line = 4;
+  int32 rank = 5;
+  bool boundary = 6;
+  repeated string fields = 7;
+  repeated Snippet snippets = 8;
+  string attrs = 9;                // a JSON object
+}
+
+message SnippetPart {
+  string text = 1;
+  bool hit = 2;                    // the term
+}
+
+message Snippet {
+  string field = 1;
+  repeated SnippetPart parts = 2;
+}
+
+message TextCandidate {
+  string key = 1;
+  string version_id = 2;
+  string etag = 3;                 // of the indexed version
+  repeated string fields = 4;      // where the term appears: title, heading, description, alt, body
+  bool boundary = 5;               // an occurrence does not cut a word
+  int64 modified_unix_nano = 6;
+  bool verified = 7;               // found in the stored text
+  int32 rank = 8;                  // of the field: body 0, alt 1, description 2, heading 3, title 4
+  repeated Snippet snippets = 9;
+  repeated DocumentHit documents = 10; // a bundle: its documents that hold the term (best first)
+  int32 documents_matched = 11;    // how many documents of the bundle hold it
+}
+
+// Count: documents by day and group (CountDocs without a term, CountText
+// with one). Pinion passes no key: counting needs read access to the whole
+// bucket, which Pinion checks.
+message CountRequest {
+  string bucket = 1;
+  string term = 2;                 // "": every document
+  bool verify = 3;
+  int64 from_unix_nano = 4;        // 0: no bound
+  int64 to_unix_nano = 5;          // excluded; 0: no bound
+  repeated string by = 6;          // "day", "group"
+  string tz = 7;                   // IANA time zone of the days ("": UTC)
+  int32 limit = 8;
+  bool dedupe = 9;                 // a document key once in each row
+  bytes index_key = 10;            // see SearchTextRequest.index_key
+}
+
+message CountRow {
+  string day = 1;
+  string group = 2;
+  int64 count = 3;
+}
+
+message CountResponse {
+  repeated CountRow rows = 1;      // the largest counts first
+  bool truncated = 2;
+  string error = 3;
+  string hint = 4;
+}
+
+message SearchTextResponse {
+  repeated TextCandidate candidates = 1; // in key order
+  bool truncated = 2;              // more candidates follow the last one
+  string error = 3;                // non-empty: the term cannot be searched (never echoes the term)
+  string hint = 4;
+}
+
+message IndexStatusRequest {
+  string bucket = 1;               // empty: every bucket the plugin has an index of
+  map<string, bytes> index_keys = 2; // see IndexRequest.index_keys
+}
+
+message SkipCount {
+  string reason = 1;
+  int64 count = 2;
+}
+
+message BucketIndexStatus {
+  string bucket = 1;
+  int64 objects = 2;               // objects whose contents are indexed
+  int64 skipped = 3;               // objects not indexed
+  repeated SkipCount skip_reasons = 4;
+  string backfill_after = 5;
+  bool backfill_done = 6;
+  int64 updated_unix_nano = 7;
+  int64 disk_bytes = 8;
+  int64 retry = 9;                 // skipped objects the current extractors may handle: send them again
+  int32 extractor_version = 10;
+  string merge_note = 11;          // why a merge waits (disk space)
+  int64 documents = 12;            // documents of bundles
+}
+
+message ListSkippedRequest {
+  string bucket = 1;
+  string reason = 2;               // only this reason
+  bool retry_only = 3;             // only objects to send again (see retry)
+  string after = 4;
+  int32 limit = 5;
+  bytes index_key = 6;             // see SearchTextRequest.index_key
+}
+
+message SkippedObject {
+  string key = 1;
+  string reason = 2;
+}
+
+message ListSkippedResponse {
+  repeated SkippedObject objects = 1; // in key order
+  bool truncated = 2;
+}
+
+message IndexStatusResponse {
+  repeated BucketIndexStatus buckets = 1;
+}
+
+message DropIndexRequest {
+  string bucket = 1;
+}
+
+message DropIndexResponse {
+  string error = 1;
+}
+
 message InfoRequest {}
 
 message InfoResponse {
   string name = 1;
   string version = 2;
-  repeated string apis = 3;        // hook/v1, transform/v1, event-target/v1, kms/v1
+  repeated string apis = 3;        // hook/v1, transform/v1, event-target/v1, kms/v1, search/v1
 }
 
 service Plugin {
@@ -104,4 +293,10 @@ service Plugin {
   rpc OnEvents(EventRequest) returns (EventResponse);
   rpc GenerateKey(GenerateKeyRequest) returns (GenerateKeyResponse);
   rpc Decrypt(DecryptRequest) returns (DecryptResponse);
+  rpc IndexObjects(IndexRequest) returns (IndexResponse);
+  rpc SearchText(SearchTextRequest) returns (SearchTextResponse);
+  rpc IndexStatus(IndexStatusRequest) returns (IndexStatusResponse);
+  rpc DropIndex(DropIndexRequest) returns (DropIndexResponse);
+  rpc ListSkipped(ListSkippedRequest) returns (ListSkippedResponse);
+  rpc Count(CountRequest) returns (CountResponse);
 }

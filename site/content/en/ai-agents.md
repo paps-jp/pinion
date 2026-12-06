@@ -109,7 +109,8 @@ Supported MCP protocol revisions: `2025-11-25`, `2025-06-18`, `2025-03-26` and `
 |---|---|
 | `list_buckets` | List buckets |
 | `list_objects` | List objects and common prefixes; `delimiter` defaults to `/` (browse like folders), `""` lists flat; `max` defaults to 100, at most 1000 |
-| `search_objects` | Search by key, size, age, Content-Type, user metadata and tags (see "Metadata search" below); `limit` defaults to 50, at most 1000; continue with `after` |
+| `search_objects` | Search by key, size, age, Content-Type, user metadata and tags (see "Metadata search" below), and by contents with `text:WORD` in buckets with text search (bundles list their matching documents, `perObject` and `perGroup`); `limit` defaults to 50, at most 1000; continue with `after` |
+| `count_documents` | Count the documents of a bucket with text search (the lines of bundles, one per other object), optionally holding a `text:` term, within a time range, by day in a time zone and by group; needs `s3:GetObject` on the whole bucket, with no Deny on a part of it |
 | `stat_object` | Size, ETag, Content-Type, metadata and tag count |
 | `get_object_text` | Read a UTF-8 text object; `maxBytes` defaults to 64 KiB, at most 1 MiB; binary objects are refused with a pointer to `presign_get` |
 | `list_versions` | Versions and delete markers (up to 1000) |
@@ -266,7 +267,7 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export the audit log; see [Running in produ
 
 ## Metadata search
 
-`pinion search` finds objects by key, size, age, Content-Type, user metadata and tags. The same syntax works in the MCP tool `search_objects`, in the search box of the Console's bucket view and in the admin API `GET /pinion/admin/v1/search?q=...` (with optional `bucket` and `limit`).
+`pinion search` finds objects by key, size, age, Content-Type, user metadata and tags. The same syntax works in the MCP tool `search_objects`, in the search box of the Console's bucket view and in the admin API `GET /pinion/admin/v1/search?q=...` (with optional `bucket` and `limit`). To search the contents of objects with `text:WORD`, see [Text search](/text-search/).
 
 ```sh
 pinion search local 'tag.project=x AND size>1GB AND modified<7d AND key^logs/'

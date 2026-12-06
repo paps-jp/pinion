@@ -37,10 +37,17 @@ type testNode struct {
 	hs   *http.Server
 	ln   net.Listener
 	eps  []string // every node's drives (the same list on every node)
+	conf func(*server.Config)
 }
 
 // startCluster starts n nodes with drivesPer drives each, in-process.
 func startCluster(t *testing.T, n, drivesPer int) []*testNode {
+	t.Helper()
+	return startClusterWith(t, n, drivesPer, nil)
+}
+
+// startClusterWith is startCluster with more settings (conf may be nil).
+func startClusterWith(t *testing.T, n, drivesPer int, conf func(*server.Config)) []*testNode {
 	t.Helper()
 	base := filepath.ToSlash(t.TempDir())
 	nodes := make([]*testNode, n)
@@ -50,7 +57,7 @@ func startCluster(t *testing.T, n, drivesPer int) []*testNode {
 		if err != nil {
 			t.Fatal(err)
 		}
-		nodes[i] = &testNode{ln: ln, url: "http://" + ln.Addr().String()}
+		nodes[i] = &testNode{ln: ln, url: "http://" + ln.Addr().String(), conf: conf}
 		for d := 1; d <= drivesPer; d++ {
 			p := fmt.Sprintf("%s/n%dd%d", base, i+1, d)
 			if !strings.HasPrefix(p, "/") {
@@ -71,11 +78,15 @@ func startCluster(t *testing.T, n, drivesPer int) []*testNode {
 		wg.Add(1)
 		go func(i int, nd *testNode) {
 			defer wg.Done()
-			inst, err := server.New(ctx, server.Config{
+			cfg := server.Config{
 				Drives: endpoints, Address: nd.ln.Addr().String(), Gate: gate,
 				RootUser: rootUser, RootPassword: rootPass, Region: "us-east-1",
 				Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-			})
+			}
+			if conf != nil {
+				conf(&cfg)
+			}
+			inst, err := server.New(ctx, cfg)
 			if err != nil {
 				errs[i] = err
 				return
@@ -133,8 +144,12 @@ func restartNode(t *testing.T, ctx context.Context, nd *testNode) {
 	nd.ln, nd.hs = ln, &http.Server{Handler: gate}
 	server.ConfigureHTTP2(nd.hs)
 	go nd.hs.Serve(ln)
-	inst, err := server.New(ctx, server.Config{Drives: nd.eps, Address: addr, Gate: gate, RootUser: rootUser, RootPassword: rootPass,
-		Region: "us-east-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	cfg := server.Config{Drives: nd.eps, Address: addr, Gate: gate, RootUser: rootUser, RootPassword: rootPass,
+		Region: "us-east-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if nd.conf != nil {
+		nd.conf(&cfg)
+	}
+	inst, err := server.New(ctx, cfg)
 	if err != nil {
 		t.Fatalf("restart %s: %v", nd.url, err)
 	}

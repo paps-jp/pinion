@@ -303,9 +303,51 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 		}
 	case path == "/search" && r.Method == http.MethodGet:
 		q := r.URL.Query()
+		if client.MayHaveTextTerm(q.Get("q")) {
+			err = &apiErr{Status: http.StatusBadRequest, Code: "TextSearchNeedsPost", Message: "text: searches are sent with POST"}
+			break
+		}
 		var res client.SearchResult
 		if res, err = c.Search(ctx, q.Get("bucket"), q.Get("q"), 200, q.Get("after")); err == nil {
 			writeJSON(w, http.StatusOK, res)
+		}
+	case path == "/search" && r.Method == http.MethodPost:
+		// The query is in the body: text: words stay out of URLs.
+		var in struct {
+			Q, Bucket, After, Sort string
+			PerObject, PerGroup    int
+		}
+		if err = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
+			err = &apiErr{Status: http.StatusBadRequest, Code: "InvalidRequest", Message: "invalid JSON"}
+			break
+		}
+		var res client.SearchResult
+		so := client.SearchOptions{Sort: in.Sort, PerObject: in.PerObject, PerGroup: in.PerGroup}
+		if res, err = c.SearchWith(ctx, in.Bucket, in.Q, 200, in.After, so); err == nil {
+			writeJSON(w, http.StatusOK, res)
+		}
+	case path == "/search/capabilities" && r.Method == http.MethodGet:
+		var out any
+		if err = c.Admin(ctx, http.MethodGet, "/search/capabilities", nil, nil, &out); err == nil {
+			writeJSON(w, http.StatusOK, out)
+		}
+	case len(parts) >= 2 && parts[0] == "text-index" && len(parts) <= 3:
+		// Text search of a bucket (admin API /text-index/BUCKET[/skipped|/reindex]).
+		p := "/text-index/" + url.PathEscape(parts[1])
+		if len(parts) == 3 {
+			p += "/" + url.PathEscape(parts[2])
+		}
+		if r.URL.RawQuery != "" {
+			p += "?" + r.URL.RawQuery
+		}
+		var out any
+		if err = c.Admin(ctx, r.Method, p, nil, nil, &out); err == nil {
+			writeJSON(w, http.StatusOK, out)
+		}
+	case path == "/plugins" && r.Method == http.MethodGet:
+		var out any
+		if err = c.Admin(ctx, http.MethodGet, "/plugins", nil, nil, &out); err == nil {
+			writeJSON(w, http.StatusOK, out)
 		}
 	case path == "/approvals" && r.Method == http.MethodGet:
 		var list []client.Approval

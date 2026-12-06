@@ -102,16 +102,20 @@ func ReadTools(c *client.Client) []Tool {
 				out := map[string]any{"objects": objs, "prefixes": prefixes, "truncated": truncated}
 				return JSONText(out), out, nil
 			}},
-		{Name: "search_objects", Title: "Search objects by metadata", ReadOnly: true,
+		{Name: "search_objects", Title: "Search objects by metadata and contents", ReadOnly: true,
 			Description: "Find objects by key, size, age, content type, user metadata and tags, across one or all buckets. " +
+				"`text:WORD` (or `text:\"two words\"`) finds objects whose contents hold the words, in buckets where text search is enabled; combine it with the other terms (`text:invoice AND modified<30d`). " +
 				"Query examples: `tag.project=x AND size>1GB AND modified<7d`, `key^logs/ type~text/*`, `meta.owner~\"a*\" OR tag.tier=hot`, `NOT tag.reviewed=yes`. " +
 				"Operators: = != > >= < <= ~ (glob) ^ (prefix) : (contains). modified<7d means newer than 7 days; sizes use KB/MB/GB (1000) or KiB/MiB/GiB (1024).",
 			InputSchema: obj(map[string]any{"query": str("Search query"), "bucket": str("Bucket (omit to search every bucket you may list)"),
-				"limit": intg("Maximum matches (default 50, at most 1000)"), "after": str("Cursor from a previous truncated result")}, "query"),
+				"limit": intg("Maximum matches (default 50, at most 1000)"), "after": str("Cursor from a previous truncated result"),
+				"sort":      str("relevance (default when every match must hold one text: term; results carry snippets of the contents) or key"),
+				"perObject": intg("Bundles (JSON Lines objects holding many documents): matching documents listed per object (default 10)"),
+				"perGroup":  intg("Bundles: at most this many documents of one group, such as a site (default: no limit)")}, "query"),
 			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
 				var in struct {
-					Query, Bucket, After string
-					Limit                int
+					Query, Bucket, After, Sort string
+					Limit, PerObject, PerGroup int
 				}
 				if err := DecodeArgs(raw, &in); err != nil {
 					return "", nil, err
@@ -119,7 +123,37 @@ func ReadTools(c *client.Client) []Tool {
 				if in.Limit <= 0 || in.Limit > 1000 {
 					in.Limit = 50
 				}
-				res, err := c.Search(ctx, in.Bucket, in.Query, in.Limit, in.After)
+				so := client.SearchOptions{Sort: in.Sort, PerObject: min(max(in.PerObject, 0), 1000), PerGroup: min(max(in.PerGroup, 0), 100000)}
+				res, err := c.SearchWith(ctx, in.Bucket, in.Query, in.Limit, in.After, so)
+				if err != nil {
+					return "", nil, err
+				}
+				return JSONText(res), res, nil
+			}},
+		{Name: "count_documents", Title: "Count documents by day and group", ReadOnly: true,
+			Description: "Count the documents of a bucket with text search: the lines of bundles (JSON Lines objects holding many documents) and one per other object. " +
+				"Optionally only those holding a text: term (`text:invoice`), within a time range, split by day (in a time zone) and/or group (a site, say). " +
+				"Needs s3:ListBucket on the bucket and s3:GetObject on all of its objects.",
+			InputSchema: obj(map[string]any{"bucket": str("Bucket"), "query": str("Empty (every document) or one text: term"),
+				"from": str("Start, inclusive (RFC 3339)"), "to": str("End, exclusive (RFC 3339)"),
+				"by":     map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"day", "group"}}, "description": "Split by day and/or group"},
+				"tz":     str("Time zone of days (IANA, such as Asia/Tokyo; default UTC)"),
+				"verify": map[string]any{"type": "boolean", "description": "Check each document against its text (slower, exact)"},
+				"dedupe": map[string]any{"type": "boolean", "description": "Count a document key once in each row"},
+				"limit":  intg("Maximum rows (default 1000)")}, "bucket"),
+			Call: func(ctx context.Context, raw json.RawMessage) (string, any, error) {
+				var in struct {
+					Bucket, Query, TZ string
+					From, To          time.Time
+					By                []string
+					Verify, Dedupe    bool
+					Limit             int
+				}
+				if err := DecodeArgs(raw, &in); err != nil {
+					return "", nil, err
+				}
+				res, err := c.Count(ctx, client.CountRequest{Bucket: in.Bucket, Q: in.Query, From: in.From, To: in.To, By: in.By, TZ: in.TZ,
+					Verify: in.Verify, Limit: in.Limit, Dedupe: in.Dedupe})
 				if err != nil {
 					return "", nil, err
 				}

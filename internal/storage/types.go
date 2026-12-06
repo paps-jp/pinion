@@ -10,6 +10,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -80,6 +81,63 @@ type BucketConfig struct {
 	Encryption   []byte            `json:"encryption,omitempty"`  // ServerSideEncryptionConfiguration XML
 	Replication  []byte            `json:"replication,omitempty"` // ReplicationConfiguration XML
 	Quota        *BucketQuota      `json:"quota,omitempty"`
+	// TextIndex is set when the contents of the bucket's objects are
+	// indexed for text search (pinion search-text enable).
+	TextIndex *BucketTextIndex `json:"textIndex,omitempty"`
+}
+
+// BucketTextIndex records that text search is enabled for a bucket. The
+// index itself is derived data kept by the search/v1 plugin.
+type BucketTextIndex struct {
+	Since time.Time `json:"since"`
+	// Bundles describe the objects that hold many documents (JSON Lines),
+	// each document searched on its own.
+	Bundles []TextBundle `json:"bundles,omitempty"`
+}
+
+// TextMembers names the JSON members of a field of a bundle: one name
+// (written as a string) or several (a list).
+type TextMembers []string
+
+// UnmarshalJSON reads "name" or ["name", ...].
+func (m *TextMembers) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*m = TextMembers{one}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		return errors.New(`a field names a member ("text") or a list of members (["h1", "ld"])`)
+	}
+	*m = list
+	return nil
+}
+
+// MarshalJSON writes one name as a string, several as a list.
+func (m TextMembers) MarshalJSON() ([]byte, error) {
+	if len(m) == 1 {
+		return json.Marshal(m[0])
+	}
+	return json.Marshal([]string(m))
+}
+
+// TextBundle describes bundle objects: JSON Lines, one document a line.
+// The names are JSON members of a line (a.b for nested objects).
+type TextBundle struct {
+	// Match selects the bundle objects by key (* any run, ? one character).
+	Match string `json:"match"`
+	// Key is the document's key: of documents with the same key only the
+	// newest is returned. Group (a site, say) and Time (RFC 3339 or Unix
+	// seconds or milliseconds) are optional.
+	Key   string `json:"key"`
+	Group string `json:"group,omitempty"`
+	Time  string `json:"time,omitempty"`
+	// Fields maps a field (title, heading, description, alt, body) to the
+	// members holding its text, in order ("text", or ["h1", "ld"]).
+	Fields map[string]TextMembers `json:"fields"`
+	// Attrs are members returned with a document, not indexed.
+	Attrs []string `json:"attrs,omitempty"`
 }
 
 // BucketQuota limits the size of a bucket: a write that would take the
