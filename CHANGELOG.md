@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Event notification status (`pinion events targets`, /notify/targets) could show an event in the dead-letter queue with fewer failures than it took to get there: it copied the counters before it listed the queues. It now lists them first.
+
 ## v1.0.0-rc.17
 
 - A server waiting to be added announces itself from every network interface, by multicast and by broadcast on the interface's network. It sent multicast by the default route only, which on Windows with Hyper-V, WSL or a VPN is a virtual adapter, and multicast is filtered on some networks; the cluster's listener takes both. The waiting server prints its addresses for Find by address and that TCP 9000 must be let in; the Console says which ports to open.

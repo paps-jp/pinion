@@ -494,11 +494,15 @@ func (n *Notifier) Status() []TargetStatus {
 		return out
 	}
 	for _, w := range n.workers() {
+		// The directories first: an event reaches the dead-letter queue
+		// after its failures are counted, so the counters read next cover
+		// every event listed there.
+		dl := len(listJSON(filepath.Join(w.dir, "dlq")))
+		q := len(listJSON(filepath.Join(w.dir, "queue")))
 		w.mu.Lock()
 		st := w.st
 		w.mu.Unlock()
-		st.Queued = len(listJSON(filepath.Join(w.dir, "queue")))
-		st.DeadLetter = len(listJSON(filepath.Join(w.dir, "dlq")))
+		st.Queued, st.DeadLetter = q, dl
 		out = append(out, st)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
