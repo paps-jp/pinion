@@ -1,0 +1,56 @@
+<!doctype html>
+<!--
+  Source of the social share images (site/assets/og-en.png, og-ja.png),
+  1200x630. To redraw them after a change:
+
+    chrome --headless=new --hide-scrollbars --window-size=1200,630 \
+      --screenshot=site/assets/og-ja.png "file:///.../scripts/sitegen/og/card.html?lang=ja"
+
+  and the same with ?lang=en for og-en.png.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+  body { font-family: "Inter", "Segoe UI", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
+    background: radial-gradient(1000px 600px at 100% 0%, #2a5fd8 0%, rgba(42,95,216,0) 60%),
+                linear-gradient(135deg, #0f1830 0%, #16213a 55%, #1a2350 100%);
+    color: #fff; position: relative; }
+  .gear { position: absolute; right: -150px; top: 50%; transform: translateY(-50%); width: 640px; height: 640px; opacity: .12; }
+  .wrap { position: absolute; left: 88px; top: 72px; right: 88px; bottom: 64px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 22px; }
+  .brand svg { width: 84px; height: 84px; color: #8ab1fa; }
+  .brand .word { font-size: 76px; font-weight: 700; letter-spacing: -1.5px; }
+  .head { margin-top: 56px; font-size: 64px; line-height: 1.25; font-weight: 800; letter-spacing: -.5px; }
+  .head .grad { background: linear-gradient(90deg, #8ab1fa, #b394ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .badges { margin-top: auto; display: flex; gap: 14px; flex-wrap: wrap; }
+  .badge { font-size: 26px; font-weight: 600; padding: 8px 22px; border-radius: 999px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); }
+  .badge.ok { background: rgba(76,197,132,.18); border-color: rgba(76,197,132,.5); color: #a6ecc4; }
+  .url { position: absolute; right: 88px; top: 104px; font-size: 24px; color: #a1abbb; }
+  [lang]:not(.on) { display: none; }
+</style>
+</head>
+<body>
+<svg class="gear" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="none" stroke="#fff" stroke-width="3.6" stroke-dasharray="4.6 2.9"/><circle cx="16" cy="16" r="4.8" fill="#fff"/></svg>
+<div class="wrap">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="3.6" stroke-dasharray="4.6 2.9"/><circle cx="16" cy="16" r="4.8" fill="currentColor"/></svg>
+    <span class="word">pinion</span>
+  </div>
+  <div class="head" lang="en">Object storage in<br><span class="grad">a single binary.</span></div>
+  <div class="head" lang="ja">オブジェクトストレージを、<br><span class="grad">1 つのバイナリ</span>で。</div>
+  <div class="badges">
+    <span class="badge" lang="en">S3 compatible</span><span class="badge" lang="ja">S3 互換</span>
+    <span class="badge" lang="en">MinIO compatible</span><span class="badge" lang="ja">MinIO 互換</span>
+    <span class="badge ok">MIT OR Apache-2.0</span>
+  </div>
+</div>
+<div class="url">paps-jp.github.io/pinion</div>
+<script>
+  const lang = new URLSearchParams(location.search).get("lang") === "ja" ? "ja" : "en";
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[lang="' + lang + '"]').forEach(e => e.classList.add("on"));
+</script>
+</body>
+</html>

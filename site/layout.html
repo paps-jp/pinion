@@ -11,6 +11,15 @@
 <meta property="og:site_name" content="Pinion">
 <meta property="og:locale" content="{{if eq .Page.Lang "ja"}}ja_JP{{else}}en_US{{end}}">
 <meta property="og:url" content="{{.Origin}}{{.URL}}">
+<meta property="og:image" content="{{.Origin}}{{.Base}}assets/og-{{.Page.Lang}}.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{if eq .Page.Lang "ja"}}Pinion — S3 互換・MinIO 互換のオブジェクトストレージ{{else}}Pinion — S3 and MinIO compatible object storage{{end}}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{.Page.Title}}">
+{{with .Page.Description}}<meta name="twitter:description" content="{{.}}">{{end}}
+<meta name="twitter:image" content="{{.Origin}}{{.Base}}assets/og-{{.Page.Lang}}.png">
 <link rel="canonical" href="{{.Origin}}{{.URL}}">
 <link rel="alternate" hreflang="ja" href="{{.Origin}}{{.JaURL}}">
 <link rel="alternate" hreflang="en" href="{{.Origin}}{{.EnURL}}">
