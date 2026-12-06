@@ -17,7 +17,7 @@ import (
 const clusterUsage = `cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
        pinion cluster init --advertise https://HOST:PORT DIR...   (this server's drives become node 1)
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
-       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
+       pinion cluster token [--cluster-dir DIR] | status ALIAS | upgrade-check ALIAS | remove ALIAS NODE_URL
        pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --witness | add ALIAS --status | add ALIAS --cancel
        pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | relayout ALIAS --status [--rate R] | --cancel
        pinion cluster discover ALIAS [--address HOST] | adopt ALIAS ID:CODE... [--witness]`
@@ -115,6 +115,11 @@ func runCluster(a *App, args []string) error {
 			return usagef("expected `pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | --status | --cancel`")
 		}
 		return a.clusterRelayout(pos[1], *dryRunFlag, *statusFlag, *cancelFlag, *cleanTrashFlag, *rateFlag)
+	case "upgrade-check":
+		if len(pos) != 2 {
+			return usagef("expected `pinion cluster upgrade-check ALIAS`")
+		}
+		return a.clusterUpgradeCheck(pos[1])
 	case "status":
 		if len(pos) != 2 {
 			return usagef("expected ALIAS")

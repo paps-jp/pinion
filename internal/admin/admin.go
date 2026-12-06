@@ -81,6 +81,9 @@ type Handler struct {
 	Cluster interface {
 		Status(ctx context.Context) map[string]any
 		Remove(ctx context.Context, node string) error
+		// UpgradeCheck tells whether the nodes can be stopped one at a time
+		// now (GET /cluster/upgrade-check).
+		UpgradeCheck(ctx context.Context) any
 	}
 
 	// PoolRequests asks for the nodes of a new pool, which join with
@@ -395,6 +398,9 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		switch {
 		case name == "" && m == http.MethodGet:
 			writeJSON(w, http.StatusOK, h.Cluster.Status(r.Context()))
+			return nil
+		case name == "upgrade-check" && m == http.MethodGet:
+			writeJSON(w, http.StatusOK, h.Cluster.UpgradeCheck(r.Context()))
 			return nil
 		case name == "add":
 			return h.poolRequest(w, r, id)

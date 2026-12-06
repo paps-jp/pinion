@@ -627,6 +627,51 @@ func (c *cluster) close() {
 	}
 }
 
+// HandOver gives the metadata leader's role to another node when this one is
+// about to stop (call it while the node still answers RPCs), so that the
+// cluster metadata and the text index move on at once instead of after an
+// election timeout. No-op on a single server or a node that does not lead.
+func (in *Instance) HandOver() {
+	if in.cluster != nil && in.cluster.raft != nil {
+		in.cluster.handOver()
+	}
+}
+
+// handOver picks the online voter (not a witness, which never leads) with
+// the most of the log, and waits at most a few seconds.
+func (c *cluster) handOver() {
+	st := c.raft.Status()
+	if st.Leader != c.selfURL {
+		return
+	}
+	witness := map[string]bool{}
+	if c.meta != nil {
+		for _, w := range c.witnessNodes() {
+			witness[w] = true
+		}
+	}
+	prog := c.raft.Progress()
+	to := ""
+	for _, v := range st.Config.Voters {
+		if v == c.selfURL || witness[v] || !c.isOnline(v) {
+			continue
+		}
+		if to == "" || prog[v] > prog[to] {
+			to = v
+		}
+	}
+	if to == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.raft.TransferLeadership(ctx, to); err != nil {
+		c.log.Warn("could not hand the metadata leader's role over before stopping", "to", to, "err", err)
+		return
+	}
+	c.log.Info("metadata leader's role handed over", "to", c.raft.Status().Leader)
+}
+
 // clusterAdmin implements admin.Handler.Cluster.
 type clusterAdmin struct{ c *cluster }
 

@@ -597,6 +597,7 @@ func runServer(a *App, args []string) error {
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	inst.HandOver() // while this node still answers the others
 	sctx, cancel := context.WithTimeout(context.Background(), server.ShutdownTimeout)
 	defer cancel()
 	for _, hs := range servers {

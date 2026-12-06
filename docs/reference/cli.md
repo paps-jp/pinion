@@ -282,7 +282,7 @@ Create (init), join and inspect multi-node clusters with automatic mutual TLS.
 pinion cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
        pinion cluster init --advertise https://HOST:PORT DIR...   (this server's drives become node 1)
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
-       pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
+       pinion cluster token [--cluster-dir DIR] | status ALIAS | upgrade-check ALIAS | remove ALIAS NODE_URL
        pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --witness | add ALIAS --status | add ALIAS --cancel
        pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | relayout ALIAS --status [--rate R] | --cancel
        pinion cluster discover ALIAS [--address HOST] | adopt ALIAS ID:CODE... [--witness]

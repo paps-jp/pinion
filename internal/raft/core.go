@@ -68,6 +68,10 @@ const (
 	MsgApp // also the heartbeat
 	MsgAppResp
 	MsgSnap
+	// MsgTimeoutNow tells a follower to stand for election at once: the
+	// leader hands its role over (it is stopping). Builds without it ignore
+	// it, and the follower takes over once the leader is gone, as before.
+	MsgTimeoutNow
 )
 
 // Message is exchanged between nodes.
@@ -83,6 +87,9 @@ type Message struct {
 	Commit         uint64
 	Reject         bool
 	Snapshot       *Snapshot
+	// Transfer marks the MsgVote of a node the leader handed its role to:
+	// voters grant it even though they heard from that leader recently.
+	Transfer bool
 }
 
 // Snapshot is the state machine state up to Index.
@@ -119,6 +126,7 @@ var (
 	ErrNotLeader     = errors.New("raft: not the leader")
 	ErrConfigPending = errors.New("raft: a membership change is still in progress")
 	ErrInvalidConfig = errors.New("raft: membership changes must add or remove one voter at a time")
+	ErrNotVoter      = errors.New("raft: leadership can only go to another voter")
 )
 
 type progress struct {
@@ -170,6 +178,11 @@ type Core struct {
 	msgs       []Message
 	prevHard   HardState
 	checkCount int
+	// transferee is the voter the leader hands its role to ("": none);
+	// transferElapsed counts the ticks since, to give up after an election
+	// timeout.
+	transferee      string
+	transferElapsed int
 }
 
 // Restore is the persisted state a Core starts from.
@@ -312,6 +325,7 @@ func (c *Core) becomeFollower(term uint64, lead string) {
 	c.state = Follower
 	c.lead = lead
 	c.votes = nil
+	c.transferee = ""
 	c.resetTimeout()
 }
 
@@ -337,6 +351,7 @@ func (c *Core) becomeLeader() {
 	c.state = Leader
 	c.lead = c.id
 	c.votes = nil
+	c.transferee = ""
 	c.resetTimeout()
 	c.prs = map[string]*progress{}
 	for _, id := range c.conf.Members() {
@@ -350,7 +365,11 @@ func (c *Core) becomeLeader() {
 	c.broadcastAppend()
 }
 
-func (c *Core) campaign(pre bool) {
+func (c *Core) campaign(pre bool) { c.campaignAs(pre, false) }
+
+// campaignAs starts an election; transfer marks the votes of a node the
+// leader handed its role to (no pre-vote).
+func (c *Core) campaignAs(pre, transfer bool) {
 	if !c.conf.IsVoter(c.id) {
 		c.resetTimeout()
 		return
@@ -379,7 +398,7 @@ func (c *Core) campaign(pre bool) {
 	}
 	for _, id := range c.conf.Voters {
 		if id != c.id {
-			c.send(Message{Type: typ, To: id, Term: term, Index: c.lastIndex(), LogTerm: c.lastTerm()})
+			c.send(Message{Type: typ, To: id, Term: term, Index: c.lastIndex(), LogTerm: c.lastTerm(), Transfer: transfer})
 		}
 	}
 }
@@ -466,6 +485,12 @@ func (c *Core) Tick() {
 	case Leader:
 		c.hbElapsed++
 		c.elapsed++
+		if c.transferee != "" {
+			c.transferElapsed++
+			if c.transferElapsed >= c.opts.ElectionTicks {
+				c.transferee = "" // the hand-over did not happen: lead on
+			}
+		}
 		if c.hbElapsed >= c.opts.HeartbeatTicks {
 			c.hbElapsed = 0
 			c.broadcastAppend()
@@ -504,6 +529,26 @@ func (c *Core) Tick() {
 
 // Campaign starts an election now (tests and leadership hand-over).
 func (c *Core) Campaign() { c.campaign(true) }
+
+// TransferLeadership hands the leader's role to the voter to: once to's log
+// is up to date it is told to stand for election at once, and wins it
+// before the other voters would have noticed the leader is gone. The leader
+// stays leader meanwhile and gives up after an election timeout.
+func (c *Core) TransferLeadership(to string) error {
+	if c.state != Leader {
+		return ErrNotLeader
+	}
+	if to == c.id || !c.conf.IsVoter(to) {
+		return ErrNotVoter
+	}
+	c.transferee, c.transferElapsed = to, 0
+	if p := c.prs[to]; p != nil && p.match == c.lastIndex() {
+		c.send(Message{Type: MsgTimeoutNow, To: to})
+	} else {
+		c.sendAppend(to)
+	}
+	return nil
+}
 
 // Propose appends data to the log (leader only) and returns its index.
 func (c *Core) Propose(data []byte) (uint64, error) {
@@ -557,9 +602,10 @@ func (c *Core) Step(m Message) {
 		if m.Type == MsgPreVote || m.Type == MsgPreVoteResp && !m.Reject {
 			break // pre-votes never change terms
 		}
-		if (m.Type == MsgVote || m.Type == MsgPreVote) && c.lead != "" && c.elapsed < c.opts.ElectionTicks {
+		if (m.Type == MsgVote || m.Type == MsgPreVote) && !m.Transfer && c.lead != "" && c.elapsed < c.opts.ElectionTicks {
 			// We heard from a leader recently: do not let a node that
-			// merely lost contact disrupt the cluster.
+			// merely lost contact disrupt the cluster (unless the leader
+			// handed its role to it).
 			return
 		}
 		lead := ""
@@ -656,6 +702,9 @@ func (c *Core) Step(m Message) {
 		if p.next <= p.match {
 			p.next = p.match + 1
 		}
+		if m.From == c.transferee && p.match == c.lastIndex() {
+			c.send(Message{Type: MsgTimeoutNow, To: m.From})
+		}
 		if c.maybeCommit() {
 			c.broadcastAppend()
 		} else if p.next <= c.lastIndex() {
@@ -668,6 +717,11 @@ func (c *Core) Step(m Message) {
 		c.lead = m.From
 		c.elapsed = 0
 		c.handleSnapshot(m)
+	case MsgTimeoutNow:
+		// The leader of this term hands its role over.
+		if c.state == Follower && m.From == c.lead && !c.opts.NoCampaign {
+			c.campaignAs(false, true)
+		}
 	}
 }
 

@@ -118,6 +118,7 @@ func EncodeMessage(m Message) []byte {
 	if m.Snapshot != nil {
 		e.BytesAlways(10, EncodeSnapshot(m.Snapshot))
 	}
+	e.Bool(11, m.Transfer)
 	return e.Bytes()
 }
 
@@ -154,6 +155,8 @@ func DecodeMessage(b []byte) (Message, error) {
 				return err
 			}
 			m.Snapshot = s
+		case 11:
+			m.Transfer = f.Bool()
 		}
 		return nil
 	})

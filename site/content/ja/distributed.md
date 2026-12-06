@@ -562,12 +562,57 @@ All checked data is intact.
 
 5. その set の全体の修復が自動で始まります。終わったら `pinion verify local` で確かめます。急ぐときは `pinion admin heal local` を手で実行してもかまいません。
 
+## ノードを 1 台ずつ更新する
+
+1 台のマシンが止まっても動き続けられる構成なら、ノードを 1 台ずつ更新するあいだも、読み書きは止まりません。そのためには、マシンが 3 台以上（2 台なら[立会い役](#2-台のための立会い役)を加える）で、プールがマシンをまたいで置かれていることが必要です（[マシンをまたいでデータを守る](#マシンをまたいでデータを守る)）。
+
+1. 今ノードを止めてよいかを確かめます。
+
+   ```sh
+   pinion cluster upgrade-check local
+   ```
+
+   ```text
+   ok    nodes     all 4 nodes answer
+   ok    versions  every node runs the same version
+   ok    metadata  4 voters; leader https://node2:9000 (it hands its role over when it stops)
+   ok    locks     the lock service keeps a majority with one node stopped
+   ok    pools     pools 0 stay readable and writable with any one machine stopped
+   ok    heal      nothing waits to be healed on this node
+
+   https://node1:9000                 v1.0.0
+   https://node2:9000                 v1.0.0
+   https://node3:9000                 v1.0.0
+   https://node4:9000                 v1.0.0
+
+   Ready: stop, upgrade and start the nodes one at a time; run this check again before each one.
+   ```
+
+   次のときは失敗します（終了コード 1）。先に直してください。
+   - 止まっているノードがある
+   - メタデータかロックの仕組みが過半数を保てなくなる
+   - 読めなくなるプールや、書き込めなくなるプールがある
+   - 撤去や作り直しが動いている
+
+   `WARN` のときは進めてかまいません。たとえば修復待ちがあるときは、空になるまで待ちます。同じ確認は `GET /pinion/admin/v1/cluster/upgrade-check` でもできます。
+
+2. 1 台のノードでサーバーを止め、新しい版を入れ（[アップグレード](/install/#アップグレード)）、同じ引数で起動します。そのノードがメタデータのリーダーなら、止まるときに役割をほかのノードに渡します。選挙を待たずに、クラスタの変更や IAM の書き込みが続きます。
+3. ノードが戻るのを待ちます。`pinion cluster status local` で、オンラインで新しい版になっていることを確かめます。もう一度 `pinion cluster upgrade-check local` を実行します。止まっていたあいだに書かれたものは、裏で修復されてそのノードにも入ります。
+4. 次のノードに進みます。
+
+版がそろっていないあいだは、次のようになります。
+
+- 新しいオブジェクトは、全ノードが読める形式でだけ書きます。版を伝えないノード（v1.0.0-rc.18 以前）は古いものとして扱います。全ノードが新しい版になるまでは、小さなオブジェクトを `meta.json` に入れず、検査用のハッシュは SHA-256 にし、`upgrade-check` は WARN を出します。
+- 全ノードが新しい版になるまで、クラスタの変更（プールやマシンの追加、作り直し、撤去）は始めないでください。
+- 元に戻すときは、同じ手順で 1 台ずつ、前の版に戻します。
+
 ## 状態を確かめる
 
 | 方法 | わかること |
 |---|---|
 | `pinion admin info ALIAS` | set の構成、ドライブごとのオンライン状態と空き、修復の件数、ノードの一覧 |
 | `pinion cluster status ALIAS` | ノードのオンライン状態と Raft での役割（leader・voter・learner） |
+| `pinion cluster upgrade-check ALIAS` | 今ノードを止めてよいか（更新の前に） |
 | `pinion status ALIAS` | 保護レベル（0〜4）と、次にやること |
 | Console の「保護レベル」 | 保護レベルとドライブの状態 |
 | メトリクス | `pinion_drive_online`、`pinion_drive_free_bytes`、`pinion_drive_total_bytes`（[本番での運用](/operations/)） |

@@ -56,6 +56,11 @@ type proposal struct {
 	idx  chan uint64
 }
 
+type transfer struct {
+	to   string
+	done chan error
+}
+
 type waiter struct {
 	term uint64
 	done chan error
@@ -69,6 +74,7 @@ type Node struct {
 
 	recvc chan Message
 	propc chan proposal
+	tranc chan transfer
 	stop  chan struct{}
 	done  chan struct{}
 
@@ -112,7 +118,7 @@ func StartNode(cfg NodeConfig) (*Node, error) {
 	// (in-process clusters, a coarse clock): they would time out together
 	// and split every vote.
 	core := NewCore(cfg.ID, Restore{Hard: hs, Snapshot: snap, Entries: ents, Bootstrap: cfg.Bootstrap}, Options{NoCampaign: cfg.NoCampaign})
-	n := &Node{cfg: cfg, core: core, store: st, recvc: make(chan Message, 4096), propc: make(chan proposal),
+	n := &Node{cfg: cfg, core: core, store: st, recvc: make(chan Message, 4096), propc: make(chan proposal), tranc: make(chan transfer),
 		stop: make(chan struct{}), done: make(chan struct{}), waiters: map[uint64]waiter{}, appliedC: make(chan struct{})}
 	if snap != nil {
 		n.applied = snap.Index
@@ -215,6 +221,36 @@ func (n *Node) propose(ctx context.Context, p proposal) (uint64, error) {
 	}
 }
 
+// TransferLeadership hands the leader's role to the voter to (see
+// Core.TransferLeadership) and waits until another node leads, or ctx ends.
+func (n *Node) TransferLeadership(ctx context.Context, to string) error {
+	t := transfer{to: to, done: make(chan error, 1)}
+	select {
+	case n.tranc <- t:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-n.done:
+		return ErrStopped
+	}
+	if err := <-t.done; err != nil {
+		return err
+	}
+	tick := time.NewTicker(n.cfg.Tick)
+	defer tick.Stop()
+	for {
+		if st := n.Status(); st.Leader != "" && st.Leader != n.cfg.ID {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-n.done:
+			return ErrStopped
+		case <-tick.C:
+		}
+	}
+}
+
 // Stop stops the node.
 func (n *Node) Stop() {
 	select {
@@ -241,6 +277,8 @@ func (n *Node) run() {
 			n.core.Tick()
 		case m := <-n.recvc:
 			n.core.Step(m)
+		case t := <-n.tranc:
+			t.done <- n.core.TransferLeadership(t.to)
 		case p := <-n.propc:
 			var idx uint64
 			var err error

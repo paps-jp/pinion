@@ -562,12 +562,51 @@ All checked data is intact.
 
 5. A full heal of that set starts automatically. When it is done, check with `pinion verify local`. You can also run `pinion admin heal local` by hand.
 
+## Upgrade the nodes one at a time
+
+A distributed deployment keeps serving while its nodes are upgraded one after another, as long as it survives one machine stopping: three machines or more (or two with a [witness](#a-witness-for-two-machines)), with the pools laid out over the machines ([Protect data across machines](#protect-data-across-machines)).
+
+1. Check that a node can stop now:
+
+   ```sh
+   pinion cluster upgrade-check local
+   ```
+
+   ```text
+   ok    nodes     all 4 nodes answer
+   ok    versions  every node runs the same version
+   ok    metadata  4 voters; leader https://node2:9000 (it hands its role over when it stops)
+   ok    locks     the lock service keeps a majority with one node stopped
+   ok    pools     pools 0 stay readable and writable with any one machine stopped
+   ok    heal      nothing waits to be healed on this node
+
+   https://node1:9000                 v1.0.0
+   https://node2:9000                 v1.0.0
+   https://node3:9000                 v1.0.0
+   https://node4:9000                 v1.0.0
+
+   Ready: stop, upgrade and start the nodes one at a time; run this check again before each one.
+   ```
+
+   It fails (exit status 1) when a node is down, when the metadata or the lock service would lose its majority, when a pool would become unreadable or stop taking writes, or while a decommission or a re-layout runs. Fix those first. A `WARN` lets you go on: wait until a heal queue is empty, for example. The same check is `GET /pinion/admin/v1/cluster/upgrade-check`.
+
+2. On one node, stop the server, install the new version ([Upgrade](/install/#upgrade)) and start it with the same arguments. If it is the metadata leader, it hands its role to another node as it stops, so cluster changes and IAM writes go on without waiting for an election.
+3. Wait until the node is back: `pinion cluster status local` shows it online with the new version. Run `pinion cluster upgrade-check local` again: what was written while the node was away is healed onto it in the background.
+4. Go on with the next node.
+
+While the nodes run different versions:
+
+- A node writes new objects only in formats every node reads. Nodes that do not report their version (v1.0.0-rc.18 and older) count as old: until every node runs the new version, new objects are written without inline data and with SHA-256 block hashes, and `upgrade-check` warns.
+- Start no cluster change (adding a pool or a machine, a re-layout, a decommission) until every node runs the new version.
+- To go back, downgrade the nodes one at a time the same way, to the version they ran before.
+
 ## Check the state
 
 | Tool | Shows |
 |---|---|
 | `pinion admin info ALIAS` | set layout, online state and free space of each drive, healing counters, nodes |
 | `pinion cluster status ALIAS` | node state and Raft role (leader, voter, learner) |
+| `pinion cluster upgrade-check ALIAS` | whether a node can stop now (to upgrade it) |
 | `pinion status ALIAS` | the protection level (0 to 4) and the next steps |
 | the console's "Protection" page | protection level and drive state |
 | metrics | `pinion_drive_online`, `pinion_drive_free_bytes`, `pinion_drive_total_bytes` ([Running in production](/operations/)) |
