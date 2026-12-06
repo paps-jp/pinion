@@ -1,6 +1,6 @@
 ---
 title: インストール
-description: リリースのバイナリ、Docker、Docker Compose、ソースからのビルドで Pinion を入れ、systemd や Windows のサービスとして動かし、更新・削除するまでの手順です。
+description: リリースのバイナリ、Docker、Docker Compose、ソースからのビルドで Pinion を入れ、systemd、Windows、launchd のサービスとして動かし、更新・削除するまでの手順です。
 ---
 
 Pinion は 1 つのバイナリ（`pinion`、Windows では `pinion.exe`）で、サーバーとクライアントの両方の役割を持ちます。本体は Go の標準ライブラリだけで書いていて、実行に必要なライブラリやランタイムはありません。このページでは、使う環境に合わせた入れ方と、本番に近い形で動かすための設定、更新と削除の方法を説明します。とりあえず動かしてみたいときは[クイックスタート](/quickstart/)から始めてください。
@@ -78,6 +78,8 @@ Pinion は 1 つのバイナリ（`pinion`、Windows では `pinion.exe`）で�
 
 > [!TIP]
 > ブラウザでダウンロードしたファイルは、macOS が「開発元を確認できない」として実行を止めることがあります。その場合は、中身を確かめたうえで `sudo xattr -dr com.apple.quarantine /usr/local/lib/pinion` を実行して、ダウンロードの印を外します。`curl` でダウンロードした場合は、この印は付きません。
+
+OS の起動とともにサーバーを動かすときは、[macOS で launchd のサービスとして動かす](#macos-で-launchd-のサービスとして動かす)を見てください。
 
 ### Windows
 
@@ -468,6 +470,91 @@ go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version
 
 `--name` を使うと、複数のサーバーを並べて動かせます。それぞれに専用のフォルダー（`C:\ProgramData\名前`）とポートを使います。引数を変えるときは、`pinion service uninstall` してから登録し直します。データはそのまま残ります。`services.msc` や `Get-Service pinion` でも見られます。
 
+## macOS で launchd のサービスとして動かす
+
+サーバーを、誰もサインインしていなくても OS の起動とともに立ち上げ、落ちたら起動し直すには、launchd のデーモンにします。ここでは、すべてを `/usr/local/var/pinion` に置き、Mac の 1 つのアカウントでサーバーを動かす例を示します。
+
+1. Pinion を `/usr/local/lib/pinion` に入れ、コマンドを `/usr/local/bin/pinion` にします（[macOS](#macos) の手順）。
+
+2. サーバーを動かすアカウントを決めて（ここでは自分のアカウント。システム設定の「ユーザとグループ」で別の通常アカウントを作ると、データを自分のファイルから分けられます）、フォルダーを作ります。
+
+   ```sh
+   PINION_USER=$(whoami)
+   sudo mkdir -p /usr/local/var/pinion/data /usr/local/var/pinion/config
+   sudo chown -R "$PINION_USER" /usr/local/var/pinion
+   sudo chmod 700 /usr/local/var/pinion
+   ```
+
+3. root のユーザー名とパスワードを自分で決めるときは、最初に起動する前に、設定フォルダーの `credentials.json` に書きます。plist には書かないでください。`/Library/LaunchDaemons` のファイルは、どのユーザーでも読めます。このファイルがなければ、サーバーが最初の起動時に作ります。
+
+   ```sh
+   sudo -u "$PINION_USER" sh -c 'umask 077; cat > /usr/local/var/pinion/config/credentials.json' <<'EOF'
+   {"accessKey": "admin", "secretKey": "replace-with-a-long-random-secret"}
+   EOF
+   ```
+
+4. デーモンの plist を作ります。サーバーのログは `/usr/local/var/pinion/pinion.log` に出ます。
+
+   ```sh
+   sudo tee /Library/LaunchDaemons/io.github.paps-jp.pinion.plist >/dev/null <<EOF
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>Label</key><string>io.github.paps-jp.pinion</string>
+     <key>ProgramArguments</key>
+     <array>
+       <string>/usr/local/bin/pinion</string>
+       <string>server</string>
+       <string>--no-alias</string>
+       <string>/usr/local/var/pinion/data</string>
+     </array>
+     <key>UserName</key><string>$PINION_USER</string>
+     <key>EnvironmentVariables</key>
+     <dict>
+       <key>PINION_CONFIG_DIR</key><string>/usr/local/var/pinion/config</string>
+     </dict>
+     <key>RunAtLoad</key><true/>
+     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+     <key>ThrottleInterval</key><integer>5</integer>
+     <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+     <key>StandardOutPath</key><string>/usr/local/var/pinion/pinion.log</string>
+     <key>StandardErrorPath</key><string>/usr/local/var/pinion/pinion.log</string>
+   </dict>
+   </plist>
+   EOF
+   sudo chown root:wheel /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   sudo chmod 644 /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   plutil -lint /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   ```
+
+   `pinion server` のほかの設定も、`PINION_ADDRESS` のように `EnvironmentVariables` に書きます。`KeepAlive` は、サーバーがエラーで終わったときや落ちたときに起動し直します。止めたときは起動し直しません。
+
+5. デーモンを起動して、状態を確かめます。
+
+   ```sh
+   sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   sudo launchctl print system/io.github.paps-jp.pinion | grep -E 'state|pid|last exit'
+   tail -f /usr/local/var/pinion/pinion.log
+   ```
+
+6. 自分のユーザーで別名を登録します（デーモンは `--no-alias` で登録しません）。macOS のファイアウォールが有効なら、ほかのコンピューターからの接続を許可します。
+
+   ```sh
+   pinion alias set local http://127.0.0.1:9000 admin 'replace-with-a-long-random-secret'
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add /usr/local/lib/pinion/pinion
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp /usr/local/lib/pinion/pinion
+   ```
+
+| コマンド | すること |
+|---|---|
+| `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.paps-jp.pinion.plist` | 起動する（以後、OS の起動時にも立ち上がる） |
+| `sudo launchctl bootout system/io.github.paps-jp.pinion` | 止める（サーバーに SIGTERM が届く。次の OS の起動時にはまた立ち上がる） |
+| `sudo launchctl kickstart -k system/io.github.paps-jp.pinion` | 起動し直す |
+| `sudo launchctl print system/io.github.paps-jp.pinion` | 状態、プロセス、最後の終了コード |
+
+引数を変えるときは、デーモンを止めて plist を書き換え、また起動します。消すときは、止めてから plist を削除します。
+
 ## Windows で使うときの注意
 
 - 設定ディレクトリは `%USERPROFILE%\.pinion` です（例：`C:\Users\you\.pinion`）。データの既定の置き場所は `%USERPROFILE%\.pinion\data` です。
@@ -518,6 +605,16 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
 
    Windows では、[インストール用のスクリプト](#windows)をもう一度実行します（Windows のサービスなら管理者として。サービスを止めてファイルを入れ替え、また起動します）。
 
+   macOS の launchd のデーモンでは、先に止めてから、上書きではなくフォルダーごと入れ替えます（macOS は、署名された実行ファイルをその場で書き換えると実行を拒むことがあります）。
+
+   ```sh
+   sudo launchctl bootout system/io.github.paps-jp.pinion
+   sudo rm -rf /usr/local/lib/pinion
+   sudo mkdir -p /usr/local/lib/pinion
+   sudo cp -R pinion_{{version}}_darwin_arm64/. /usr/local/lib/pinion/
+   sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   ```
+
    Docker Compose では、`image` のタグを新しい版に書き換えてから次を実行します。
 
    ```sh
@@ -551,6 +648,7 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
      ```
 
    - Windows のサービス：`pinion service uninstall`（管理者の PowerShell で）
+   - macOS の launchd：`sudo launchctl bootout system/io.github.paps-jp.pinion` のあと `sudo rm /Library/LaunchDaemons/io.github.paps-jp.pinion.plist`
    - Docker：`docker rm -f pinion`
    - Docker Compose：`docker compose down`
 
@@ -562,6 +660,7 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
    rm -rf ~/.pinion                      # 既定の設定ディレクトリ（既定のデータを含む）
    sudo rm -rf /var/lib/pinion /etc/pinion   # systemd の例で作ったもの
    Remove-Item -Recurse C:\ProgramData\pinion  # Windows のサービス（管理者の PowerShell で）
+   sudo rm -rf /usr/local/var/pinion          # launchd の例で作ったもの
    docker volume rm pinion-data           # Docker の名前付きボリューム
    ```
 

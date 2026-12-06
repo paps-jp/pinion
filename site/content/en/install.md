@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install Pinion from the release binaries, Docker, Docker Compose or the source, run it as a systemd or Windows service, and upgrade or remove it.
+description: Install Pinion from the release binaries, Docker, Docker Compose or the source, run it as a systemd, Windows or launchd service, and upgrade or remove it.
 ---
 
 Pinion is a single binary (`pinion`, or `pinion.exe` on Windows) that is both the server and the client. It is written with the Go standard library only, so it needs no shared libraries or runtime. This page covers every way to install it, the settings for running it like a production service, and how to upgrade and uninstall it. To simply try it out, start with the [Quickstart](/quickstart/).
@@ -78,6 +78,8 @@ The files are on the [GitHub releases](https://github.com/paps-jp/pinion/release
 
 > [!TIP]
 > When a file was downloaded with a browser, macOS may refuse to run it because the developer cannot be verified. After checking the file, remove the download mark with `sudo xattr -dr com.apple.quarantine /usr/local/lib/pinion`. Files downloaded with `curl` do not get this mark.
+
+To keep the server running at boot, see [Run as a launchd service on macOS](#run-as-a-launchd-service-on-macos).
 
 ### Windows
 
@@ -468,6 +470,91 @@ For several drives, write `PINION_VOLUMES=/mnt/disk{1...4}/pinion`. For TLS, met
 
 `--name` runs several servers side by side, each with its own folder (`C:\ProgramData\NAME`) and its own ports. To change the arguments, run `pinion service uninstall` and install again; the data stays. `services.msc` and `Get-Service pinion` show the service too.
 
+## Run as a launchd service on macOS
+
+To start the server at boot, before anyone signs in, and restart it when it fails, run it as a launchd daemon. This example keeps everything in `/usr/local/var/pinion` and runs the server as one account of the Mac.
+
+1. Install Pinion into `/usr/local/lib/pinion`, with the command `/usr/local/bin/pinion` (see [macOS](#macos)).
+
+2. Choose the account that runs the server (here your own; a separate standard account, made in System Settings → Users & Groups, keeps the data apart from your files) and create its folders.
+
+   ```sh
+   PINION_USER=$(whoami)
+   sudo mkdir -p /usr/local/var/pinion/data /usr/local/var/pinion/config
+   sudo chown -R "$PINION_USER" /usr/local/var/pinion
+   sudo chmod 700 /usr/local/var/pinion
+   ```
+
+3. To choose the root user and password, write them to `credentials.json` in the configuration folder before the first start. Do not put them in the plist: files in `/Library/LaunchDaemons` are readable by every user. Without this file, the server generates one at the first start.
+
+   ```sh
+   sudo -u "$PINION_USER" sh -c 'umask 077; cat > /usr/local/var/pinion/config/credentials.json' <<'EOF'
+   {"accessKey": "admin", "secretKey": "replace-with-a-long-random-secret"}
+   EOF
+   ```
+
+4. Create the daemon's plist. The server writes its log to `/usr/local/var/pinion/pinion.log`.
+
+   ```sh
+   sudo tee /Library/LaunchDaemons/io.github.paps-jp.pinion.plist >/dev/null <<EOF
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>Label</key><string>io.github.paps-jp.pinion</string>
+     <key>ProgramArguments</key>
+     <array>
+       <string>/usr/local/bin/pinion</string>
+       <string>server</string>
+       <string>--no-alias</string>
+       <string>/usr/local/var/pinion/data</string>
+     </array>
+     <key>UserName</key><string>$PINION_USER</string>
+     <key>EnvironmentVariables</key>
+     <dict>
+       <key>PINION_CONFIG_DIR</key><string>/usr/local/var/pinion/config</string>
+     </dict>
+     <key>RunAtLoad</key><true/>
+     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+     <key>ThrottleInterval</key><integer>5</integer>
+     <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+     <key>StandardOutPath</key><string>/usr/local/var/pinion/pinion.log</string>
+     <key>StandardErrorPath</key><string>/usr/local/var/pinion/pinion.log</string>
+   </dict>
+   </plist>
+   EOF
+   sudo chown root:wheel /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   sudo chmod 644 /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   plutil -lint /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   ```
+
+   Other settings of `pinion server` go into `EnvironmentVariables` as well, for example `PINION_ADDRESS`. `KeepAlive` restarts the server when it exits with an error or crashes, not when it is stopped.
+
+5. Start the daemon and check it.
+
+   ```sh
+   sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   sudo launchctl print system/io.github.paps-jp.pinion | grep -E 'state|pid|last exit'
+   tail -f /usr/local/var/pinion/pinion.log
+   ```
+
+6. Register the alias for your own user (the daemon does not, `--no-alias`), and, when the macOS firewall is on, let other computers in.
+
+   ```sh
+   pinion alias set local http://127.0.0.1:9000 admin 'replace-with-a-long-random-secret'
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add /usr/local/lib/pinion/pinion
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp /usr/local/lib/pinion/pinion
+   ```
+
+| Command | What it does |
+|---|---|
+| `sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.paps-jp.pinion.plist` | Start (and start at boot from now on) |
+| `sudo launchctl bootout system/io.github.paps-jp.pinion` | Stop (the server gets SIGTERM; it starts again at the next boot) |
+| `sudo launchctl kickstart -k system/io.github.paps-jp.pinion` | Restart |
+| `sudo launchctl print system/io.github.paps-jp.pinion` | State, process and last exit code |
+
+To change the arguments, stop the daemon, edit the plist and start it again. To remove it, stop it and delete the plist.
+
 ## Windows notes
 
 - The configuration directory is `%USERPROFILE%\.pinion` (for example `C:\Users\you\.pinion`). Data goes to `%USERPROFILE%\.pinion\data` by default.
@@ -518,6 +605,16 @@ These are the default locations. `~` is the home directory on Linux and macOS an
 
    On Windows, run the [install script](#windows) again (as administrator for a Windows service: it stops the service, replaces the files and starts it again).
 
+   On macOS with the launchd daemon, stop it first and replace the folder rather than copying over it (macOS may refuse to run a signed executable that was rewritten in place):
+
+   ```sh
+   sudo launchctl bootout system/io.github.paps-jp.pinion
+   sudo rm -rf /usr/local/lib/pinion
+   sudo mkdir -p /usr/local/lib/pinion
+   sudo cp -R pinion_{{version}}_darwin_arm64/. /usr/local/lib/pinion/
+   sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.paps-jp.pinion.plist
+   ```
+
    With Docker Compose, change the `image` tag to the new version, then run:
 
    ```sh
@@ -551,6 +648,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
      ```
 
    - Windows service: `pinion service uninstall` (in an administrator PowerShell)
+   - launchd on macOS: `sudo launchctl bootout system/io.github.paps-jp.pinion`, then `sudo rm /Library/LaunchDaemons/io.github.paps-jp.pinion.plist`
    - Docker: `docker rm -f pinion`
    - Docker Compose: `docker compose down`
 
@@ -562,6 +660,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    rm -rf ~/.pinion                      # default configuration directory (includes the default data)
    sudo rm -rf /var/lib/pinion /etc/pinion   # created in the systemd example
    Remove-Item -Recurse C:\ProgramData\pinion  # Windows service (PowerShell as administrator)
+   sudo rm -rf /usr/local/var/pinion          # created in the launchd example
    docker volume rm pinion-data           # Docker named volume
    ```
 
