@@ -151,7 +151,7 @@ func (p *GRPC) start() error {
 		return err
 	}
 	cmd.Stderr = &logWriter{log: p.log, level: slog.LevelWarn}
-	if err := cmd.Start(); err != nil {
+	if err := startProcess(cmd); err != nil { // ends with the server, where the OS allows
 		return fmt.Errorf("plugin %s: start %s: %w", p.manifest.Name, p.manifest.Entry, err)
 	}
 	exited := make(chan struct{})
