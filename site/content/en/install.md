@@ -43,10 +43,12 @@ The files are on the [GitHub releases](https://github.com/paps-jp/pinion/release
    tar -xzf pinion_{{version}}_linux_amd64.tar.gz
    ```
 
-2. Put the binary on your PATH.
+2. Copy the whole folder to `/usr/local/lib/pinion` and link the command into your PATH. Keep the files together: text search needs `pinion-search-text` and `plugins/` next to `pinion` (the server follows the link to find them).
 
    ```sh
-   sudo install -m 755 pinion_{{version}}_linux_amd64/pinion /usr/local/bin/pinion
+   sudo mkdir -p /usr/local/lib/pinion /usr/local/bin
+   sudo cp -R pinion_{{version}}_linux_amd64/. /usr/local/lib/pinion/
+   sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion
    ```
 
 3. Print the version to check that it runs.
@@ -63,17 +65,19 @@ The files are on the [GitHub releases](https://github.com/paps-jp/pinion/release
 
 ### macOS
 
-1. Use `darwin_arm64` on Apple silicon and `darwin_amd64` on Intel Macs.
+1. Use `darwin_arm64` on Apple silicon and `darwin_amd64` on Intel Macs. As on Linux, the whole folder goes to `/usr/local/lib/pinion` so that text search finds its plugin.
 
    ```sh
    curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_darwin_arm64.tar.gz
    tar -xzf pinion_{{version}}_darwin_arm64.tar.gz
-   sudo install -m 755 pinion_{{version}}_darwin_arm64/pinion /usr/local/bin/pinion
+   sudo mkdir -p /usr/local/lib/pinion /usr/local/bin
+   sudo cp -R pinion_{{version}}_darwin_arm64/. /usr/local/lib/pinion/
+   sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion
    pinion version
    ```
 
 > [!TIP]
-> When a file was downloaded with a browser, macOS may refuse to run it because the developer cannot be verified. After checking the file, remove the download mark with `xattr -d com.apple.quarantine /usr/local/bin/pinion`. Files downloaded with `curl` do not get this mark.
+> When a file was downloaded with a browser, macOS may refuse to run it because the developer cannot be verified. After checking the file, remove the download mark with `sudo xattr -dr com.apple.quarantine /usr/local/lib/pinion`. Files downloaded with `curl` do not get this mark.
 
 ### Windows
 
@@ -328,7 +332,7 @@ go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version
 
 To start the server at boot and restart it when it fails, run it as a systemd service. This example runs it as a dedicated user `pinion` and keeps the data in `/var/lib/pinion`.
 
-1. Install the binary as `/usr/local/bin/pinion` (see [Linux](#linux)).
+1. Install Pinion into `/usr/local/lib/pinion`, with the command `/usr/local/bin/pinion` (see [Linux](#linux)).
 
 2. Create the user and the data directory.
 
@@ -502,11 +506,13 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    pinion admin backup-config prod --out pinion-config-backup.json --passphrase-env BACKUP_PASS
    ```
 
-3. Stop the server, replace the binary and start it again.
+3. Stop the server, replace the files and start it again.
 
    ```sh
    sudo systemctl stop pinion
-   sudo install -m 755 pinion_{{version}}_linux_amd64/pinion /usr/local/bin/pinion
+   sudo mkdir -p /usr/local/lib/pinion
+   sudo cp -R pinion_{{version}}_linux_amd64/. /usr/local/lib/pinion/
+   sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion   # replaces a pinion installed alone by older steps
    sudo systemctl start pinion
    ```
 
@@ -548,7 +554,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    - Docker: `docker rm -f pinion`
    - Docker Compose: `docker compose down`
 
-2. Remove the binary (for example `sudo rm /usr/local/bin/pinion`; on Windows, delete the folder and remove it from PATH).
+2. Remove the program (for example `sudo rm -r /usr/local/lib/pinion /usr/local/bin/pinion`; on Windows, delete the folder and remove it from PATH).
 
 3. Remove the data and the configuration. Move any data you still need elsewhere first.
 

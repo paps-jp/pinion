@@ -43,10 +43,12 @@ Pinion は 1 つのバイナリ（`pinion`、Windows では `pinion.exe`）で�
    tar -xzf pinion_{{version}}_linux_amd64.tar.gz
    ```
 
-2. バイナリを PATH の通った場所に置きます。
+2. フォルダーごと `/usr/local/lib/pinion` にコピーし、コマンドを PATH の通った場所にリンクします。ファイルはまとめて置いてください。テキスト検索には、`pinion` の隣にある `pinion-search-text` と `plugins/` が要ります（サーバーはリンクをたどって探します）。
 
    ```sh
-   sudo install -m 755 pinion_{{version}}_linux_amd64/pinion /usr/local/bin/pinion
+   sudo mkdir -p /usr/local/lib/pinion /usr/local/bin
+   sudo cp -R pinion_{{version}}_linux_amd64/. /usr/local/lib/pinion/
+   sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion
    ```
 
 3. 版を表示して、動くことを確かめます。
@@ -63,17 +65,19 @@ Pinion は 1 つのバイナリ（`pinion`、Windows では `pinion.exe`）で�
 
 ### macOS
 
-1. Apple シリコンの Mac は `darwin_arm64`、Intel の Mac は `darwin_amd64` を使います。
+1. Apple シリコンの Mac は `darwin_arm64`、Intel の Mac は `darwin_amd64` を使います。Linux と同じく、テキスト検索がプラグインを見つけられるよう、フォルダーごと `/usr/local/lib/pinion` に置きます。
 
    ```sh
    curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_darwin_arm64.tar.gz
    tar -xzf pinion_{{version}}_darwin_arm64.tar.gz
-   sudo install -m 755 pinion_{{version}}_darwin_arm64/pinion /usr/local/bin/pinion
+   sudo mkdir -p /usr/local/lib/pinion /usr/local/bin
+   sudo cp -R pinion_{{version}}_darwin_arm64/. /usr/local/lib/pinion/
+   sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion
    pinion version
    ```
 
 > [!TIP]
-> ブラウザでダウンロードしたファイルは、macOS が「開発元を確認できない」として実行を止めることがあります。その場合は、中身を確かめたうえで `xattr -d com.apple.quarantine /usr/local/bin/pinion` を実行して、ダウンロードの印を外します。`curl` でダウンロードした場合は、この印は付きません。
+> ブラウザでダウンロードしたファイルは、macOS が「開発元を確認できない」として実行を止めることがあります。その場合は、中身を確かめたうえで `sudo xattr -dr com.apple.quarantine /usr/local/lib/pinion` を実行して、ダウンロードの印を外します。`curl` でダウンロードした場合は、この印は付きません。
 
 ### Windows
 
@@ -328,7 +332,7 @@ go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version
 
 サーバーを OS の起動とともに立ち上げ、落ちたら再起動するには、systemd のサービスにします。ここでは専用のユーザー `pinion` で動かし、データを `/var/lib/pinion` に置く例を示します。
 
-1. バイナリを `/usr/local/bin/pinion` に置きます（[Linux](#linux) の手順）。
+1. Pinion を `/usr/local/lib/pinion` に入れ、コマンドを `/usr/local/bin/pinion` にします（[Linux](#linux) の手順）。
 
 2. 専用のユーザーと、データのディレクトリを作ります。
 
@@ -502,11 +506,13 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
    pinion admin backup-config prod --out pinion-config-backup.json --passphrase-env BACKUP_PASS
    ```
 
-3. サーバーを止め、バイナリを新しい版に入れ替えて、起動します。
+3. サーバーを止め、ファイルを新しい版に入れ替えて、起動します。
 
    ```sh
    sudo systemctl stop pinion
-   sudo install -m 755 pinion_{{version}}_linux_amd64/pinion /usr/local/bin/pinion
+   sudo mkdir -p /usr/local/lib/pinion
+   sudo cp -R pinion_{{version}}_linux_amd64/. /usr/local/lib/pinion/
+   sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion   # 古い手順で pinion だけを入れていたときは、それを置き換える
    sudo systemctl start pinion
    ```
 
@@ -548,7 +554,7 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
    - Docker：`docker rm -f pinion`
    - Docker Compose：`docker compose down`
 
-2. バイナリを消します（例：`sudo rm /usr/local/bin/pinion`。Windows では置いたフォルダーを消し、PATH から外します）。
+2. プログラムを消します（例：`sudo rm -r /usr/local/lib/pinion /usr/local/bin/pinion`。Windows では置いたフォルダーを消し、PATH から外します）。
 
 3. データと設定を消します。必要なデータを別の場所に移してから行ってください。
 

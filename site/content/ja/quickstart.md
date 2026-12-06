@@ -5,13 +5,15 @@ description: Pinion をダウンロードしてサーバーを起動し、バケ
 
 ## 1. ダウンロードする
 
-[GitHub のリリース](https://github.com/paps-jp/pinion/releases)から、使っている OS と CPU に合うファイルを選んで展開します。中身は `pinion`（Windows では `pinion.exe`）という 1 つのバイナリだけです。
+[GitHub のリリース](https://github.com/paps-jp/pinion/releases)から、使っている OS と CPU に合うファイルを選んで展開します。中身は、コマンドの `pinion`（Windows では `pinion.exe`）と、その隣に置くテキスト検索のプラグインです。まとめて置いてください。
 
 ```sh
 # Linux（amd64）の例
 curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_linux_amd64.tar.gz
 tar -xzf pinion_{{version}}_linux_amd64.tar.gz
-sudo install pinion_{{version}}_linux_amd64/pinion /usr/local/bin/
+sudo mkdir -p /usr/local/lib/pinion
+sudo cp -R pinion_{{version}}_linux_amd64/. /usr/local/lib/pinion/
+sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion
 pinion version
 ```
 

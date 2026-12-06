@@ -5,13 +5,15 @@ description: Download Pinion, start a server, create a bucket and store a file i
 
 ## 1. Download
 
-Pick the file for your OS and CPU from the [GitHub releases](https://github.com/paps-jp/pinion/releases) and extract it. It contains a single binary, `pinion` (`pinion.exe` on Windows).
+Pick the file for your OS and CPU from the [GitHub releases](https://github.com/paps-jp/pinion/releases) and extract it. It contains the command `pinion` (`pinion.exe` on Windows) and, next to it, the text search plugin; keep them together.
 
 ```sh
 # Linux (amd64)
 curl -LO https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_linux_amd64.tar.gz
 tar -xzf pinion_{{version}}_linux_amd64.tar.gz
-sudo install pinion_{{version}}_linux_amd64/pinion /usr/local/bin/
+sudo mkdir -p /usr/local/lib/pinion
+sudo cp -R pinion_{{version}}_linux_amd64/. /usr/local/lib/pinion/
+sudo ln -sf /usr/local/lib/pinion/pinion /usr/local/bin/pinion
 pinion version
 ```
 
