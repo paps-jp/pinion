@@ -92,15 +92,19 @@ func TestHandlerRelevance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(keys(r)) != "[title.html new-body.txt]" || !r.Truncated || r.Candidates[0].Rank != 4 || !r.Candidates[1].Boundary {
-		t.Fatalf("page 1: %v %+v", keys(r), r.Candidates)
+	if fmt.Sprint(keys(r)) != "[title.html new-body.txt]" || !r.Truncated || r.Candidates[0].Rank != 4 || !r.Candidates[1].Boundary || r.Cursor == "" {
+		t.Fatalf("page 1: %v %+v cursor %q", keys(r), r.Candidates, r.Cursor)
 	}
+	cursor := r.Cursor
 	if sn := r.Candidates[1].Snippets; len(sn) != 1 || sn[0].Field != "body" || len(sn[0].Parts) != 3 || sn[0].Parts[1].Text != "請求書" || !sn[0].Parts[1].Hit {
 		t.Fatalf("snippet: %+v", sn)
 	}
-	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Sort: "relevance", Verify: true, Limit: 2, Offset: 2})
-	if fmt.Sprint(keys(r)) != "[old-body.txt glued.txt]" || r.Truncated || r.Candidates[1].Boundary {
-		t.Fatalf("page 2: %v", keys(r))
+	// The next page, with the cursor of the first and without.
+	for _, cur := range []string{cursor, ""} {
+		r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "請求書", Sort: "relevance", Verify: true, Limit: 2, Offset: 2, Cursor: cur})
+		if fmt.Sprint(keys(r)) != "[old-body.txt glued.txt]" || r.Truncated || r.Candidates[1].Boundary || r.Cursor != "" {
+			t.Fatalf("page 2 (cursor %q): %v, cursor %q", cur, keys(r), r.Cursor)
+		}
 	}
 	// Checked against the text, a document holding only the N-grams drops.
 	r, _ = h.SearchText(&plugin.SearchTextRequest{Bucket: "bk", Term: "東京都庁舎"})

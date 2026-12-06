@@ -92,65 +92,83 @@ func (q *rankHeap) Pop() any {
 	return x
 }
 
+// rankState is a ranking in progress: the documents of boundOrder taken
+// before next, those checked and kept waiting in q, and the objects placed
+// so far. A cursor keeps it for the next pages (relStream).
+type rankState struct {
+	next int
+	q    rankHeap
+	objs []int // placed, in relevance order
+	seen map[int]bool
+	done bool // every document is placed
+}
+
 // ranked returns the objects at [offset, offset+limit) in relevance order
 // (an object comes where its best document does), and whether more follow.
 // Documents are taken by bound, best first; a document is checked when it
 // is taken, and comes out once no document left can rank before it. So
 // only the documents that may rank before the page's objects are checked.
-// Past soft, with an object of the page found, the page ends there.
-func (r *pageRun) ranked(offset, limit int, soft time.Time) ([]int, bool, error) {
+// Past soft, with an object of the page found, the page ends there. It
+// goes on from rs, and leaves rs where it stopped (also with ErrTooSlow).
+func (r *pageRun) ranked(rs *rankState, offset, limit int, soft time.Time) ([]int, bool, error) {
 	offset = max(offset, 0)
+	page := func() []int { return rs.objs[min(offset, len(rs.objs)):min(offset+limit, len(rs.objs))] }
+	if len(rs.objs) > offset+limit {
+		return page(), true, nil
+	}
+	if rs.done {
+		return page(), false, nil
+	}
+	if rs.seen == nil {
+		rs.seen = map[int]bool{}
+	}
 	order := r.st.boundOrder()
-	var q rankHeap
-	var objs []int
-	seen := map[int]bool{}
-	page := func() []int { return objs[min(offset, len(objs)):min(offset+limit, len(objs))] }
-	for i := 0; ; i++ {
+	for n := 0; ; n++ {
 		var next *rank
-		if i < len(order) {
-			b := r.st.bound(r.st.objOf(order[i]), order[i])
+		if rs.next < len(order) {
+			b := r.st.bound(r.st.objOf(order[rs.next]), order[rs.next])
 			next = &b
 		}
-		for q.Len() > 0 && (next == nil || q[0].r.before(next)) {
-			top := heap.Pop(&q).(rankedHit)
-			if oi := r.st.objIndex(top.h); !seen[oi] {
-				seen[oi] = true
-				if objs = append(objs, oi); len(objs) > offset+limit {
+		for rs.q.Len() > 0 && (next == nil || rs.q[0].r.before(next)) {
+			top := heap.Pop(&rs.q).(rankedHit)
+			if oi := r.st.objIndex(top.h); !rs.seen[oi] {
+				rs.seen[oi] = true
+				if rs.objs = append(rs.objs, oi); len(rs.objs) > offset+limit {
 					return page(), true, nil
 				}
 			}
 		}
 		if next == nil {
+			rs.done = true
 			return page(), false, nil
 		}
-		if i%checkBatch == checkBatch-1 {
+		if n%checkBatch == checkBatch-1 {
 			now := time.Now()
-			if len(objs) > offset && !soft.IsZero() && now.After(soft) {
+			if len(rs.objs) > offset && !soft.IsZero() && now.After(soft) {
 				return page(), true, nil
 			}
 			if !r.o.Deadline.IsZero() && now.After(r.o.Deadline) {
-				if len(objs) > offset {
+				if len(rs.objs) > offset {
 					return page(), true, nil
 				}
 				return nil, false, ErrTooSlow
 			}
 		}
-		h := order[i]
+		h := order[rs.next]
 		c, err := r.check(h)
 		if err != nil {
 			return nil, false, err
 		}
-		if !c.keep {
-			continue
-		}
 		ob := r.st.objOf(h)
-		hide, err := r.hidden(ob, h)
-		if err != nil {
-			return nil, false, err
+		hide := false
+		if c.keep {
+			if hide, err = r.hidden(ob, h); err != nil {
+				return nil, false, err
+			}
 		}
-		if hide {
-			continue
+		rs.next++
+		if c.keep && !hide {
+			heap.Push(&rs.q, rankedHit{rank{c.m.Field, c.m.Boundary, ob.s.when[r.st.hits[h].d], ob.key, r.st.hits[h].d}, h})
 		}
-		heap.Push(&q, rankedHit{rank{c.m.Field, c.m.Boundary, ob.s.when[r.st.hits[h].d], ob.key, r.st.hits[h].d}, h})
 	}
 }

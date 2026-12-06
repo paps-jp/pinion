@@ -31,6 +31,11 @@ type PageOptions struct {
 	// Soft, when set, ends the page at that time with the objects found so
 	// far (More set), once there is one.
 	Soft time.Time
+	// Cursor (relevance order) is the previous page's Page.Cursor: the
+	// ranking goes on from where it stopped, on the generation of the index
+	// it started on. An unknown one (dropped, or of another query) is
+	// ignored: the ranking starts again on the current index.
+	Cursor string
 }
 
 // ObjectMatch is an object of a page.
@@ -48,6 +53,9 @@ type Page struct {
 	Objects []ObjectMatch
 	// More: objects after the last one may hold the term.
 	More bool
+	// Cursor (relevance order, with More) names the ranking, kept for the
+	// next page for a while (streamIdle).
+	Cursor string
 }
 
 // pageCacheSize bounds the queries whose collected hits are kept.
@@ -110,6 +118,15 @@ func (b *Bucket) SearchPage(term string, o SearchOptions, p PageOptions) (Page, 
 }
 
 func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (Page, error) {
+	rel := o.Relevance && len(p.Keys) == 0
+	key := streamKey(q, sq, o)
+	if rel && p.Cursor != "" {
+		if s := b.findStream(p.Cursor, key); s != nil {
+			if pg, ok, err := b.pageStream(s, sq, o, p); ok {
+				return pg, err
+			}
+		}
+	}
 	ck := fmt.Sprint(q.own, q.imp, q.same, o.Dedupe, o.From, o.To)
 	b.mu.RLock()
 	b.cacheMu.Lock()
@@ -139,6 +156,42 @@ func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (P
 	}()
 	b.mu.RUnlock()
 
+	var rs *rankState
+	if rel {
+		rs = &rankState{}
+	}
+	pg, err := b.answer(st, sq, o, p, rs)
+	if err == nil && rel && pg.More {
+		pg.Cursor = b.keepStream(key, st, held, *rs).id
+	}
+	return pg, err
+}
+
+// pageStream answers a page from a kept ranking; false when s was dropped
+// meanwhile. A ranking that ends, or fails other than by time, is dropped;
+// one that ran out of time keeps what it ranked for the next try.
+func (b *Bucket) pageStream(s *relStream, sq string, o SearchOptions, p PageOptions) (Page, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone {
+		return Page{}, false, nil
+	}
+	pg, err := b.answer(s.st, sq, o, p, &s.rs)
+	switch {
+	case errors.Is(err, errClosed):
+		b.dropStream(s)
+		return Page{}, false, nil // answered again on the current index
+	case err == nil && pg.More:
+		pg.Cursor = s.id
+	case !errors.Is(err, ErrTooSlow):
+		b.dropStream(s)
+	}
+	return pg, true, err
+}
+
+// answer answers a page from st, whose segments the caller holds. In
+// relevance order (without Keys) the ranking goes on from rs.
+func (b *Bucket) answer(st *pageState, sq string, o SearchOptions, p PageOptions, rs *rankState) (Page, error) {
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 1000
@@ -167,7 +220,7 @@ func (b *Bucket) pageOnce(q query, sq string, o SearchOptions, p PageOptions) (P
 	case o.Relevance && len(p.Keys) == 0:
 		var more bool
 		var err error
-		if chosen, more, err = r.ranked(p.Offset, limit, p.Soft); err != nil {
+		if chosen, more, err = r.ranked(rs, p.Offset, limit, p.Soft); err != nil {
 			return Page{}, err
 		}
 		var pg Page

@@ -4,6 +4,7 @@ package search
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -74,6 +75,10 @@ type fakeText struct {
 	etags    map[string]string
 	mod      map[string]int64
 	calls    int
+	// withCursor counts the pages asked for with a cursor; badCursor is
+	// set by a cursor that is not the one returned for the bucket's term.
+	withCursor int
+	badCursor  string
 }
 
 func (f *fakeText) Enabled(b string) bool { return f.enabled[b] }
@@ -113,18 +118,29 @@ func relLess(x, y TextMatch, xb, yb string) bool {
 	return x.Key < y.Key
 }
 
-func (f *fakeText) Candidates(_ context.Context, q TextQuery) ([]TextMatch, bool, error) {
+func (f *fakeText) Candidates(_ context.Context, q TextQuery) ([]TextMatch, bool, string, error) {
 	f.calls++
 	all := f.all(q.Bucket, q.Term)
 	i := 0
+	cursor := ""
 	if q.Relevance {
+		cursor = "rank:" + q.Bucket + ":" + q.Term
+		if q.Cursor != "" {
+			f.withCursor++
+			if q.Cursor != cursor {
+				f.badCursor = q.Cursor
+			}
+		}
 		sort.Slice(all, func(i, j int) bool { return relLess(all[i], all[j], q.Bucket, q.Bucket) })
 		i = min(q.Offset, len(all))
 	} else {
 		i = sort.Search(len(all), func(i int) bool { return all[i].Key > q.After })
 	}
 	end := min(len(all), i+q.Limit)
-	return all[i:end], end < len(all), nil
+	if end == len(all) {
+		cursor = ""
+	}
+	return all[i:end], end < len(all), cursor, nil
 }
 
 func (f *fakeText) Contains(_ context.Context, q TextQuery) (map[string]TextMatch, error) {
@@ -220,6 +236,7 @@ func TestRunTextMatchesNaive(t *testing.T) {
 
 func runPaged(t *testing.T, src string, l Lister, q *Query, ft *fakeText, readable func(b, k string) bool, sortBy string, want []string) {
 	t.Helper()
+	tokenCursor := false
 	{
 		var got []string
 		after := ""
@@ -244,6 +261,13 @@ func runPaged(t *testing.T, src string, l Lister, q *Query, ft *fakeText, readab
 				break
 			}
 			after = res.Next
+			if strings.HasPrefix(after, relCursor) {
+				c, err := decodeRelCursor(after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tokenCursor = tokenCursor || len(c.Cursors) > 0
+			}
 			if pages > 100 {
 				t.Fatal("too many pages")
 			}
@@ -251,6 +275,28 @@ func runPaged(t *testing.T, src string, l Lister, q *Query, ft *fakeText, readab
 		if !slices.Equal(got, want) {
 			t.Fatalf("%s sort %q: got %d matches, want %d\n got %v\nwant %v", src, sortBy, len(got), len(want), got[:min(8, len(got))], want[:min(8, len(want))])
 		}
+	}
+	// In relevance order the next pages, within a run and across runs (in
+	// Next), send the plugin the cursor it returned for the bucket.
+	if ft.badCursor != "" {
+		t.Fatalf("%s: sent cursor %q", src, ft.badCursor)
+	}
+	if rel := sortBy == "" && q.driver() != nil; rel && len(want) > 137 && (ft.withCursor == 0 || !tokenCursor) {
+		t.Fatalf("%s: pages asked with a cursor %d, a cursor in Next %v", src, ft.withCursor, tokenCursor)
+	}
+	ft.withCursor = 0
+}
+
+// A cursor of a search in relevance order made before the plugin's
+// cursors (offsets alone) still reads.
+func TestRelCursorWithoutPluginCursors(t *testing.T) {
+	c, err := decodeRelCursor(relCursor + base64.RawURLEncoding.EncodeToString([]byte(`{"o":{"a":3,"b":0}}`)))
+	if err != nil || c.Offsets["a"] != 3 || len(c.Offsets) != 2 || c.Cursors != nil {
+		t.Fatalf("%+v %v", c, err)
+	}
+	c.Cursors = map[string]string{"a": "x"}
+	if d, err := decodeRelCursor(encodeRelCursor(c)); err != nil || d.Cursors["a"] != "x" || d.Offsets["a"] != 3 {
+		t.Fatalf("%+v %v", d, err)
 	}
 }
 

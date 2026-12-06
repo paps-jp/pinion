@@ -191,6 +191,10 @@ type Bucket struct {
 	cache   map[string]cached
 	// pages keeps what page searches collected (SearchPage).
 	pages map[string]*pageState
+	// streams keeps rankings in relevance order for their next pages, by
+	// cursor.
+	streams    map[string]*relStream
+	streamTurn uint64
 }
 
 type cached struct {
@@ -275,6 +279,7 @@ func (b *Bucket) reset() {
 	b.objects, b.documents = 0, 0
 	b.reasons = map[string]int64{}
 	b.changed()
+	b.dropStreams(false)
 }
 
 // cleanup deletes files the manifest does not list.
@@ -1273,6 +1278,7 @@ func (b *Bucket) close() {
 	}
 	b.closed = true
 	b.mu.Unlock()
+	b.dropStreams(true)
 	b.mergeWG.Wait()
 	b.write.Lock()
 	defer b.write.Unlock()

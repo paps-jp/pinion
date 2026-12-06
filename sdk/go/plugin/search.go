@@ -92,6 +92,10 @@ type SearchTextRequest struct {
 	// writes about the bucket. It is the bucket's: an index made with
 	// another key, or plain, must not be used. Keep it in memory only.
 	IndexKey []byte
+	// Cursor, in relevance order, is the Cursor of the previous page's
+	// response: go on with the same ranking from Offset. A plugin that
+	// does not know it (or keeps none) answers from Offset.
+	Cursor string
 }
 
 // DocumentHit is a document of a bundle that holds the term.
@@ -161,6 +165,10 @@ type SearchTextResponse struct {
 	Candidates  []TextCandidate
 	Truncated   bool
 	Error, Hint string
+	// Cursor, in relevance order, may name the ranking of this page (kept
+	// for a while) so that the next page goes on with it; Pinion sends it
+	// back in SearchTextRequest.Cursor.
+	Cursor string
 }
 
 // IndexStatusRequest asks for one bucket ("" for all).
@@ -415,6 +423,7 @@ func (r *SearchTextRequest) Marshal() []byte {
 	e.bool(12, r.Dedupe)
 	e.int(13, int64(r.PerGroup))
 	e.bytes(14, r.IndexKey)
+	e.str(15, r.Cursor)
 	return e.b
 }
 
@@ -450,6 +459,8 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.PerGroup = int(int32(f.u))
 		case 14:
 			r.IndexKey = clone(f.b)
+		case 15:
+			r.Cursor = string(f.b)
 		}
 		return nil
 	})
@@ -694,6 +705,7 @@ func (r *SearchTextResponse) Marshal() []byte {
 	e.bool(2, r.Truncated)
 	e.str(3, r.Error)
 	e.str(4, r.Hint)
+	e.str(5, r.Cursor)
 	return e.b
 }
 
@@ -713,6 +725,8 @@ func (r *SearchTextResponse) Unmarshal(b []byte) error {
 			r.Error = string(f.b)
 		case 4:
 			r.Hint = string(f.b)
+		case 5:
+			r.Cursor = string(f.b)
 		}
 		return nil
 	})
