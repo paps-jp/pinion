@@ -149,7 +149,7 @@ Console は、認可コードフロー（PKCE・state・nonce 付き）でプロ
 | `tag.project=x` | タグ `project` が `x` |
 | `type=image/png` | Content-Type が `image/png` |
 
-結果は 200 件ずつ表示し、続きは「さらに表示」で読み込みます。結果の行から、そのままダウンロードできます。CLI では `pinion search`、AI エージェントからは MCP の `search_objects` で同じ検索ができます（[AI エージェント](/ai-agents/)）。
+結果は 200 件ずつ表示し、続きは「さらに表示」で読み込みます。結果の行から、そのままダウンロードできます。CLI では `pinion search`、AI エージェントからは MCP の `search_objects` で同じ検索ができます（[AI エージェント](/ai-agents/)）。中身の検索を入れたバケットでは、「中身も探す」でオブジェクトの中身からも言葉を探せます（[中身の検索](/text-search/)）。
 
 ## セットアップウィザード
 

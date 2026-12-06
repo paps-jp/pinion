@@ -267,7 +267,7 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export the audit log; see [Running in produ
 
 ## Metadata search
 
-`pinion search` finds objects by key, size, age, Content-Type, user metadata and tags. The same syntax works in the MCP tool `search_objects`, in the search box of the Console's bucket view and in the admin API `GET /pinion/admin/v1/search?q=...` (with optional `bucket` and `limit`).
+`pinion search` finds objects by key, size, age, Content-Type, user metadata and tags. The same syntax works in the MCP tool `search_objects`, in the search box of the Console's bucket view and in the admin API `GET /pinion/admin/v1/search?q=...` (with optional `bucket` and `limit`). To search the contents of objects with `text:WORD`, see [Text search](/text-search/).
 
 ```sh
 pinion search local 'tag.project=x AND size>1GB AND modified<7d AND key^logs/'

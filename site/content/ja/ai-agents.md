@@ -267,7 +267,7 @@ pinion mcp local --allow-write --no-approval
 
 ## メタデータ検索
 
-`pinion search` は、キー・サイズ・更新日時・Content-Type・ユーザーメタデータ・タグでオブジェクトを探します。MCP の `search_objects`、Console のバケット画面の検索欄、管理 API の `GET /pinion/admin/v1/search?q=...`（`bucket`、`limit` も指定可）からも同じ書き方で使えます。
+`pinion search` は、キー・サイズ・更新日時・Content-Type・ユーザーメタデータ・タグでオブジェクトを探します。MCP の `search_objects`、Console のバケット画面の検索欄、管理 API の `GET /pinion/admin/v1/search?q=...`（`bucket`、`limit` も指定可）からも同じ書き方で使えます。オブジェクトの中身を `text:語` で探すときは、[中身の検索](/text-search/)を見てください。
 
 ```sh
 pinion search local 'tag.project=x AND size>1GB AND modified<7d AND key^logs/'
