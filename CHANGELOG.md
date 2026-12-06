@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Plugin processes (gRPC plugins such as pinion-search-text) end when the server is killed or crashes, on Windows (a job object that kills them when the server's handle closes) and on Linux (a parent-death signal, from a thread kept for the life of the process). They kept running and holding their files and ports until stopped by hand. A server that stops normally already closed them; on macOS a killed server still leaves them.
+- Plugin processes (gRPC plugins such as pinion-search-text) end when the server is killed or crashes, on Windows (a job object that kills them when the server's handle closes) and on Linux (a parent-death signal, from a thread kept for the life of the process). They kept running and holding their files and ports until stopped by hand. A server that stops normally already closed them. On macOS and the BSDs, plugins built with the Go SDK (pinion-search-text, the examples) now watch the process that started them and exit once it is gone (`plugin.Main` in sdk/go).
 - Console, text search: the Japanese wording follows the rest of the Console ("オブジェクト" for objects, "有効にする/無効にする", "プラグイン"), the Search page explains that Search contents too appears once a bucket has text search, counts are formatted (12,000), and the size and Download columns of search results no longer wrap a letter per line on narrow screens.
 
 ## v1.0.0-rc.18

@@ -15,7 +15,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
+	"time"
 )
 
 // The gRPC side of ABI v1: listen on loopback, print the handshake line,
@@ -28,18 +30,45 @@ func logMessage(level int, msg string) {
 }
 
 // Main serves the registered handlers as a gRPC plugin. It exits when the
-// server stops the plugin.
+// server stops the plugin, and when the server that started it is gone (it
+// was killed or crashed).
 func Main() {
 	if os.Getenv("PINION_PLUGIN_PROTOCOL") != "1" {
 		fmt.Fprintln(os.Stderr, "This is a Pinion plugin: Pinion starts it (runtime: grpc in pinion-plugin.yaml). See docs/plugins/abi-v1.md.")
 		os.Exit(2)
 	}
+	go watchParent(time.Second, func() {
+		logMessage(2, "the server that started this plugin is gone; exiting")
+		os.Exit(0)
+	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Fatal(err)
 	}
 	if err := Serve(ln, os.Getenv("PINION_PLUGIN_TOKEN"), os.Stdout); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
+	}
+}
+
+// watchParent calls gone once the process that started this one has ended.
+// On Unix an orphan is handed to another process (init, launchd or a
+// subreaper), so its parent ID changes. Windows keeps the old ID; there the
+// server's job object ends its plugins, and this returns at once.
+func watchParent(every time.Duration, gone func()) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	ppid := os.Getppid()
+	if ppid <= 1 {
+		return // started by init itself, or already an orphan: nothing to watch
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for range t.C {
+		if os.Getppid() != ppid {
+			gone()
+			return
+		}
 	}
 }
 
