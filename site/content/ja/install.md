@@ -77,29 +77,37 @@ Pinion は 1 つのバイナリ（`pinion`、Windows では `pinion.exe`）で�
 
 ### Windows
 
-PowerShell で次のように実行します。arm64 の PC では `windows_arm64` を使います。
+PowerShell で次を実行します。
 
-1. zip をダウンロードして展開します。
+```powershell
+irm https://paps-jp.github.io/pinion/install.ps1 | iex
+```
 
-   ```powershell
-   Invoke-WebRequest -Uri https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_windows_amd64.zip -OutFile pinion_{{version}}_windows_amd64.zip
-   Expand-Archive pinion_{{version}}_windows_amd64.zip -DestinationPath .
-   ```
+このスクリプトは、PC に合った（amd64 か arm64 の）最新のリリースをダウンロードし、リリースの `SHA256SUMS` と照らし合わせます。そのうえで、`pinion.exe` を同梱のテキスト検索プラグインと一緒に入れ、そのフォルダーを PATH に加えます。
 
-2. 置き場所を決めて、ユーザーの PATH に加えます（例は `%LOCALAPPDATA%\Programs\pinion`）。
+| 実行するユーザー | フォルダー | PATH |
+|---|---|---|
+| 自分 | `%LOCALAPPDATA%\Programs\pinion` | 自分の PATH |
+| 管理者 | `C:\Program Files\Pinion` | すべてのユーザーの PATH |
 
-   ```powershell
-   $dir = "$env:LOCALAPPDATA\Programs\pinion"
-   New-Item -ItemType Directory -Force $dir | Out-Null
-   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe $dir
-   [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
-   ```
+もう一度実行すると、新しい版に更新します。管理者として実行したときは、そのフォルダーから動いている [Pinion のサービス](#windows-のサービスとして動かす)を止め、入れ替えたあとにまた起動します。版やフォルダーを選ぶときは、先に `$env:PINION_VERSION = "{{version}}"` や `$env:PINION_INSTALL_DIR = "D:\Tools\pinion"` を設定します。実行する前にスクリプトを読みたいときは、`irm https://paps-jp.github.io/pinion/install.ps1 -OutFile install.ps1` で保存してから `.\install.ps1 -Version {{version}}` と実行します（`-Dir DIR` と `-NoPath` も使えます）。
 
-3. 新しい PowerShell を開いて、動くことを確かめます。
+新しい PowerShell を開いて、動くことを確かめます。
 
-   ```powershell
-   pinion version
-   ```
+```powershell
+pinion version
+```
+
+手で入れるときは、zip を展開し（arm64 の PC では `windows_arm64`）、`pinion.exe` だけでなく**フォルダーの中身をすべて**コピーします。テキスト検索には、隣にある `pinion-search-text.exe` と `plugins\` が要ります。
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_windows_amd64.zip -OutFile pinion_{{version}}_windows_amd64.zip
+Expand-Archive pinion_{{version}}_windows_amd64.zip -DestinationPath .
+$dir = "$env:LOCALAPPDATA\Programs\pinion"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item .\pinion_{{version}}_windows_amd64\* $dir -Recurse -Force
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+```
 
 Windows で使うときの注意は[後の節](#windows-で使うときの注意)にまとめています。
 
@@ -404,17 +412,16 @@ go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version
 
 `pinion service` で、サーバーを Windows のサービスとして登録できます。誰もサインインしていなくても OS の起動とともに立ち上がり、落ちたときは Windows が起動し直します（5 秒後、5 秒後、その後は 30 秒後）。以下のコマンドは、「管理者として実行」で開いた PowerShell で実行します。
 
-1. バイナリを、ずっと置いておくフォルダーに置きます。サービスはその場所のファイルを動かします。
+1. Pinion をすべてのユーザー向けに入れます（`C:\Program Files\Pinion` に入り、システムの PATH に加わります。[Windows](#windows) を参照）。サービスはその場所のファイルを動かします。
 
    ```powershell
-   New-Item -ItemType Directory -Force "C:\Program Files\Pinion" | Out-Null
-   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion"
+   irm https://paps-jp.github.io/pinion/install.ps1 | iex
    ```
 
 2. サービスを登録します。サービス用のフラグ以外の引数は、`pinion server` に渡ります。この例ではデータを `D:\pinion-data` に置きます。データの場所を書かないときは `C:\ProgramData\pinion\data` です。
 
    ```powershell
-   & "C:\Program Files\Pinion\pinion.exe" service install D:\pinion-data
+   pinion service install D:\pinion-data
    ```
 
    サービスは LocalSystem で動きます。フォルダー `C:\ProgramData\pinion` には、設定ファイル、ログ、自動で作った鍵、CLI の設定を置きます。開けるのは SYSTEM と Administrators だけです。
@@ -429,8 +436,8 @@ go build -trimpath -ldflags "-s -w -X github.com/paps-jp/pinion/internal/version
 4. サービスを起動して、状態を確かめます。
 
    ```powershell
-   & "C:\Program Files\Pinion\pinion.exe" service start
-   & "C:\Program Files\Pinion\pinion.exe" service status
+   pinion service start
+   pinion service status
    Get-Content C:\ProgramData\pinion\pinion.log -Tail 20 -Wait
    ```
 
@@ -503,13 +510,7 @@ Pinion が使うファイルの既定の場所です。`~` は、Linux と macOS
    sudo systemctl start pinion
    ```
 
-   Windows のサービスでは、管理者の PowerShell で次を実行します。
-
-   ```powershell
-   & "C:\Program Files\Pinion\pinion.exe" service stop
-   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion" -Force
-   & "C:\Program Files\Pinion\pinion.exe" service start
-   ```
+   Windows では、[インストール用のスクリプト](#windows)をもう一度実行します（Windows のサービスなら管理者として。サービスを止めてファイルを入れ替え、また起動します）。
 
    Docker Compose では、`image` のタグを新しい版に書き換えてから次を実行します。
 

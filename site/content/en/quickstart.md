@@ -15,7 +15,13 @@ sudo install pinion_{{version}}_linux_amd64/pinion /usr/local/bin/
 pinion version
 ```
 
-For Docker, macOS and Windows, see [Install](/install/).
+On Windows, run this in PowerShell instead:
+
+```powershell
+irm https://paps-jp.github.io/pinion/install.ps1 | iex
+```
+
+For Docker, macOS and more on Windows, see [Install](/install/).
 
 ## 2. Start the server
 

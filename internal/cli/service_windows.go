@@ -118,7 +118,7 @@ func serviceInstall(a *App, o serviceOpts, server []string) error {
 		fmt.Fprintf(w, "  Data:     %s\n", filepath.Join(o.configDir, "data"))
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(strings.ToLower(exe), strings.ToLower(home)+`\`) {
-		fmt.Fprintf(w, "\nNote: the service runs %s from your user folder. For a lasting install, copy pinion.exe to a folder such as C:\\Program Files\\Pinion and install the service from there.\n", exe)
+		fmt.Fprintf(w, "\nNote: the service runs %s from your user folder. For a lasting install, install Pinion for every user (irm https://paps-jp.github.io/pinion/install.ps1 | iex, as administrator, puts it in C:\\Program Files\\Pinion) and install the service from there.\n", exe)
 	}
 	fmt.Fprintf(w, "\nTo choose the root user and password, write them to the settings file before the first start. Then start the service:\n  pinion service start%s\n", nameFlag(o))
 	return nil

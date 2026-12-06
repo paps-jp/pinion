@@ -77,29 +77,37 @@ The files are on the [GitHub releases](https://github.com/paps-jp/pinion/release
 
 ### Windows
 
-Run the following in PowerShell. On arm64 PCs, use `windows_arm64`.
+Run this in PowerShell:
 
-1. Download and extract the zip file.
+```powershell
+irm https://paps-jp.github.io/pinion/install.ps1 | iex
+```
 
-   ```powershell
-   Invoke-WebRequest -Uri https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_windows_amd64.zip -OutFile pinion_{{version}}_windows_amd64.zip
-   Expand-Archive pinion_{{version}}_windows_amd64.zip -DestinationPath .
-   ```
+The script downloads the newest release for your PC (amd64 or arm64), checks it against the release's `SHA256SUMS`, installs `pinion.exe` with the bundled text search plugin and adds the folder to PATH:
 
-2. Choose a folder and add it to your user PATH (this example uses `%LOCALAPPDATA%\Programs\pinion`).
+| Run as | Folder | PATH |
+|---|---|---|
+| your user | `%LOCALAPPDATA%\Programs\pinion` | yours |
+| administrator | `C:\Program Files\Pinion` | every user's |
 
-   ```powershell
-   $dir = "$env:LOCALAPPDATA\Programs\pinion"
-   New-Item -ItemType Directory -Force $dir | Out-Null
-   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe $dir
-   [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
-   ```
+Run it again to upgrade; as administrator, it also stops and restarts the [Pinion services](#run-as-a-windows-service) that run from the folder. To choose the release or the folder, set `$env:PINION_VERSION = "{{version}}"` or `$env:PINION_INSTALL_DIR = "D:\Tools\pinion"` first. To read the script before running it, save it with `irm https://paps-jp.github.io/pinion/install.ps1 -OutFile install.ps1`, then run `.\install.ps1 -Version {{version}}` (also `-Dir DIR` and `-NoPath`).
 
-3. Open a new PowerShell window and check that it runs.
+Open a new PowerShell window and check that it runs:
 
-   ```powershell
-   pinion version
-   ```
+```powershell
+pinion version
+```
+
+To install by hand, extract the zip (`windows_arm64` on arm64 PCs) and copy the **whole folder's contents**, not only `pinion.exe`: text search needs `pinion-search-text.exe` and `plugins\` next to it.
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/paps-jp/pinion/releases/download/{{version}}/pinion_{{version}}_windows_amd64.zip -OutFile pinion_{{version}}_windows_amd64.zip
+Expand-Archive pinion_{{version}}_windows_amd64.zip -DestinationPath .
+$dir = "$env:LOCALAPPDATA\Programs\pinion"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item .\pinion_{{version}}_windows_amd64\* $dir -Recurse -Force
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+```
 
 See [Windows notes](#windows-notes) for details that are specific to Windows.
 
@@ -404,17 +412,16 @@ For several drives, write `PINION_VOLUMES=/mnt/disk{1...4}/pinion`. For TLS, met
 
 `pinion service` registers the server as a Windows service. It starts at boot without anyone signing in, and Windows restarts it when it fails (after 5 seconds, then 5 seconds, then 30 seconds). Run these commands in PowerShell opened with **Run as administrator**.
 
-1. Put the binary in a lasting folder; the service runs the file where it is.
+1. Install Pinion for every user (into `C:\Program Files\Pinion`, on the system PATH; see [Windows](#windows)). The service runs the files where they are.
 
    ```powershell
-   New-Item -ItemType Directory -Force "C:\Program Files\Pinion" | Out-Null
-   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion"
+   irm https://paps-jp.github.io/pinion/install.ps1 | iex
    ```
 
 2. Install the service. Arguments after the service's own flags go to `pinion server`; here the data goes to `D:\pinion-data`. Without a data path it goes to `C:\ProgramData\pinion\data`.
 
    ```powershell
-   & "C:\Program Files\Pinion\pinion.exe" service install D:\pinion-data
+   pinion service install D:\pinion-data
    ```
 
    The service runs as LocalSystem. Its folder `C:\ProgramData\pinion` holds the settings file, the log, the generated credentials and the CLI configuration; only SYSTEM and Administrators may open it.
@@ -429,8 +436,8 @@ For several drives, write `PINION_VOLUMES=/mnt/disk{1...4}/pinion`. For TLS, met
 4. Start the service and check it.
 
    ```powershell
-   & "C:\Program Files\Pinion\pinion.exe" service start
-   & "C:\Program Files\Pinion\pinion.exe" service status
+   pinion service start
+   pinion service status
    Get-Content C:\ProgramData\pinion\pinion.log -Tail 20 -Wait
    ```
 
@@ -503,13 +510,7 @@ These are the default locations. `~` is the home directory on Linux and macOS an
    sudo systemctl start pinion
    ```
 
-   As a Windows service (in an administrator PowerShell):
-
-   ```powershell
-   & "C:\Program Files\Pinion\pinion.exe" service stop
-   Copy-Item .\pinion_{{version}}_windows_amd64\pinion.exe "C:\Program Files\Pinion" -Force
-   & "C:\Program Files\Pinion\pinion.exe" service start
-   ```
+   On Windows, run the [install script](#windows) again (as administrator for a Windows service: it stops the service, replaces the files and starts it again).
 
    With Docker Compose, change the `image` tag to the new version, then run:
 
