@@ -9,7 +9,43 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// A task file that cannot be read for a moment (another process holds it:
+// an antivirus scanner on Windows) stays in the queue for a later try; a
+// file that is not a task is removed.
+func TestUnreadableTaskStays(t *testing.T) {
+	dir := t.TempDir()
+	r := New(Options{Dir: dir, Targets: &memTargets{}})
+	s := &sender{r: r, c: r.prepare("t1"), dir: dir, held: map[string][]parkedTask{}, retryAt: map[string]time.Time{},
+		parked: map[string]bool{}, unreadable: map[string]time.Time{}}
+	// A directory where the task file should be: reading it fails, and not
+	// because it is missing.
+	held := filepath.Join(dir, "00000000000000000001-aa.json")
+	if err := os.Mkdir(held, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.load(held); ok {
+		t.Fatal("an unreadable task loaded")
+	}
+	if _, err := os.Stat(held); err != nil {
+		t.Fatalf("the unreadable task was removed: %v", err)
+	}
+	if p, ok := s.next(); ok && p == held {
+		t.Fatal("the unreadable task comes up again at once")
+	}
+	bad := filepath.Join(dir, "00000000000000000002-bb.json")
+	if err := os.WriteFile(bad, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.load(bad); ok {
+		t.Fatal("a file that is not a task loaded")
+	}
+	if _, err := os.Stat(bad); !os.IsNotExist(err) {
+		t.Fatalf("a file that is not a task stayed: %v", err)
+	}
+}
 
 type memTargets struct{ ts []Target }
 

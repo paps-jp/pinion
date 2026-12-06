@@ -491,7 +491,10 @@ type sender struct {
 	held    map[string][]parkedTask
 	retryAt map[string]time.Time
 	parked  map[string]bool // the paths in held
-	oldest  time.Time       // the oldest queue time in held (zero: none)
+	// unreadable holds task files that could not be read (another process
+	// held them: an antivirus scanner on Windows) until their next try.
+	unreadable map[string]time.Time
+	oldest     time.Time // the oldest queue time in held (zero: none)
 	// streak counts the new tasks that failed since the last success. With
 	// downStreak of them the target is taken for unreachable: probes counts
 	// the tries since then and probeAt is the time of the next one.
@@ -504,7 +507,7 @@ func taskKey(t Task) string { return t.Bucket + "\x00" + t.Key }
 
 func (r *Replicator) worker(ctx context.Context, target string, shard int, wake chan struct{}) {
 	s := &sender{r: r, c: r.prepare(target), shard: shard, dir: r.queueDir(target, shard),
-		held: map[string][]parkedTask{}, retryAt: map[string]time.Time{}, parked: map[string]bool{}}
+		held: map[string][]parkedTask{}, retryAt: map[string]time.Time{}, parked: map[string]bool{}, unreadable: map[string]time.Time{}}
 	for {
 		wait, again := s.step(ctx)
 		if ctx.Err() != nil {
@@ -569,7 +572,11 @@ func (s *sender) step(ctx context.Context) (wait time.Duration, again bool) {
 // next returns the next task of the queue that is not set aside.
 func (s *sender) next() (string, bool) {
 	if len(s.batch) == 0 {
+		now := time.Now()
 		for _, p := range listTasks(s.dir) {
+			if until, ok := s.unreadable[p]; ok && now.Before(until) {
+				continue
+			}
 			if !s.parked[p] {
 				s.batch = append(s.batch, p)
 			}
@@ -585,13 +592,29 @@ func (s *sender) next() (string, bool) {
 }
 
 // load reads a task. ok is false when its file is gone (removed with its
-// target) or unreadable (then it is removed).
+// target), cannot be read now (it stays and is tried again later: removing
+// it lost the version), or holds no task (it is removed).
 func (s *sender) load(path string) (t Task, ok bool) {
-	raw, err := os.ReadFile(path)
+	var raw []byte
+	var err error
+	for try := 0; ; try++ {
+		if raw, err = os.ReadFile(path); err == nil || errors.Is(err, fs.ErrNotExist) || try == 4 {
+			break
+		}
+		time.Sleep(time.Duration(try+1) * 20 * time.Millisecond)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
+		delete(s.unreadable, path)
 		return t, false
 	}
-	if err != nil || json.Unmarshal(raw, &t) != nil {
+	if err != nil {
+		s.r.o.Log.Warn("cannot read a replication task; trying again later", "file", path, "err", err)
+		s.unreadable[path] = time.Now().Add(30 * time.Second)
+		return t, false
+	}
+	delete(s.unreadable, path)
+	if err := json.Unmarshal(raw, &t); err != nil {
+		s.r.o.Log.Warn("removing a replication task that cannot be decoded", "file", path, "err", err)
 		if os.Remove(path) == nil {
 			s.c.queued.Add(-1)
 		}
@@ -691,8 +714,14 @@ func (s *sender) send(ctx context.Context, path string, t *Task) bool {
 	t.Attempts++
 	t.Next = time.Now().Add(r.backoff(t.Attempts - 1))
 	t.LastError = err.Error()
+	// Replaced whole (a crash while writing in place left a task that
+	// could not be read, and the version was dropped).
 	raw, _ := json.Marshal(t)
-	_ = os.WriteFile(path, raw, 0o600)
+	if os.WriteFile(path+".tmp", raw, 0o600) == nil {
+		if err := os.Rename(path+".tmp", path); err != nil {
+			_ = os.Remove(path + ".tmp")
+		}
+	}
 	return false
 }
 

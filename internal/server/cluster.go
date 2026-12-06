@@ -840,9 +840,11 @@ func (c *cluster) watch(ctx context.Context, in *Instance) {
 		if newer {
 			c.reloadPools(in) // a pool was added and the announcement missed
 		}
+		nodes := c.view().nodes
 		for i := range after {
-			if after[i] && !before[i] {
-				c.log.Info("node is back online; refreshing caches", "node", c.view().nodes[i])
+			// A node added meanwhile (the list grew) is new, not back.
+			if i < len(before) && i < len(nodes) && after[i] && !before[i] {
+				c.log.Info("node is back online; refreshing caches", "node", nodes[i])
 				for _, s := range in.setList() {
 					if err := s.ReloadAll(ctx); err != nil {
 						c.log.Warn("cache reload failed", "err", err)
