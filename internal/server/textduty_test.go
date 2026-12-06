@@ -4,6 +4,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -75,6 +76,142 @@ func leader(t *testing.T, nodes []*testNode) int {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// The first pool of a cluster with text search is decommissioned: its keys
+// move to the other pool, and its nodes leave the metadata group, so the
+// leader, which holds the index, moves to a node of the other pool. The
+// index is built again there, and every document stays found, the ones
+// written meanwhile included, also once the old nodes stop.
+func TestTextSearchSurvivesDecommission(t *testing.T) {
+	bundled := buildSearchText(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base := filepath.ToSlash(t.TempDir())
+	addrs := freeAddrs(t, 4)
+	pool0 := append(nodeDrives(base, addrs[0], 1, 2), nodeDrives(base, addrs[1], 2, 2)...)
+	pool1 := append(nodeDrives(base, addrs[2], 3, 2), nodeDrives(base, addrs[3], 4, 2)...)
+	tune := func(c *server.Config) {
+		c.BundledPluginsDir = bundled
+		c.NotifyBackoff = 20 * time.Millisecond
+	}
+	// Pool 0 first, then both pools (the nodes of pool 1 added).
+	first := runNodes(t, ctx, addrs[:2], pool0, []int{4}, tune)
+	stopNodes(first)
+	nodes := runNodes(t, ctx, addrs, append(append([]string(nil), pool0...), pool1...), []int{4, 4}, tune)
+	defer func() { stopNodes(nodes) }()
+	adm := func(i int) *client.Client {
+		c, _ := client.New(nodes[i].url, rootUser, rootPass, "us-east-1")
+		return c
+	}
+	if err := adm(2).MakeBucket(ctx, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	put := func(i int, key, body string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; {
+			_, err := s3c(nodes[i].url, rootUser, rootPass).PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("docs"), Key: aws.String(key),
+				Body: strings.NewReader(body), ContentType: aws.String("text/plain")})
+			if err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("put %s on node %d: %v", key, i+1, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	var want []string
+	for i := 0; i < 12; i++ {
+		key := fmt.Sprintf("bill-%02d.txt", i)
+		put(i%4, key, fmt.Sprintf("請求書 %d", i))
+		want = append(want, key)
+	}
+	for deadline := time.Now().Add(60 * time.Second); ; {
+		err := adm(0).Admin(ctx, http.MethodPut, "/text-index/docs", nil, nil, nil)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("enable: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	find := func(i int) {
+		t.Helper()
+		sort.Strings(want)
+		wantS := strings.Join(want, ",")
+		deadline := time.Now().Add(90 * time.Second)
+		var got string
+		for {
+			res, err := adm(i).Search(ctx, "docs", "text:請求書", 0, "")
+			if err == nil {
+				var ks []string
+				for _, o := range res.Objects {
+					ks = append(ks, o.Key)
+				}
+				sort.Strings(ks)
+				if got = strings.Join(ks, ","); got == wantS {
+					return
+				}
+			} else {
+				got = err.Error()
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("search on node %d: %s, want %s", i+1, got, wantS)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	for i := range nodes {
+		find(i)
+	}
+
+	// Pool 0 goes: its keys move, its nodes leave the metadata group.
+	before := leader(t, nodes)
+	if err := adm(2).Admin(ctx, http.MethodPost, "/pools/0/decommission", nil, nil, nil); err != nil {
+		t.Fatalf("decommission: %v", err)
+	}
+	put(3, "bill-during.txt", "請求書 の 写し")
+	want = append(want, "bill-during.txt")
+	var ps struct {
+		Pools []struct {
+			State string `json:"state"`
+		} `json:"pools"`
+	}
+	for deadline := time.Now().Add(90 * time.Second); ; {
+		if err := adm(2).Admin(ctx, http.MethodGet, "/pools", nil, nil, &ps); err != nil {
+			t.Fatal(err)
+		}
+		if len(ps.Pools) == 2 && ps.Pools[0].State == "decommissioned" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pools: %+v", ps.Pools)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	for deadline := time.Now().Add(60 * time.Second); ; {
+		lead := leader(t, nodes)
+		if lead >= 2 {
+			t.Logf("the metadata leader (the text index) was node %d, is node %d", before+1, lead+1)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node %d of the decommissioned pool still leads", lead+1)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	put(2, "bill-after.txt", "請求書 の 控え")
+	want = append(want, "bill-after.txt")
+	find(2)
+	find(3)
+
+	// The old nodes stop: the index is on the remaining ones.
+	stopNodes(nodes[:2])
+	nodes[0].inst, nodes[1].inst = nil, nil
+	find(2)
+	find(3)
 }
 
 // In a cluster, the metadata leader holds the text index and every node

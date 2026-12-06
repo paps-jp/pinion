@@ -34,8 +34,9 @@ func testLog() *slog.Logger {
 }
 
 // runNodes starts one node per address with the same endpoint list and
-// drive groups (the arguments of each pool), in parallel.
-func runNodes(t *testing.T, ctx context.Context, addrs, eps []string, groups []int) []*testNode {
+// drive groups (the arguments of each pool), in parallel; tune changes the
+// configuration of every node.
+func runNodes(t *testing.T, ctx context.Context, addrs, eps []string, groups []int, tune ...func(*server.Config)) []*testNode {
 	t.Helper()
 	nodes := make([]*testNode, len(addrs))
 	errs := make([]error, len(addrs))
@@ -63,9 +64,13 @@ func runNodes(t *testing.T, ctx context.Context, addrs, eps []string, groups []i
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			inst, err := server.New(ctx, server.Config{Drives: eps, DriveGroups: groups, Address: addr, Gate: gate,
+			cfg := server.Config{Drives: eps, DriveGroups: groups, Address: addr, Gate: gate,
 				RootUser: rootUser, RootPassword: rootPass, Region: "us-east-1",
-				Log: testLog()})
+				Log: testLog()}
+			for _, f := range tune {
+				f(&cfg)
+			}
+			inst, err := server.New(ctx, cfg)
 			if err != nil {
 				errs[i] = err
 				return
