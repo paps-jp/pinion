@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,13 +35,20 @@ type tlsNode struct {
 	inst *server.Instance
 	dir  clusterdir.Dir
 	kms  string // PINION_KMS_SECRET_KEY (joined nodes receive it)
+	logs *logTail
+	// cancel ends the context the node was started with.
+	cancel context.CancelFunc
 }
 
 // startTLSNode runs a node from its cluster directory, as `pinion server`
 // does (it returns once the node serves; a node waiting to be added blocks
-// until then).
+// until then, startWait at most).
 func startTLSNode(t *testing.T, ctx context.Context, nd *tlsNode) error {
 	t.Helper()
+	registerNode(t, nd)
+	if nd.logs == nil {
+		nd.logs = &logTail{}
+	}
 	cfg, err := nd.dir.Load()
 	if err != nil {
 		return err
@@ -79,12 +87,31 @@ func startTLSNode(t *testing.T, ctx context.Context, nd *tlsNode) error {
 			kms = s.KMSSecretKey
 		}
 	}
-	inst, err := server.New(ctx, server.Config{
-		Drives: cfg.Pool, DriveGroups: cfg.Groups, Standby: cfg.Drives, Address: nd.ln.Addr().String(), Gate: gate, RPCTLS: ctls,
-		ClusterDir: nd.dir.Path, Bootstrap: cfg.Bootstrap, Converted: cfg.Converted, KMSSecretKey: kms,
-		RootUser: user, RootPassword: pass, Region: "us-east-1",
-		Log: testLog().With("node", nd.url),
-	})
+	ctx, nd.cancel = context.WithCancel(ctx)
+	var inst *server.Instance
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		inst, err = server.New(ctx, server.Config{
+			Drives: cfg.Pool, DriveGroups: cfg.Groups, Standby: cfg.Drives, Address: nd.ln.Addr().String(), Gate: gate, RPCTLS: ctls,
+			ClusterDir: nd.dir.Path, Bootstrap: cfg.Bootstrap, Converted: cfg.Converted, KMSSecretKey: kms,
+			RootUser: user, RootPassword: pass, Region: "us-east-1",
+			Log: nd.logs.logger().With("node", nd.url),
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(startWait):
+		report := clusterReport(t, nd, user, pass)
+		nd.cancel()
+		<-done
+		if inst != nil {
+			inst.Close()
+		}
+		nd.hs.Close()
+		nd.hs, nd.ln = nil, nil
+		return fmt.Errorf("%s did not serve within %v (a node of a new pool waits until the pool is added):%s", nd.url, startWait, report)
+	}
 	if err != nil {
 		return err
 	}
@@ -101,7 +128,10 @@ func (nd *tlsNode) stop() {
 	if nd.inst != nil {
 		nd.inst.Close()
 	}
-	nd.hs, nd.inst, nd.ln = nil, nil, nil
+	if nd.cancel != nil {
+		nd.cancel()
+	}
+	nd.hs, nd.inst, nd.ln, nd.cancel = nil, nil, nil, nil
 }
 
 func drivePath(base string, node, d int) string {
@@ -242,15 +272,30 @@ func TestClusterJoinNewPool(t *testing.T) {
 			t.Fatalf("node %d did not receive the root credentials", i+1)
 		}
 		go func(i int) { added <- startTLSNode(t, ctx, nodes[i]) }(i)
+		if i == 2 {
+			// Node 3 waits for node 4. It takes the metadata log but gets no
+			// vote: elected leader, it would never add its own pool (it runs
+			// none of the leader's work until it is added).
+			for until := time.Now().Add(4 * time.Second); time.Now().Before(until); {
+				var cs struct {
+					Metadata struct {
+						Voters   []string `json:"voters"`
+						Learners []string `json:"learners"`
+					} `json:"metadata"`
+				}
+				if err := adm.Admin(ctx, http.MethodGet, "/cluster", nil, nil, &cs); err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(cs.Metadata.Voters, nodes[2].url) {
+					t.Fatalf("node 3 votes while it waits to be added: voters %v", cs.Metadata.Voters)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
 	}
 	for i := 0; i < 2; i++ {
-		select {
-		case err := <-added:
-			if err != nil {
-				t.Fatalf("new node: %v", err)
-			}
-		case <-time.After(90 * time.Second):
-			t.Fatal("the pool was not added")
+		if err := <-added; err != nil {
+			t.Fatalf("new node: %v", err)
 		}
 	}
 

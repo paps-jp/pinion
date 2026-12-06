@@ -593,8 +593,9 @@ func (c *cluster) promote(ctx context.Context) {
 			continue
 		}
 		prog := c.raft.Progress()
+		waiting := c.waitingNodes()
 		for _, l := range st.Config.Learners {
-			if prog[l] < st.Commit {
+			if prog[l] < st.Commit || waiting[l] {
 				continue
 			}
 			cf := raft.Config{Voters: append(append([]string(nil), st.Config.Voters...), l)}

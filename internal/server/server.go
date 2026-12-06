@@ -380,7 +380,6 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 		if cfg.Gate == nil || cfg.Address == "" {
 			return nil, errors.New("a distributed pool needs the listen address and the RPC gate (internal error)")
 		}
-		var err error
 		if cfg.ClusterDir != "" {
 			// cluster.json may still list pools decommissioned while this
 			// node was down or before it read the last change.

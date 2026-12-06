@@ -159,6 +159,25 @@ func (c *cluster) joinedNodes(id string) []joinedNode {
 	return out
 }
 
+// waitingNodes returns the nodes that joined the open pool request and
+// wait until their pool is added. They stay learners of the metadata group
+// until then (promote): such a node runs none of the leader's work while it
+// waits, adding the pool among it, so as the leader it would wait forever.
+func (c *cluster) waitingNodes() map[string]bool {
+	pr, ok := c.poolRequest()
+	if !ok || pr.Witness {
+		return nil
+	}
+	nodes := c.view().nodes
+	out := map[string]bool{}
+	for _, j := range c.joinedNodes(pr.ID) {
+		if !slices.Contains(nodes, j.Node) { // added: no longer waiting
+			out[j.Node] = true
+		}
+	}
+	return out
+}
+
 // PoolRequestStatus is the open pool request in the admin API.
 type PoolRequestStatus struct {
 	ID      string    `json:"id"`

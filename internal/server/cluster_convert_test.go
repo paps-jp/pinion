@@ -229,13 +229,8 @@ func TestConvertServerToCluster(t *testing.T) {
 		go func(i int) { added <- startTLSNode(t, ctx, nodes[i]) }(i)
 	}
 	for i := 0; i < 2; i++ {
-		select {
-		case err := <-added:
-			if err != nil {
-				t.Fatalf("new node: %v", err)
-			}
-		case <-time.After(90 * time.Second):
-			t.Fatal("the pool was not added")
+		if err := <-added; err != nil {
+			t.Fatalf("new node: %v", err)
 		}
 	}
 	check(nodes[2])
