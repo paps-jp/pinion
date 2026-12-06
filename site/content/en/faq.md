@@ -56,7 +56,7 @@ Unsupported operations return a `NotImplemented` error that explains why. The ce
 
 ## Does it run on Windows?
 
-Yes. Binaries for Windows amd64 and arm64 are released. Running as a Windows service is not supported, so to keep it running, start it with Task Scheduler or similar. See [Install](/install/#windows-notes).
+Yes. Binaries for Windows amd64 and arm64 are released. `pinion service install` runs the server as a Windows service. See [Run as a Windows service](/install/#run-as-a-windows-service).
 
 ## Where are the data and keys stored?
 

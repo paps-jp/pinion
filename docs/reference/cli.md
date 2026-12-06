@@ -94,6 +94,7 @@ pinion admin info ALIAS
        pinion admin kms status ALIAS | kms key create ALIAS NAME | kms key ls ALIAS
        pinion admin convert status|start|pause ALIAS [--rate KEYS_PER_SECOND] [--workers N]   (MinIO takeover)
        pinion admin pool ls ALIAS | pool decommission|cancel ALIAS INDEX   (several pools)
+       pinion admin pool add ALIAS http(s)://NODE{5...8}:9000/data{1...4}   (a running distributed deployment)
 ```
 
 ## pinion minio
@@ -279,8 +280,28 @@ Create (init), join and inspect multi-node clusters with automatic mutual TLS.
 
 ```
 pinion cluster init --advertise https://HOST:PORT ENDPOINT... [--cluster-dir DIR]
+       pinion cluster init --advertise https://HOST:PORT DIR...   (this server's drives become node 1)
        pinion cluster join TOKEN --advertise https://HOST:PORT [--cluster-dir DIR]
        pinion cluster token [--cluster-dir DIR] | status ALIAS | remove ALIAS NODE_URL
+       pinion cluster add ALIAS --nodes N [--drives /data{1...4}] | add ALIAS --witness | add ALIAS --status | add ALIAS --cancel
+       pinion cluster relayout ALIAS [--dry-run] [--rate 100MB] [--clean-trash] | relayout ALIAS --status [--rate R] | --cancel
+       pinion cluster discover ALIAS [--address HOST] | adopt ALIAS ID:CODE... [--witness]
+```
+
+## pinion join
+
+Add this machine to a running cluster as a node of a new pool, then run the server.
+
+```
+pinion join [TOKEN] [--drives /data{1...4}] [--advertise https://HOST:PORT] [--address :PORT] [--cluster-dir DIR]
+```
+
+## pinion service
+
+Run the server as a Windows service (install, start, stop, status, uninstall).
+
+```
+pinion service install [--name pinion] [--config-dir DIR] [--manual] [SERVER ARGS...] | service start|stop|status|uninstall [--name pinion]
 ```
 
 ## pinion chaos
