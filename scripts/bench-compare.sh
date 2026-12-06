@@ -13,7 +13,8 @@
 #   CPUS=2 MEMORY=4g scripts/bench-compare.sh     # limits for every server
 #   DURATION=20s WORKLOADS="put:4KiB get:1MiB" scripts/bench-compare.sh
 #
-# Targets: pinion (built from this checkout, or PINION_IMAGE), silo (the
+# Targets: pinion (built from this checkout, or PINION_IMAGE), pinion-base
+# (another build of Pinion to compare with, PINION_BASE_IMAGE), silo (the
 # community fork of MinIO), rustfs, garage, seaweedfs. With DRIVES>1 the
 # servers without erasure coding over drives (garage, seaweedfs) are skipped.
 # Rounds run the targets in a rotated order so that a slow period of the
@@ -39,6 +40,7 @@ rustfs_image=${RUSTFS_IMAGE:-rustfs/rustfs:1.0.7}
 garage_image=${GARAGE_IMAGE:-dxflrs/garage:v2.6.0}
 seaweedfs_image=${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.56}
 pinion_image=${PINION_IMAGE:-pinion:bench}
+pinion_base_image=${PINION_BASE_IMAGE:-pinion:base}
 
 export MSYS_NO_PATHCONV=1 # Git Bash on Windows: keep /paths in docker arguments
 mkdir -p "$out"
@@ -72,6 +74,10 @@ start() {
     sport=9000
     run pinion -e PINION_ROOT_USER=$ak -e PINION_ROOT_PASSWORD=$sk "$pinion_image" server "$(data /data)"
     version=$(docker run --rm "$pinion_image" version | head -1) ;;
+  pinion-base)
+    sport=9000
+    run pinion-base -e PINION_ROOT_USER=$ak -e PINION_ROOT_PASSWORD=$sk "$pinion_base_image" server "$(data /data)"
+    version=$(docker run --rm "$pinion_base_image" version | head -1) ;;
   silo)
     sport=9000
     run silo -e MINIO_ROOT_USER=$ak -e MINIO_ROOT_PASSWORD=$sk "$silo_image" server "$(data /data)"

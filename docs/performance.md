@@ -57,6 +57,7 @@ TARGETS="pinion rustfs" CPUS=2 MEMORY=4g scripts/bench-compare.sh
 | Target | Image (pinned in the script) | Setup |
 |---|---|---|
 | `pinion` | built from this checkout (or `PINION_IMAGE`) | `pinion server /data` |
+| `pinion-base` | another build of Pinion (`PINION_BASE_IMAGE`; the workflow's `base` input builds it from a ref such as `main`) | `pinion server /data` |
 | `silo` | `pgsty/minio` (SILO, the community fork of MinIO; MinIO itself no longer publishes images) | `server /data` |
 | `rustfs` | `rustfs/rustfs` | `RUSTFS_VOLUMES=/data` |
 | `garage` | `dxflrs/garage` | `--single-node --default-bucket`, replication factor 1, default metadata engine |
@@ -65,7 +66,29 @@ TARGETS="pinion rustfs" CPUS=2 MEMORY=4g scripts/bench-compare.sh
 - Only the released images are run, as with warp; the other servers' source is not used.
 - Every server runs with its defaults. They do not promise the same things: whether a write is on disk (fsync) when the server answers, and how many copies it keeps, differ. Garage and SeaweedFS have no erasure coding over drives, so `DRIVES=4` leaves them out.
 - Rounds run the servers in a rotated order, so that a slow spell of the machine does not fall on one server only.
-- The `bench` workflow (Actions → bench → Run workflow) runs the comparison on a GitHub-hosted runner (4 CPUs, shared) and shows the report as the job summary; the warp data is the `bench-results` artifact. The runner's disk and neighbours vary from run to run: compare the servers within one run, and do not compare one run with another.
+- The `bench` workflow (Actions → bench → Run workflow) runs the comparison on a GitHub-hosted runner (4 CPUs, shared) and shows the report as the job summary; the warp data is the `bench-results` artifact. With `base` set to a ref, the run also builds Pinion from that ref and runs it as `pinion-base`: a change and the code before it are measured on the same runner. The runner's disk and neighbours vary from run to run: compare the servers within one run, and do not compare one run with another.
+
+### Results (2026-12-06, 1 drive)
+
+[bench run 47590120905](https://github.com/paps-jp/pinion/actions/runs/47590120905): a GitHub-hosted runner (Ubuntu 26.04, 4 CPUs, 16 GB of memory), 1 drive per server, 3 rounds of 20 s per workload, concurrency 20, no CPU or memory limits. Pinion v1.0.0-rc.17 (commit ff74e07). Median of the 3 rounds; objects/s below 1 MiB, MiB/s from 1 MiB; the best of each row in bold.
+
+| Workload | Pinion | SILO (MinIO) RELEASE.2026-08-04 | RustFS 1.0.7 | Garage v2.6.0 | SeaweedFS 4.56 |
+|---|---|---|---|---|---|
+| PUT 4 KiB | **3,677** | 2,031 | 2,153 | 1,464 | 2,910 |
+| PUT 1 MiB | 236 | 211 | 209 | 218 | **322** |
+| PUT 16 MiB | 222 | 252 | 239 | 258 | **339** |
+| GET 4 KiB | **12,959** | 6,704 | 10,699 | 3,665 | 5,612 |
+| GET 1 MiB | **3,325** | 2,597 | 1,330 | 676 | 1,796 |
+| GET 16 MiB | 510 | 480 | 505 | **759** | 420 |
+| STAT 4 KiB | **15,885** | 8,459 | 11,020 | 6,889 | 9,352 |
+| LIST 1 KiB | **106,675** | 45,997 | 56,833 | 29,974 | 66,570 |
+| mixed 64 KiB | **5,025** | 4,241 | 3,333 | 2,002 | 4,193 |
+
+- Pinion leads on small objects, on GET up to 1 MiB, on STAT, LIST and the mixed load: 1.2 to 2.3 times SILO.
+- Large writes are its weak point: SeaweedFS writes 1 MiB and 16 MiB objects about 1.4 times faster, and Pinion is last on PUT 16 MiB. Garage reads 16 MiB objects about 1.5 times faster.
+- The servers keep their defaults, so this is not speed at equal durability: they differ in whether a write is fsynced before the answer and in how many copies they keep.
+- The table leaves out warp's request latencies: at concurrency 20 they do not agree with the throughput (12,959 GETs/s means about 1.5 ms per request, warp reports a median of 7.4 ms). They are in the job summary and the `bench-results` artifact.
+- Erasure coding over 4 drives (`DRIVES=4`) has not been compared yet.
 
 ## Baseline (v1.0.0-rc.8, 2026-11-30)
 

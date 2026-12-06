@@ -67,6 +67,8 @@ func TestReport(t *testing.T) {
 		write("pinion/r"+string(rune('1'+i))+"/put-4KiB.txt", put(v))
 	}
 	write("rustfs/r1/put-4KiB.txt", put("250"))
+	write("pinion-base/r1/put-4KiB.txt", put("150"))
+	write("garage/r1/put-4KiB.txt", put("50"))
 	write("rustfs/r1/get-16MiB.txt", strings.Replace(putSummary, "PUT", "GET", 1))
 
 	var b strings.Builder
@@ -77,9 +79,9 @@ func TestReport(t *testing.T) {
 	for _, want := range []string{
 		"- drives: 1  rounds: 3",
 		"- rustfs: rustfs/rustfs:1.0.7",
-		"| Workload | pinion | rustfs |",
-		"| put-4KiB | 200 obj/s (7.80 / 31.7) | **250 obj/s** (7.80 / 31.7) |", // median of 100, 300, 200
-		"| get-16MiB | — | **9.05 MiB/s** (7.80 / 31.7) |",
+		"| Workload | pinion | pinion-base | garage | rustfs |", // Pinion first, then by name
+		"| put-4KiB | 200 obj/s (7.80 / 31.7) | 150 obj/s (7.80 / 31.7) | 50.0 obj/s (7.80 / 31.7) | **250 obj/s** (7.80 / 31.7) |", // median of 100, 300, 200
+		"| get-16MiB | — | — | — | **9.05 MiB/s** (7.80 / 31.7) |",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)

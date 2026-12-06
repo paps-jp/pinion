@@ -267,8 +267,8 @@ func num(f float64) string {
 	return strconv.FormatFloat(f, 'f', 2, 64)
 }
 
-// targetDirs lists the targets in the order of the first round (versions.txt
-// is sorted, so the directory names are used, with pinion first).
+// targetDirs lists the targets: pinion, pinion-base, then the others by
+// name.
 func targetDirs(dir string) ([]string, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -280,6 +280,15 @@ func targetDirs(dir string) ([]string, error) {
 			ts = append(ts, e.Name())
 		}
 	}
-	sort.SliceStable(ts, func(i, j int) bool { return ts[i] == "pinion" && ts[j] != "pinion" })
+	rank := func(t string) int {
+		switch t {
+		case "pinion":
+			return 0
+		case "pinion-base":
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(ts, func(i, j int) bool { return rank(ts[i]) < rank(ts[j]) })
 	return ts, nil
 }

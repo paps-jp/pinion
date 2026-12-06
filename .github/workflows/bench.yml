@@ -23,6 +23,9 @@ on:
       workloads:
         description: Workloads (op:size)
         default: put:4KiB put:1MiB put:16MiB get:4KiB get:1MiB get:16MiB stat:4KiB list:1KiB mixed:64KiB
+      base:
+        description: Also run Pinion built from this ref as pinion-base (e.g. main), to compare a change with it
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -38,9 +41,19 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
+      - name: build pinion-base
+        if: inputs.base != ''
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
+          docker build -q -t pinion:base "$RUNNER_TEMP/base"
+          echo "BASE_TARGET=pinion-base" >> "$GITHUB_ENV"
       - name: compare
         env:
           TARGETS: ${{ inputs.targets }}
+          PINION_BASE_IMAGE: pinion:base
           DRIVES: ${{ inputs.drives }}
           ROUNDS: ${{ inputs.rounds }}
           DURATION: ${{ inputs.duration }}
@@ -48,7 +61,7 @@ jobs:
           OUT: ${{ runner.temp }}/bench-results
           MIN_FREE_GIB: "10"
         run: |
-          sh scripts/bench-compare.sh
+          TARGETS="$TARGETS ${BASE_TARGET:-}" sh scripts/bench-compare.sh
           {
             echo "Runner CPU: $(lscpu | sed -n 's/^Model name: *//p')"
             echo
