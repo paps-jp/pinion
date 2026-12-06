@@ -79,6 +79,8 @@ Pinion starts `entry` with the environment variables `PINION_PLUGIN_TOKEN`, `PIN
 2. prints the handshake line `pinion-plugin|1|tcp|127.0.0.1:PORT` as the first line on stdout (later lines go to the server log),
 3. serves `pinion.plugin.v1.Plugin` over HTTP/2 without TLS (h2c) and rejects calls whose `authorization` header is not `Bearer <PINION_PLUGIN_TOKEN>`.
 
+A plugin should exit when the server that started it is gone. Pinion ends its plugins when it stops; when it is killed or crashes, Windows and Linux end them too (a job object, a parent-death signal), but other systems leave them running. The Go SDK's `plugin.Main` watches the parent process and exits when it changes (an orphan is handed to another process); a plugin written otherwise can do the same with `getppid`.
+
 Methods a plugin does not implement answer `UNIMPLEMENTED`. `grpc.health.v1.Health/Check` is called every 15 seconds; a plugin that exits or stays unhealthy is restarted (backoff 1–30 s). After 5 failed calls in a row, Pinion stops calling the plugin for 30 seconds (circuit breaker); writes are then denied (`fail-closed`) or allowed (`fail-open`).
 
 ## search/v1
