@@ -15,6 +15,9 @@
 #                                           # extra variables for the server (space separated)
 #   TARGET=host:9000 ACCESS_KEY=... SECRET_KEY=... scripts/bench.sh
 #                                           # an existing server (e.g. for comparison)
+#   TARGET_NETWORK=NET                      # reach TARGET on this Docker network (default: host)
+#
+# scripts/bench-compare.sh runs this against Pinion and other S3 servers.
 #
 # Compare two runs: docker run --rm -v "$PWD/bench-results:/r" minio/warp:v1.3.1 \
 #   cmp /r/<before>/put-4KiB.json.zst /r/<after>/put-4KiB.json.zst
@@ -61,7 +64,7 @@ if [ -n "${TARGET:-}" ]; then
   host=$TARGET
   ak=${ACCESS_KEY:?set ACCESS_KEY for TARGET}
   sk=${SECRET_KEY:?set SECRET_KEY for TARGET}
-  netarg=--network=host
+  netarg=--network=${TARGET_NETWORK:-host}
 else
   if [ -z "${PINION_IMAGE:-}" ]; then
     docker build -q -t "$image" .

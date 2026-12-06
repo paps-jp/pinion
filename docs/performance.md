@@ -8,6 +8,7 @@ Pinion's performance is measured at three layers. Measure before and after a cha
 | Backends | PUT / GET / degraded GET / HEAD / LIST on a single drive and on an erasure set (by size, with and without fsync). Both use the same workloads | `internal/storage/storagebench`, each backend's `bench_test.go` |
 | S3 requests | End to end through the HTTP handler, signature verification, body checks, the backend and the response | `internal/s3/bench_test.go` |
 | Load tests | Parallel load on a real server with warp (also gives the latency distribution) | `scripts/bench.sh` |
+| Comparison | The same warp load on Pinion and other S3-compatible servers, one after another on one machine | `scripts/bench-compare.sh`, the `bench` workflow |
 
 ## How to run
 
@@ -28,6 +29,7 @@ scripts/bench.sh
 DRIVES=4 scripts/bench.sh
 DURATION=1m CONCURRENT=64 WORKLOADS="put:4KiB get:1MiB" scripts/bench.sh
 TARGET=host:9000 ACCESS_KEY=... SECRET_KEY=... scripts/bench.sh   # an existing server (for comparison)
+scripts/bench-compare.sh   # the same load on Pinion and other servers (see "Comparing with other servers")
 ```
 
 - warp only runs the public `minio/warp` image (pinned to v1.3.1); its source is not used.
@@ -41,6 +43,29 @@ TARGET=host:9000 ACCESS_KEY=... SECRET_KEY=... scripts/bench.sh   # an existing 
 - The test drives are directories on the same disk. The erasure numbers show the cost of erasure processing and the OS's file operations, not the bandwidth of a layout with separate drives.
 - On Windows, antivirus real-time protection steps in on every file creation, so small-object PUTs come out much slower than on Linux. Do not compare results from different machines or operating systems.
 - Numbers with fsync depend heavily on the disk's write cache settings.
+
+## Comparing with other servers
+
+`scripts/bench-compare.sh` runs `scripts/bench.sh` against each server in turn, in Docker on the same machine, each with a fresh volume, and writes `report.md`: one row per workload, one column per server, the median over the rounds, the best of each row in bold. `go run ./scripts/benchreport DIR` rebuilds the report from the results.
+
+```sh
+scripts/bench-compare.sh                                  # every server, 1 drive, 1 round
+DRIVES=4 ROUNDS=3 scripts/bench-compare.sh                # 4 drives (erasure coding), median of 3
+TARGETS="pinion rustfs" CPUS=2 MEMORY=4g scripts/bench-compare.sh
+```
+
+| Target | Image (pinned in the script) | Setup |
+|---|---|---|
+| `pinion` | built from this checkout (or `PINION_IMAGE`) | `pinion server /data` |
+| `silo` | `pgsty/minio` (SILO, the community fork of MinIO; MinIO itself no longer publishes images) | `server /data` |
+| `rustfs` | `rustfs/rustfs` | `RUSTFS_VOLUMES=/data` |
+| `garage` | `dxflrs/garage` | `--single-node --default-bucket`, replication factor 1, default metadata engine |
+| `seaweedfs` | `chrislusf/seaweedfs` | `weed server -s3` (master, volume, filer and S3 in one process) |
+
+- Only the released images are run, as with warp; the other servers' source is not used.
+- Every server runs with its defaults. They do not promise the same things: whether a write is on disk (fsync) when the server answers, and how many copies it keeps, differ. Garage and SeaweedFS have no erasure coding over drives, so `DRIVES=4` leaves them out.
+- Rounds run the servers in a rotated order, so that a slow spell of the machine does not fall on one server only.
+- The `bench` workflow (Actions → bench → Run workflow) runs the comparison on a GitHub-hosted runner (4 CPUs, shared) and shows the report as the job summary; the warp data is the `bench-results` artifact. The runner's disk and neighbours vary from run to run: compare the servers within one run, and do not compare one run with another.
 
 ## Baseline (v1.0.0-rc.8, 2026-11-30)
 

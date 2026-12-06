@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Compares Pinion with other S3-compatible servers under the same warp load
+# (scripts/bench-compare.sh), one after another on one GitHub-hosted runner.
+# Shared runners differ from run to run: compare the servers within a run,
+# not one run with another. The report is the job summary; the warp data is
+# the bench-results artifact. See docs/performance.md.
+name: bench
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: Servers to compare (pinion silo rustfs garage seaweedfs)
+        default: pinion silo rustfs garage seaweedfs
+      drives:
+        description: Drives per server (1, or 4 for erasure coding; garage and seaweedfs run only with 1)
+        default: "1"
+      rounds:
+        description: Rounds (the report shows the median)
+        default: "3"
+      duration:
+        description: Duration of each workload
+        default: 20s
+      workloads:
+        description: Workloads (op:size)
+        default: put:4KiB put:1MiB put:16MiB get:4KiB get:1MiB get:16MiB stat:4KiB list:1KiB mixed:64KiB
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: compare
+        env:
+          TARGETS: ${{ inputs.targets }}
+          DRIVES: ${{ inputs.drives }}
+          ROUNDS: ${{ inputs.rounds }}
+          DURATION: ${{ inputs.duration }}
+          WORKLOADS: ${{ inputs.workloads }}
+          OUT: ${{ runner.temp }}/bench-results
+          MIN_FREE_GIB: "10"
+        run: |
+          sh scripts/bench-compare.sh
+          {
+            echo "Runner CPU: $(lscpu | sed -n 's/^Model name: *//p')"
+            echo
+            cat "$OUT/report.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: ${{ runner.temp }}/bench-results

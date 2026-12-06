@@ -93,6 +93,7 @@ docker build -t pinion:dev .
 scripts/s3-tests.sh        # ceph/s3-tests in Docker; update docs/compat.md with the result
 go test -run '^$' -bench . -benchmem -count 6 ./internal/erasure/ ./internal/auth/ ./internal/storage/disk/ ./internal/storage/erasure/ ./internal/s3/
 scripts/bench.sh           # warp load test in Docker (DRIVES=4 for an erasure set); see docs/performance.md
+scripts/bench-compare.sh   # the same warp load on Pinion, SILO (MinIO), RustFS, Garage, SeaweedFS; also the bench workflow
 ```
 
 Performance changes: run the Go benchmarks before and after with `-count 6`
