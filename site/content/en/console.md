@@ -84,7 +84,7 @@ The Console runs the authorization code flow (with PKCE, state and nonce), verif
 ## Layout
 
 - **App bar**: the logo, an object search box that covers every bucket, a help icon (a link to About this server) and the avatar menu. The menu shows the user name, the role (Admin or User), the language selector and Sign out.
-- **Sidebar**: Buckets, Search, Setup, Protection, Cluster, Users & access, Approvals and About this server. Cluster and Approvals are shown to administrators only; Approvals shows the number of pending requests. Users & access shows other users only to administrators; everyone else sees their own access keys there.
+- **Sidebar**: Buckets, Search, Setup, Protection, Topology, Cluster, Users & access, Approvals and About this server. Topology, Cluster and Approvals are shown to administrators only; Approvals shows the number of pending requests. Users & access shows other users only to administrators; everyone else sees their own access keys there.
 - **Language**: the first visit follows the browser language (Japanese for `ja`, English otherwise). Switch it in the avatar menu or at the top right of the sign-in page; the choice is saved in the browser.
 - **Dark mode**: follows the operating system (browser) setting automatically. There is no switch in the Console.
 - **Small screens**: on phones the sidebar folds away and opens from the menu button in the app bar.
@@ -186,6 +186,17 @@ Administrators also see three panels:
 - **Configuration backup**: download IAM and the settings of every bucket as a file encrypted with a passphrase of at least 12 characters (the same file as `pinion admin backup-config`), or restore one. A restore replaces the current users and policies and creates missing buckets; object data is not part of the backup.
 
 On multi-drive servers the page also shows each drive's state and free space, and the healing counters with the time of the last full check. `pinion status` in the CLI shows the same information.
+
+## Topology
+
+Administrators only. The page shows this server and the servers it replicates with: the servers of **Backups between servers** and the replication destinations registered by hand.
+
+- **Summary**: replication (OK, the replication lag, retrying or down), how long earlier versions are kept (the shortest bucket) and Object Lock.
+- **Diagram**: the servers that send replicas here on the left, this server in the middle, the servers it sends to on the right. A solid arrow is replication. Its color gives the state (green, amber, red; grey when it cannot be checked), and the second line of each box says the same in words. A target turns amber while versions wait to be retried or the replication lag is an hour or longer, and red once versions have waited to be retried for 10 minutes.
+- **Details**: select a box or a row of the server list. For this server: free space, the replication lag, the protection level, every bucket pair that is replicated (queue, waiting to retry, failed, done, replication lag, send time, workers, delete markers, resync), the settings of each bucket and the endpoints. For another server: what this server knows about it. What only the other server knows (its version, its free space, the settings of its buckets) reads *not available*.
+- **Protection against ransomware**: seven checks, the most effective first. A check this server cannot judge on its own reads *Cannot be checked*; it counts neither as passed nor as failed.
+
+A destination registered by hand is shown as an S3-compatible server even when it is a Pinion. Settings are changed on the Protection page; this page only reads (`GET /pinion/admin/v1/topology`, permission `admin:Topology`).
 
 ## Cluster
 

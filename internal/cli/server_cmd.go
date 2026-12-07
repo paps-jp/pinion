@@ -572,6 +572,7 @@ func runServer(a *App, args []string) error {
 			cln = nil
 		} else {
 			consoleURL = localURL(cln.Addr().String())
+			inst.SetConsoleAddress(cln.Addr().String()) // for the topology
 			if tlsCfg != nil {
 				consoleURL = "https" + strings.TrimPrefix(consoleURL, "http")
 			}

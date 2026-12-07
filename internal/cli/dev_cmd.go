@@ -155,6 +155,7 @@ func runDev(a *App, args []string) error {
 	if *consoleAddr != "" && *consoleAddr != "off" {
 		if cln, err := net.Listen("tcp", *consoleAddr); err == nil {
 			consoleURL = localURL(cln.Addr().String())
+			first.inst.SetConsoleAddress(cln.Addr().String())
 			cs := &http.Server{Handler: console.New(first.inst.Handler, first.inst.IAM, "us-east-1", log), ReadHeaderTimeout: 30 * time.Second}
 			go func() { errc <- cs.Serve(cln) }()
 			defer cs.Close()

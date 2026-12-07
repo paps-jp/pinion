@@ -74,6 +74,9 @@ type Handler struct {
 	Replication ReplicationAdmin
 	// Backups sets up backups between Pinion servers by code (optional).
 	Backups Backups
+	// Topology reports this server and the servers it replicates with
+	// (GET /topology; optional).
+	Topology Topology
 	// KMS reports and manages the server-side encryption keys.
 	KMS interface {
 		Status() map[string]any
@@ -428,6 +431,8 @@ func (h *Handler) route(w http.ResponseWriter, r *http.Request, id iam.Identity,
 		return h.replication(w, r, id, name, body)
 	case res == "backup":
 		return h.backups(w, r, id, name, body)
+	case res == "topology" && name == "" && m == http.MethodGet:
+		return h.topology(w, r, id)
 	case res == "kms":
 		if err := h.allow(id, "admin:KMS"); err != nil {
 			return err

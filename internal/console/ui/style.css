@@ -321,3 +321,86 @@ ol.steps .row { margin: 6px 0; flex-wrap: nowrap; align-items: flex-start; }
 code.cmd { display: block; flex: 1; min-width: 0; padding: 8px 10px; border-radius: 6px; background: var(--side); border: 1px solid var(--line); max-height: 6.5em; overflow: auto; }
 ol.steps details { margin-top: 6px; }
 ol.steps summary { cursor: pointer; color: var(--muted); }
+
+/* ---------------------------------------------------------------- topology */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* A state sets two colors; the same state is always written in words too. */
+.st-ok { --st: var(--ok); --st-soft: var(--ok-soft); }
+.st-degraded { --st: var(--warn); --st-soft: var(--warn-soft); }
+.st-down { --st: var(--danger); --st-soft: var(--danger-soft); }
+.st-unknown { --st: var(--muted); --st-soft: var(--side-hover); }
+.topo-sum .stat { border-left: 4px solid var(--st); }
+.topo-sum .stat .k { display: flex; align-items: center; gap: 6px; }
+.topo-sum .stat .k svg.i { width: 15px; height: 15px; }
+.topo-sum .stat .v { font-size: 18px; color: var(--st); }
+.topo-diagram { display: flex; align-items: center; justify-content: center; padding: 4px 0; }
+.topo-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.topo-cap { font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; }
+.topo-rows { display: flex; flex-direction: column; gap: 10px; }
+.topo-row { display: flex; align-items: center; min-width: 0; }
+.topo-box { flex: none; width: 210px; max-width: 100%; height: auto; justify-content: flex-start; gap: 10px; padding: 10px 12px; text-align: left; white-space: normal;
+  background: var(--panel); color: var(--text); font-weight: 400; border: 1px solid var(--line); border-left: 4px solid var(--st); border-radius: var(--radius); }
+.topo-box:hover { background: var(--row-hover); border-color: var(--line); border-left-color: var(--st); }
+.topo-box.selected, .topo-box.selected:hover { border-color: var(--accent); border-left-color: var(--st); box-shadow: 0 0 0 2px var(--accent); }
+.topo-box:focus-visible { outline-offset: 4px; }
+.topo-ico { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--side-hover); color: var(--muted); }
+.topo-box.pinion .topo-ico, .topo-ico.pinion { background: var(--ok-soft); color: var(--ok); }
+.topo-ico svg.i { width: 20px; height: 20px; }
+.topo-txt { display: flex; flex-direction: column; min-width: 0; }
+.topo-txt strong, .topo-txt h2 { overflow-wrap: anywhere; }
+.topo-line { font-size: 12.5px; font-weight: 600; color: var(--st); }
+.topo-role { font-size: 12px; color: var(--muted); }
+.topo-arrow { flex: none; display: flex; flex-direction: column; align-items: center; width: 88px; color: var(--st); }
+.topo-arrow-label { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.topo-arrow svg { stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.topo-arrow svg.wide { width: 80px; height: 16px; }
+.topo-arrow svg.narrow { display: none; width: 16px; height: 32px; }
+.topo-more { align-self: center; }
+.topo-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.topo-head h2 { margin: 0 0 2px; font-size: 17px; }
+.topo-head-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.topo-head-side .badge { margin-right: 0; }
+.topo-detail .stats { margin-bottom: 0; }
+.topo-detail .stat { background: var(--side); box-shadow: none; }
+.topo-detail .stat .v { font-size: 18px; }
+.topo-sec { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); overflow-x: auto; }
+.topo-sec h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; margin: 0 0 8px; }
+.topo-sec h3 svg.i { width: 16px; height: 16px; color: var(--muted); }
+.topo-sec p { margin: 6px 0; }
+.topo-sec table.kv + table.kv { margin-top: 10px; border-top: 1px solid var(--line); }
+.topo-flows th, .topo-flows td { padding: 8px 10px; vertical-align: top; }
+.topo-na { color: var(--muted); }
+.term { border-bottom: 1px dotted var(--faint); cursor: help; }
+tr.topo-pickrow { cursor: pointer; }
+td.topo-ep { min-width: 160px; }
+tr.topo-pickrow.selected td { background: var(--accent-soft); }
+button.topo-pick { height: auto; min-height: 30px; padding: 3px 8px; gap: 8px; background: transparent; border-color: transparent; font-weight: 600;
+  white-space: normal; text-align: left; justify-content: flex-start; }
+button.topo-pick svg.i { color: var(--muted); }
+ol.topo-checks { list-style: none; margin: 0; padding: 0; }
+ol.topo-checks > li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+ol.topo-checks .n { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--st-soft); color: var(--st);
+  font-size: 13px; font-weight: 700; }
+ol.topo-checks .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+ol.topo-checks .badge { margin: 2px 0 0; }
+.topo-legend ul { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 10px; padding: 0; }
+.topo-legend li { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.topo-legend li svg.i { width: 16px; height: 16px; color: var(--muted); }
+.topo-swatch { display: inline-block; width: 22px; border-top: 3px solid var(--st); border-radius: 2px; }
+.topo-legend summary { cursor: pointer; color: var(--muted); }
+.topo-legend dt { font-weight: 600; margin-top: 8px; }
+.topo-legend dd { margin: 0; color: var(--muted); }
+/* Three columns of boxes need the width; below it the diagram runs from top to bottom. */
+@media (max-width: 1100px) {
+  .topo-diagram { flex-direction: column; }
+  .topo-col { width: 100%; max-width: 440px; }
+  .topo-row { flex-direction: column; align-items: stretch; }
+  .topo-box { width: 100%; }
+  .topo-arrow { flex-direction: row; justify-content: center; gap: 8px; width: auto; padding: 2px 0; }
+  .topo-arrow svg.wide { display: none; }
+  .topo-arrow svg.narrow { display: block; }
+}
+@media (max-width: 860px) {
+  .topo-head-side { align-items: flex-start; }
+  .topo-sec table.kv th { width: 42%; white-space: normal; }
+}

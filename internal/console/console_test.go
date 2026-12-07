@@ -440,6 +440,10 @@ func TestAdminForwarding(t *testing.T) {
 	if st, out := b.call("GET", "/admin/pools", nil, true); st != 404 || errCode(out) != "OnePool" {
 		t.Fatalf("pools with one pool: %d %v", st, out)
 	}
+	// The topology page: this server, no peers, the checklist.
+	if tp := b.ok("GET", "/admin/topology", nil); tp["self"] == nil || fmt.Sprint(tp["peers"]) != "[]" || len(tp["checks"].([]any)) != 7 {
+		t.Fatalf("topology: %v", tp)
+	}
 
 	// Resources outside the list, and paths that climb, are not forwarded.
 	for _, p := range []string{"/admin/chaos", "/admin/kms", "/admin/../users", "/admin/users/../chaos"} {
@@ -456,6 +460,9 @@ func TestAdminForwarding(t *testing.T) {
 	r.ok("POST", "/login", map[string]string{"accessKey": "dev", "secretKey": secret})
 	if st, out := r.call("GET", "/admin/groups", nil, true); st != 403 || errCode(out) != "AccessDenied" {
 		t.Fatalf("user lists groups: %d %v", st, out)
+	}
+	if st, out := r.call("GET", "/admin/topology", nil, true); st != 403 || errCode(out) != "AccessDenied" {
+		t.Fatalf("user reads the topology: %d %v", st, out)
 	}
 	own := r.ok("POST", "/admin/service-accounts", map[string]any{"name": "laptop"})
 	if own["parent"] != "dev" {

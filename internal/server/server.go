@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/paps-jp/pinion/internal/admin"
@@ -238,6 +239,9 @@ type Instance struct {
 	addMu      sync.Mutex // one pool addition at a time
 	reloadMu   sync.Mutex // serializes reloadPools
 	stopBG     context.CancelFunc
+
+	// consoleAddr is the listen address of the web console (nil: not told).
+	consoleAddr atomic.Pointer[string]
 }
 
 // setList returns the erasure sets of every pool.
@@ -670,6 +674,7 @@ func New(ctx context.Context, cfg Config) (_ *Instance, err error) {
 	h.Pairing = in.backup
 	h.ReplicaSeen = in.backup.replicaSeen
 	adm.Backups = in.backup
+	adm.Topology = topologyAdmin{in}
 	in.kms = keys
 	h.Admin = adm
 	for _, b := range cfg.Buckets {

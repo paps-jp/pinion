@@ -265,6 +265,7 @@ enabled   devs                 members: alice,bob,carol  policies: readwrite,dia
 | `admin:Heal`、`admin:Chaos`、`admin:Cluster` | 修復・検査、障害の注入、クラスタの管理 |
 | `admin:KMS`、`admin:Replication`、`admin:Lifecycle`、`admin:Notify`、`admin:Plugins` | 鍵の管理、レプリケーション、ライフサイクル、通知、プラグイン |
 | `admin:Prometheus` | 署名付きリクエストでのメトリクスの取得 |
+| `admin:Topology` | トポロジー（このサーバー、レプリケーションでつながっているサーバー、保護の点検）の取得 |
 | `admin:ApproveAgentAction` | AI エージェントの書き込みの承認 |
 
 例として、監視の担当者にサーバー情報とメトリクスだけを許すポリシーは次のようになります。

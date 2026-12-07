@@ -265,6 +265,7 @@ The admin API and the admin commands are authorized with `admin:` actions on the
 | `admin:Heal`, `admin:Chaos`, `admin:Cluster` | heal and verify, fault injection, cluster management |
 | `admin:KMS`, `admin:Replication`, `admin:Lifecycle`, `admin:Notify`, `admin:Plugins` | keys, replication, lifecycle, notifications, plugins |
 | `admin:Prometheus` | reading metrics with a signed request |
+| `admin:Topology` | reading the topology: this server, the servers it replicates with and the checks of its protection |
 | `admin:ApproveAgentAction` | approving writes of AI agents |
 
 For example, this policy lets a monitoring account read server information and metrics only:

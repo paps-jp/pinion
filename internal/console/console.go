@@ -379,6 +379,7 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 var adminResources = map[string]bool{
 	"info": true, "users": true, "groups": true, "policies": true, "service-accounts": true,
 	"heal": true, "verify": true, "cluster": true, "pools": true, "replication": true, "config": true, "backup": true,
+	"topology": true,
 }
 
 // adminBodyMax bounds a forwarded request body (a configuration backup

@@ -284,6 +284,94 @@ const I18N = {
     "add.static": "このクラスタは、ノードの一覧を手で書いて組んだものです。次の 2 つの手順でノードを足せます。",
     "add.static1": "新しいノードを、今の一覧の後ろに自分のドライブを足して起動します（待ち状態になります）。",
     "add.static2": "動いているノードで、新しいプールを足します。",
+    "nav.topology": "トポロジー", "topo.title": "トポロジー",
+    "topo.lead": "このサーバーと、レプリケーションでつながっているサーバーの全体です。",
+    "topo.clusterNote": "このサーバーは {n} ノードのクラスターです。キューの数と最後に受信した時刻は、いま応答したノードのものです。",
+    "topo.fromProtection": "トポロジーのページで、つながりの全体と状態を見る",
+    "topo.na": "取得できません", "topo.naHint": "相手のサーバーに問い合わせる機能はまだありません。このサーバーだけではわからない項目です。",
+    "topo.never": "まだありません", "topo.sep": "：", "topo.listSep": "、",
+    "topo.dur.s": "{n} 秒", "topo.dur.m": "{n} 分", "topo.dur.h": "{h} 時間", "topo.dur.hm": "{h} 時間 {m} 分", "topo.dur.d": "{d} 日", "topo.dur.dh": "{d} 日 {h} 時間",
+    "topo.state.ok": "正常", "topo.state.degraded": "注意", "topo.state.down": "停止", "topo.state.unknown": "確認できません", "topo.state.up": "稼働中",
+    "topo.reason.failing": "失敗が続いています", "topo.reason.retrying": "再試行中", "topo.reason.lag": "レプリケーション遅延",
+    "topo.reason.resync-failed": "再同期 (resync) に失敗しました", "topo.reason.stopped": "バックアップは止めてあります",
+    "topo.reason.no-recent-replica": "この 1 時間は受信がありません", "topo.reason.no-replica-yet": "このサーバーが起動してから、まだ受信がありません", "topo.reason.not-registered": "レプリケーションはまだ始まっていません",
+    "topo.reason.pending": "レプリケーションを始められません（再試行します）", "topo.reason.no-rule": "このターゲットを使うバケットがありません",
+    "topo.reason.rule-disabled": "レプリケーションルールが無効です",
+    "topo.role.self": "このサーバー", "topo.role.replication-target": "レプリケーション先", "topo.role.replication-source": "レプリケーション元",
+    "topo.kind.pinion": "Pinion のサーバー", "topo.kind.s3": "S3 互換のサーバー",
+    "topo.kind.s3.note": "手で登録したレプリケーション先です。相手が Pinion かどうかは、このサーバーからはまだ確かめられません。",
+    "topo.sum.replication": "レプリケーション", "topo.sum.retention": "バージョニングの保持", "topo.sum.none": "未設定", "topo.sum.unlimited": "無期限",
+    "topo.sum.okLag": "正常（レプリケーション遅延 {lag}）", "topo.sum.lag": "レプリケーション遅延 {lag}", "topo.sum.noBuckets": "バケットなし",
+    "topo.sum.offBuckets": "未設定（{k} バケット）", "topo.sum.someBuckets": "{n} バケットのうち {k} バケット。いちばん短い値",
+    "topo.sum.scope": "このサーバーのバケット。いちばん短い値", "topo.sum.sending": "このサーバーから送る分",
+    "topo.diagram": "構成図",
+    "topo.diagram.alt": "構成図。左がレプリケーション元、中央がこのサーバー、右がレプリケーション先です。矢印はレプリケーションの向きで、状態は各サーバーの 2 行目に文字で出ます。同じ内容が下の「サーバーの一覧」にあります。",
+    "topo.diagram.more": "ほか {n} 台", "topo.diagram.flows": "{n} バケット", "topo.diagram.arrow": "{from} から {to} へレプリケーション：{state}",
+    "topo.diagram.empty": "レプリケーション先もレプリケーション元もまだありません。", "topo.diagram.setup": "「保護レベル」のページで登録する",
+    "topo.list": "サーバーの一覧", "topo.col.server": "サーバー", "topo.col.role": "役割", "topo.detail": "{name} の詳細",
+    "topo.n.free": "空き容量", "topo.n.freeOf": "{free} / {total}", "topo.n.lastReceived": "最後に受信した時刻",
+    "topo.sec.sending": "レプリケーション（送信）", "topo.sec.receiving": "レプリケーション（受信）", "topo.sec.buckets": "バケット",
+    "topo.sec.protection": "データ保護", "topo.sec.replicaProtection": "レプリカの保護", "topo.sec.endpoints": "エンドポイント",
+    "topo.sec.events": "イベント", "topo.sec.actions": "操作",
+    "topo.sending.none": "このサーバーから送るレプリケーションはありません。",
+    "topo.receiving.hint": "受信の状態は、このサーバーが起動してからレプリカを受け取った時刻で判断します。キューとレプリケーション遅延はレプリケーション元でしかわかりません。",
+    "topo.flow.pair": "バケット → ターゲットのバケット", "topo.flow.pairIn": "レプリケーション元のバケット → バケット",
+    "topo.flow.retrying": "再試行待ち", "topo.flow.failed": "失敗", "topo.flow.completed": "完了", "topo.flow.sendTime": "送信時間",
+    "topo.flow.workers": "ワーカー数", "topo.flow.deletes": "削除マーカーの複製",
+    "topo.flow.shared": "同じターゲットを複数のレプリケーションルールが使っています。キューと失敗の数は、それらのルールの合計です。",
+    "topo.resync.line": "{s}（{n} 個のキーを確認、{q} 個のバージョンをキューに追加）", "topo.resync.stop": "再同期を止める",
+    "topo.resync.confirmStop": "{b} の再同期 (resync) を止めますか？止めたあとに続きから再開することはできません。",
+    "topo.bucket.lifecycle": "ライフサイクル", "topo.bucket.text": "全文検索", "topo.bucket.receiving": "受信", "topo.bucket.replicated": "送信",
+    "topo.bucket.lockNoDefault": "有効（既定の保持なし）",
+    "topo.prot.redundancy": "冗長性", "topo.prot.keys": "ターゲットのアクセスキーの権限",
+    "topo.prot.srcKey": "レプリケーション元のアクセスキーでレプリカを削除できるか", "topo.replica.here": "レプリカは、このサーバーの次のバケットにあります。",
+    "topo.ep.clients": "クライアントのホスト数", "topo.ep.from": "接続元",
+    "topo.act.replication": "レプリケーションの設定",
+    "topo.link.pinned": "証明書の固定", "topo.link.future": "あとで作るバケットも送る",
+    "topo.link.stopped.here": "このサーバーで受信を止めました", "topo.link.stopped.sender": "レプリケーション元が送信を止めました",
+    "topo.checks": "ランサムウェアへの備え",
+    "topo.checks.desc": "上の項目ほど効き目があります。このサーバーだけでは判定できない項目は「確認できません」とし、正常にも要対応にもしません。",
+    "topo.check.state.ok": "正常", "topo.check.state.warn": "注意", "topo.check.state.fail": "要対応", "topo.check.state.unknown": "確認できません",
+    "topo.check.replica": "別のサーバーにレプリカがある", "topo.check.versions": "削除・上書きされても前のバージョンが残る",
+    "topo.check.object-lock": "レプリカは管理者でも期間内は削除できない", "topo.check.source-compromise": "レプリケーション元が侵害されてもレプリカは残る",
+    "topo.check.lag": "レプリケーションが遅れていない", "topo.check.expected": "スケジュール受信が届いている", "topo.check.config-backup": "設定のバックアップがある",
+    "topo.check.replica.ok": "すべてのバケットに有効なレプリケーションルールがあり、レプリケーション先へ送れています。",
+    "topo.check.replica.target-down": "レプリケーション先へ送れていないバケット：{list}",
+    "topo.check.replica.no-replication": "どのバケットにも有効なレプリケーションルールがありません：{list}",
+    "topo.check.replica.some-buckets": "有効なレプリケーションルールがないバケット：{list}",
+    "topo.check.replica.fix": "レプリケーション先を登録", "topo.check.versions.fix": "バージョニングの保持期間を設定",
+    "topo.check.versions.ok.days": "すべてのバケットでバージョニングが有効です。バージョニングの保持期間は、いちばん短いバケットで {days} 日です。",
+    "topo.check.versions.ok.unlimited": "すべてのバケットでバージョニングが有効で、前のバージョンは無期限に残ります。",
+    "topo.check.versions.versioning-off": "バージョニングが有効でないバケット：{list}",
+    "topo.check.versions.short-retention": "バージョニングの保持期間が {n} 日より短いバケット：{list}",
+    "topo.check.lag.ok": "レプリケーション遅延は {lag} です（閾値 {limit}）。失敗は続いていません。",
+    "topo.check.lag.lag": "レプリケーション遅延が {lag} で、閾値の {limit} を超えています。",
+    "topo.check.lag.retrying": "送れなかったものを再試行しています（レプリケーション遅延 {lag}）。",
+    "topo.check.lag.failing": "レプリケーション先への送信が失敗し続けています（レプリケーション遅延 {lag}）。",
+    "topo.check.lag.resync-failed": "再同期 (resync) に失敗しました。もう一度実行してください。",
+    "topo.check.lag.no-replication": "有効なレプリケーションがないため、判定できません。",
+    "topo.check.why.no-buckets": "判定するバケットがありません。",
+    "topo.check.why.needs-peer-info": "レプリケーション先に問い合わせる機能がまだないため、このサーバーからは判定できません。",
+    "topo.check.why.not-available": "スケジュール受信の見張りは、まだ登録できません。",
+    "topo.check.why.not-recorded": "設定のバックアップを最後に取った日時は記録していません。定期的に取ってください。",
+    "topo.check.partial": "このサーバーのバケットだけで判定しました。レプリケーション先の設定は確認できません。",
+    "topo.check.more": " ほか {n} 個", "topo.check.onProtection": "（「保護レベル」のページ）",
+    "topo.legend": "凡例", "topo.legend.ok": "緑：正常", "topo.legend.degraded": "黄：注意（レプリケーション遅延または再試行中）",
+    "topo.legend.down": "赤：停止（失敗が 10 分以上続いている）", "topo.legend.unknown": "灰：確認できません",
+    "topo.legend.arrow": "実線の矢印はレプリケーション（非同期）です。矢印の色は状態だけを表し、同じ状態を文字でも出します。",
+    "topo.terms": "用語の説明",
+    "topo.term.replication": "レプリケーション", "topo.term.target": "レプリケーション先（ターゲット）/ レプリケーション元", "topo.term.lag": "レプリケーション遅延",
+    "topo.term.queue": "キュー", "topo.term.resync": "再同期 (resync)", "topo.term.retention": "バージョニングの保持期間", "topo.term.lock": "Object Lock",
+    "topo.term.endpoint": "エンドポイント", "topo.term.accessKey": "アクセスキー",
+    "topo.tip.replication": "レプリケーション（非同期）は、書き込みが終わったあとに、オブジェクトを別のサーバーへ送り続ける仕組みです。",
+    "topo.tip.target": "レプリケーション先（ターゲット）はレプリカを受け取るサーバー、レプリケーション元はそれを送るサーバーです。",
+    "topo.tip.lag": "レプリケーション遅延は、まだ送れていないもののうち、いちばん古いものが待っている時間です。",
+    "topo.tip.queue": "キューは、レプリケーション先へ送るのを待っているバージョンの数です。",
+    "topo.tip.resync": "再同期 (resync) は、バケットにすでにあるオブジェクトを調べ直して、レプリケーション先へ送り直す処理です。",
+    "topo.tip.retention": "バージョニングの保持期間は、削除や上書きをされた前のバージョンが残る日数です。",
+    "topo.tip.lock": "Object Lock は、決めた期間はだれもそのバージョンを削除できなくする設定です。",
+    "topo.tip.endpoint": "エンドポイントは、S3 API や Console に接続するためのアドレス（URL）です。",
+    "topo.tip.accessKey": "アクセスキーは、S3 API を使うときに自分を示す ID で、シークレットキーと組にして使います。",
   },
   en: {
     "nav.buckets": "Buckets", "nav.setup": "Setup", "nav.protection": "Protection", "nav.users": "Users & access", "nav.approvals": "Approvals",
@@ -565,6 +653,94 @@ const I18N = {
     "add.static": "This cluster was started with a hand-written node list. Add nodes in two steps:",
     "add.static1": "Start the new nodes with the current list followed by their own drives (they wait).",
     "add.static2": "On a running node, add them as a pool:",
+    "nav.topology": "Topology", "topo.title": "Topology",
+    "topo.lead": "This server and the servers it replicates with.",
+    "topo.clusterNote": "This server is a cluster of {n} nodes. The queue counts and the last received time are those of the node that answered.",
+    "topo.fromProtection": "See every connection and its state on the Topology page",
+    "topo.na": "not available", "topo.naHint": "Asking the other server is not possible yet, and this server cannot know this on its own.",
+    "topo.never": "nothing yet", "topo.sep": ": ", "topo.listSep": ", ",
+    "topo.dur.s": "{n} s", "topo.dur.m": "{n} min", "topo.dur.h": "{h} h", "topo.dur.hm": "{h} h {m} min", "topo.dur.d": "{d} d", "topo.dur.dh": "{d} d {h} h",
+    "topo.state.ok": "OK", "topo.state.degraded": "Attention", "topo.state.down": "Down", "topo.state.unknown": "Cannot be checked", "topo.state.up": "Running",
+    "topo.reason.failing": "keeps failing", "topo.reason.retrying": "retrying", "topo.reason.lag": "replication lag",
+    "topo.reason.resync-failed": "the resync failed", "topo.reason.stopped": "the backup is stopped",
+    "topo.reason.no-recent-replica": "nothing received in the last hour", "topo.reason.no-replica-yet": "nothing received since this server started", "topo.reason.not-registered": "replication has not started yet",
+    "topo.reason.pending": "replication cannot start (it is retried)", "topo.reason.no-rule": "no bucket uses this target",
+    "topo.reason.rule-disabled": "the replication rule is disabled",
+    "topo.role.self": "This server", "topo.role.replication-target": "Replication target", "topo.role.replication-source": "Replication source",
+    "topo.kind.pinion": "Pinion server", "topo.kind.s3": "S3-compatible server",
+    "topo.kind.s3.note": "A replication target registered by hand. This server cannot tell yet whether it is a Pinion.",
+    "topo.sum.replication": "Replication", "topo.sum.retention": "Version retention", "topo.sum.none": "Not set", "topo.sum.unlimited": "Unlimited",
+    "topo.sum.okLag": "OK (replication lag {lag})", "topo.sum.lag": "Replication lag {lag}", "topo.sum.noBuckets": "No buckets",
+    "topo.sum.offBuckets": "Not set ({k} bucket(s))", "topo.sum.someBuckets": "{k} of {n} buckets; the shortest value",
+    "topo.sum.scope": "Buckets of this server; the shortest value", "topo.sum.sending": "What this server sends",
+    "topo.diagram": "Diagram",
+    "topo.diagram.alt": "Diagram: replication sources on the left, this server in the middle, replication targets on the right. Arrows show the direction of replication, and the second line of every server states its state in words. The server list below holds the same.",
+    "topo.diagram.more": "{n} more", "topo.diagram.flows": "{n} bucket(s)", "topo.diagram.arrow": "Replication from {from} to {to}: {state}",
+    "topo.diagram.empty": "No replication targets or sources yet.", "topo.diagram.setup": "Register one on the Protection page",
+    "topo.list": "Servers", "topo.col.server": "Server", "topo.col.role": "Role", "topo.detail": "Details of {name}",
+    "topo.n.free": "Free space", "topo.n.freeOf": "{free} of {total}", "topo.n.lastReceived": "Last received",
+    "topo.sec.sending": "Replication (sending)", "topo.sec.receiving": "Replication (receiving)", "topo.sec.buckets": "Buckets",
+    "topo.sec.protection": "Data protection", "topo.sec.replicaProtection": "Protection of the replicas", "topo.sec.endpoints": "Endpoints",
+    "topo.sec.events": "Events", "topo.sec.actions": "Actions",
+    "topo.sending.none": "This server sends no replication.",
+    "topo.receiving.hint": "The state of receiving is judged from the time a replica last arrived since this server started. The queue and the replication lag are known only to the replication source.",
+    "topo.flow.pair": "Bucket → target bucket", "topo.flow.pairIn": "Source bucket → bucket",
+    "topo.flow.retrying": "Waiting to retry", "topo.flow.failed": "Failed", "topo.flow.completed": "Done", "topo.flow.sendTime": "Send time",
+    "topo.flow.workers": "Workers", "topo.flow.deletes": "Delete markers replicated",
+    "topo.flow.shared": "More than one replication rule uses the same target. The queue and failure counts are the totals of those rules.",
+    "topo.resync.line": "{s} ({n} key(s) looked at, {q} version(s) queued)", "topo.resync.stop": "Stop the resync",
+    "topo.resync.confirmStop": "Stop the resync of {b}? A stopped resync cannot be continued from where it stopped.",
+    "topo.bucket.lifecycle": "Lifecycle", "topo.bucket.text": "Full-text search", "topo.bucket.receiving": "Receiving", "topo.bucket.replicated": "Sending",
+    "topo.bucket.lockNoDefault": "On (no default retention)",
+    "topo.prot.redundancy": "Redundancy", "topo.prot.keys": "Permissions of the target's access key",
+    "topo.prot.srcKey": "Whether the replication source's access key can delete the replicas", "topo.replica.here": "The replicas are in these buckets of this server.",
+    "topo.ep.clients": "Client hosts", "topo.ep.from": "Connects from",
+    "topo.act.replication": "Replication settings",
+    "topo.link.pinned": "Certificate pinned", "topo.link.future": "Buckets created later are sent too",
+    "topo.link.stopped.here": "Receiving was stopped on this server", "topo.link.stopped.sender": "The replication source stopped sending",
+    "topo.checks": "Protection against ransomware",
+    "topo.checks.desc": "The items higher up matter more. An item this server cannot judge on its own says so; it counts neither as passed nor as failed.",
+    "topo.check.state.ok": "OK", "topo.check.state.warn": "Attention", "topo.check.state.fail": "Action needed", "topo.check.state.unknown": "Cannot be checked",
+    "topo.check.replica": "Another server holds a replica", "topo.check.versions": "Earlier versions stay after a delete or an overwrite",
+    "topo.check.object-lock": "Not even an administrator can delete the replicas within the period", "topo.check.source-compromise": "The replicas stay when the replication source is compromised",
+    "topo.check.lag": "Replication is not late", "topo.check.expected": "Scheduled arrivals come in", "topo.check.config-backup": "There is a configuration backup",
+    "topo.check.replica.ok": "Every bucket has an enabled replication rule and reaches its replication target.",
+    "topo.check.replica.target-down": "Buckets that do not reach their replication target: {list}",
+    "topo.check.replica.no-replication": "No bucket has an enabled replication rule: {list}",
+    "topo.check.replica.some-buckets": "Buckets without an enabled replication rule: {list}",
+    "topo.check.replica.fix": "Register a replication target", "topo.check.versions.fix": "Set how long versions are kept",
+    "topo.check.versions.ok.days": "Versioning is on for every bucket. The shortest version retention is {days} days.",
+    "topo.check.versions.ok.unlimited": "Versioning is on for every bucket, and earlier versions are kept without a limit.",
+    "topo.check.versions.versioning-off": "Buckets without versioning: {list}",
+    "topo.check.versions.short-retention": "Buckets that keep earlier versions for less than {n} days: {list}",
+    "topo.check.lag.ok": "The replication lag is {lag} (threshold {limit}), and nothing keeps failing.",
+    "topo.check.lag.lag": "The replication lag is {lag}, over the threshold of {limit}.",
+    "topo.check.lag.retrying": "What could not be sent is being retried (replication lag {lag}).",
+    "topo.check.lag.failing": "Sending to a replication target keeps failing (replication lag {lag}).",
+    "topo.check.lag.resync-failed": "A resync failed. Run it again.",
+    "topo.check.lag.no-replication": "Nothing is replicated, so this cannot be judged.",
+    "topo.check.why.no-buckets": "There are no buckets to judge.",
+    "topo.check.why.needs-peer-info": "Asking the replication target is not possible yet, so this server cannot judge it.",
+    "topo.check.why.not-available": "Scheduled arrivals cannot be registered yet.",
+    "topo.check.why.not-recorded": "The time of the last configuration backup is not recorded. Take one regularly.",
+    "topo.check.partial": "Judged from the buckets of this server only. The settings of the replication target cannot be checked.",
+    "topo.check.more": " and {n} more", "topo.check.onProtection": " (Protection page)",
+    "topo.legend": "Legend", "topo.legend.ok": "Green: OK", "topo.legend.degraded": "Amber: attention (replication lag, or retrying)",
+    "topo.legend.down": "Red: down (failing for 10 minutes or longer)", "topo.legend.unknown": "Grey: cannot be checked",
+    "topo.legend.arrow": "A solid arrow is replication (asynchronous). Its color shows the state only, and the same state is written in words.",
+    "topo.terms": "Terms",
+    "topo.term.replication": "Replication", "topo.term.target": "Replication target / replication source", "topo.term.lag": "Replication lag",
+    "topo.term.queue": "Queue", "topo.term.resync": "Resync", "topo.term.retention": "Version retention", "topo.term.lock": "Object Lock",
+    "topo.term.endpoint": "Endpoint", "topo.term.accessKey": "Access key",
+    "topo.tip.replication": "Replication (asynchronous) keeps sending objects to another server after each write has finished.",
+    "topo.tip.target": "A replication target is the server that receives the replicas; the replication source is the server that sends them.",
+    "topo.tip.lag": "The replication lag is how long the oldest version that is not sent yet has been waiting.",
+    "topo.tip.queue": "The queue is the number of versions waiting to be sent to the replication target.",
+    "topo.tip.resync": "A resync walks the objects already in a bucket and sends them to the replication target again.",
+    "topo.tip.retention": "The version retention is the number of days an earlier version stays after a delete or an overwrite.",
+    "topo.tip.lock": "Object Lock keeps anyone from deleting a version for a set period.",
+    "topo.tip.endpoint": "An endpoint is the address (URL) for reaching the S3 API or the Console.",
+    "topo.tip.accessKey": "An access key is the ID that names you to the S3 API; it goes with a secret key.",
   },
 };
 
@@ -675,6 +851,10 @@ const ICONS = {
   close: ["M18 6 6 18M6 6l12 12"],
   left: ["m15 18-6-6 6-6"],
   right: ["m9 18 6-6-6-6"],
+  topology: ["M3 9h6v6H3z", "M15 9h6v6h-6z", "M9 12h6", "M12.5 9.5 15 12l-2.5 2.5"],
+  cloud: ["M7 18a4 4 0 0 1-.5-8A5.5 5.5 0 0 1 17 9.5a4.25 4.25 0 0 1 .5 8.5H7Z"],
+  lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
+  network: ["M9 3h6v5H9z", "M3 16h6v5H3z", "M15 16h6v5h-6z", "M12 8v4M6 16v-4h12v4"],
 };
 
 function icon(name) {
@@ -1758,6 +1938,7 @@ async function replicationTargets(main) {
   };
   const lag = (s) => s >= 3600 ? Math.round(s / 360) / 10 + " h" : s >= 60 ? Math.round(s / 60) + " min" : Math.round(s) + " s";
   main.append(h("section", { class: "panel" }, h("h2", {}, t("rep.title")), h("p", { class: "muted" }, t("rep.desc")),
+    h("p", {}, h("a", { class: "name", href: "#/topology" }, icon("topology"), t("topo.fromProtection"))),
     targets.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("rep.id")), h("th", {}, t("rep.dest")), h("th", { class: "num" }, t("rep.queued")),
       h("th", { class: "num hide-sm" }, t("rep.completed")), h("th", { class: "num hide-sm" }, t("rep.failed")), h("th", { class: "num" }, t("rep.lag")), h("th", {}))),
     h("tbody", {}, targets.map((x) => h("tr", {},
@@ -2008,6 +2189,354 @@ function backupPanel() {
         render();
       } catch (e) { showErr(e); }
     } }, file, rpass, btn("upload", t("bak.restoreBtn"), { type: "submit", class: "ghost" })));
+}
+
+// ---------------------------------------------------------------- topology
+
+// The Topology page: this server and the servers it replicates with, in a
+// diagram and a list, from one call (GET /topology). What only the other
+// server knows (its version, its free space, the settings of its buckets) is
+// shown as not available: no other server is asked yet.
+
+const TOPO_MAX = 8; // servers drawn on each side of the diagram
+const TOPO_BADGE = { ok: "on", degraded: "warn", down: "danger", warn: "warn", fail: "danger" };
+// The server whose details are open ("self" or the id of a peer).
+let topoSelected = "self";
+
+// One icon for each kind, used in the diagram, the list and the details.
+function topoKindIcon(kind) { return kind === "pinion" ? "server" : "cloud"; }
+
+// topoDur writes a number of seconds as a length of time.
+function topoDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  if (sec < 60) return t("topo.dur.s", { n: sec });
+  if (sec < 3600) return t("topo.dur.m", { n: Math.floor(sec / 60) });
+  const d = Math.floor(sec / 86400), hr = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (sec < 86400) return m ? t("topo.dur.hm", { h: hr, m }) : t("topo.dur.h", { h: hr });
+  return hr ? t("topo.dur.dh", { d, h: hr }) : t("topo.dur.d", { d });
+}
+
+// topoStateText names a state and, when there is one, its reason.
+function topoStateText(state, reason, lag) {
+  const base = t("topo.state." + state);
+  const k = "topo.reason." + reason;
+  if (!reason || !I18N.en[k]) return base;
+  return base + t("topo.sep") + t(k) + (reason === "lag" && lag ? " " + topoDur(lag) : "");
+}
+
+// topoPeerText is the state of a peer with the reason of the flow that
+// gives it.
+function topoPeerText(p) {
+  const f = (p.flows || []).find((x) => x.state === p.state) || {};
+  return topoStateText(p.state, f.reason, f.lagSeconds);
+}
+
+function topoCap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+function topoNA() { return h("span", { class: "topo-na", title: t("topo.naHint") }, t("topo.na")); }
+function topoBadge(state, text) { return h("span", { class: "badge " + (TOPO_BADGE[state] || "") }, text); }
+// topoTerm is a technical term with its explanation (one sentence).
+function topoTerm(key) { return h("span", { class: "term", title: t("topo.tip." + key) }, t("topo.term." + key)); }
+function topoNum(v) { return v === undefined || v === null ? "—" : Number(v).toLocaleString(); }
+function topoKV(rows) { return h("table", { class: "kv" }, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v))))); }
+function topoSection(ico, title, ...body) { return h("section", { class: "topo-sec" }, h("h3", {}, icon(ico), title), body.flat()); }
+function topoStat(label, value, note) {
+  return h("div", { class: "stat" }, h("div", { class: "k" }, label), h("div", { class: "v" }, value), note ? h("div", { class: "muted small" }, note) : "");
+}
+function topoRoles(p) { return (p.roles || []).map((r) => h("span", { class: "badge" }, t("topo.role." + r))); }
+
+// topoSummary is the row at the top: replication, how long old versions
+// are kept, and Object Lock.
+function topoSummary(tp) {
+  const check = (id) => (tp.checks || []).find((c) => c.id === id) || { state: "unknown" };
+  const cell = (ico, label, state, value, note) => h("div", { class: "stat st-" + state },
+    h("div", { class: "k" }, icon(ico), label), h("div", { class: "v" }, value), note ? h("div", { class: "muted small" }, note) : "");
+  const lag = check("lag"), ver = check("versions"), bs = tp.self.buckets || [];
+
+  let rs = "degraded", rv = t("topo.sum.none");
+  if (lag.state === "ok") { rs = "ok"; rv = lag.lagSeconds >= 60 ? t("topo.sum.okLag", { lag: topoDur(lag.lagSeconds) }) : t("topo.state.ok"); }
+  else if (lag.state === "fail") { rs = "down"; rv = t("topo.state.down"); }
+  else if (lag.state === "warn") rv = lag.reason === "lag" ? t("topo.sum.lag", { lag: topoDur(lag.lagSeconds) }) : topoCap(t("topo.reason." + lag.reason));
+
+  let vs = "degraded", vv;
+  if (ver.state === "unknown") { vs = "unknown"; vv = t("topo.sum.noBuckets"); }
+  else if (ver.state === "fail") vv = t("topo.sum.offBuckets", { k: ver.count || 0 });
+  else { if (ver.state === "ok") vs = "ok"; vv = ver.days ? t("days", { n: ver.days }) : t("topo.sum.unlimited"); }
+
+  const locked = bs.filter((b) => b.objectLock && b.objectLock.days > 0);
+  let ls = "degraded", lv = t("topo.sum.none"), ln = t("topo.sum.scope");
+  if (!bs.length) { ls = "unknown"; lv = t("topo.sum.noBuckets"); }
+  else if (locked.length) {
+    lv = t("days", { n: Math.min(...locked.map((b) => b.objectLock.days)) });
+    if (locked.length === bs.length) ls = "ok"; else ln = t("topo.sum.someBuckets", { k: locked.length, n: bs.length });
+  }
+  return h("div", { class: "stats topo-sum" },
+    cell("refresh", t("topo.sum.replication"), rs, rv, t("topo.sum.sending")),
+    cell("history", t("topo.sum.retention"), vs, vv, t("topo.sum.scope")),
+    cell("lock", "Object Lock", ls, lv, ln));
+}
+
+// topoArrow is an arrow of the diagram: solid for replication, its color
+// for the state. alt says the same in words.
+function topoArrow(state, label, alt) {
+  const ns = "http://www.w3.org/2000/svg";
+  const draw = (cls, box, ...ds) => {
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", box);
+    svg.setAttribute("class", cls);
+    svg.setAttribute("aria-hidden", "true");
+    for (const d of ds) { const p = document.createElementNS(ns, "path"); p.setAttribute("d", d); svg.append(p); }
+    return svg;
+  };
+  return h("span", { class: "topo-arrow st-" + state },
+    h("span", { class: "topo-arrow-label", "aria-hidden": "true" }, label),
+    draw("wide", "0 0 80 16", "M3 8h70", "M67 3l8 5-8 5"), draw("narrow", "0 0 16 32", "M8 3v24", "M3 21l5 8 5-8"),
+    h("span", { class: "sr-only" }, alt));
+}
+
+// topoDiagram draws the servers as boxes: the ones that send here on the
+// left, this server in the middle, the ones it sends to on the right.
+function topoDiagram(tp, select) {
+  const rank = { down: 0, degraded: 1, ok: 2, unknown: 3 };
+  const side = (role) => tp.peers.filter((p) => (p.roles || [])[0] === role).sort((a, b) => rank[a.state] - rank[b.state]);
+  const box = (id, kind, name, state, line, role) => h("button", { type: "button", "data-topo": id,
+    class: "topo-box st-" + state + (kind === "pinion" ? " pinion" : "") + (id === topoSelected ? " selected" : ""),
+    "aria-pressed": String(id === topoSelected), onclick: () => select(id) },
+  h("span", { class: "topo-ico" }, icon(topoKindIcon(kind))),
+  h("span", { class: "topo-txt" }, h("strong", {}, name), h("span", { class: "topo-line" }, line), h("span", { class: "topo-role" }, role)));
+  const column = (role, list, row) => {
+    if (!list.length) return "";
+    const more = list.length - TOPO_MAX;
+    return h("div", { class: "topo-col" }, h("div", { class: "topo-cap" }, t("topo.role." + role)),
+      h("div", { class: "topo-rows" }, list.slice(0, TOPO_MAX).map(row),
+        more > 0 ? h("button", { type: "button", class: "ghost topo-more", onclick: () => { const el = $("#topo-list"); if (el) el.scrollIntoView({ behavior: "smooth" }); } },
+          t("topo.diagram.more", { n: more })) : ""));
+  };
+  const peerBox = (p) => box(p.id, p.kind, p.name, p.state, topoPeerText(p), t("topo.kind." + p.kind));
+  const flows = (p) => t("topo.diagram.flows", { n: new Set((p.flows || []).filter((f) => f.sourceBucket).map((f) => f.direction + "/" + f.sourceBucket)).size });
+  const sources = side("replication-source"), targets = side("replication-target");
+  return h("div", { class: "topo-diagram", role: "group", "aria-label": t("topo.diagram.alt") },
+    column("replication-source", sources, (p) => h("div", { class: "topo-row" }, peerBox(p),
+      topoArrow(p.state, flows(p), t("topo.diagram.arrow", { from: p.name, to: tp.self.name, state: topoPeerText(p) })))),
+    h("div", { class: "topo-col self" }, h("div", { class: "topo-cap" }, t("topo.role.self")),
+      h("div", { class: "topo-rows" }, box("self", "pinion", tp.self.name, "ok", t("topo.state.up"), tp.self.version || ""))),
+    column("replication-target", targets, (p) => h("div", { class: "topo-row" },
+      topoArrow(p.state, flows(p), t("topo.diagram.arrow", { from: tp.self.name, to: p.name, state: topoPeerText(p) })), peerBox(p))));
+}
+
+// topoSendTable lists flows this server sends. rows: [{p, f}].
+function topoSendTable(rows, withPeer) {
+  const has = (f) => f.queued !== undefined;
+  const resync = (f) => {
+    const r = f.resync;
+    if (!r) return "—";
+    return [t("topo.resync.line", { s: I18N.en["rep.state." + r.state] ? t("rep.state." + r.state) : r.state, n: topoNum(r.scanned || 0), q: topoNum(r.queued || 0) }),
+      r.state === "running" ? h("div", {}, h("button", { class: "danger", onclick: () => confirm(t("topo.resync.confirmStop", { b: f.sourceBucket })) &&
+        act(() => adm("DELETE", "/replication/resync?bucket=" + enc(f.sourceBucket))) }, t("topo.resync.stop"))) : ""];
+  };
+  const shared = rows.some(({ f }) => f.sharedTarget);
+  return [h("table", { class: "topo-flows" }, h("thead", {}, h("tr", {},
+    h("th", {}, t("topo.flow.pair")), withPeer ? h("th", {}, t("topo.role.replication-target")) : "", h("th", {}, t("col.state")),
+    h("th", { class: "num" }, topoTerm("queue")), h("th", { class: "num" }, t("topo.flow.retrying")),
+    h("th", { class: "num hide-sm" }, t("topo.flow.failed")), h("th", { class: "num hide-sm" }, t("topo.flow.completed")),
+    h("th", { class: "num" }, topoTerm("lag")), h("th", { class: "num hide-sm" }, t("topo.flow.sendTime")),
+    h("th", { class: "num hide-sm" }, t("topo.flow.workers")), h("th", { class: "hide-sm" }, t("topo.flow.deletes")), h("th", {}, topoTerm("resync")))),
+  h("tbody", {}, rows.map(({ p, f }) => h("tr", {},
+    h("td", {}, h("div", { class: "mono break" }, f.sourceBucket ? h("a", { href: "#/bs/" + enc(f.sourceBucket) }, f.sourceBucket) : "—", " → ", f.targetBucket || "—"),
+      f.lastError && f.retrying ? h("div", { class: "error small" }, f.lastError) : "", f.pending ? h("div", { class: "error small" }, f.pending) : ""),
+    withPeer ? h("td", {}, h("span", { class: "name" }, icon(topoKindIcon(p.kind)), p.name)) : "",
+    h("td", {}, topoBadge(f.state, topoStateText(f.state, f.reason, f.lagSeconds))),
+    h("td", { class: "num" }, has(f) ? topoNum(f.queued) : "—"), h("td", { class: "num" }, has(f) ? topoNum(f.retrying) : "—"),
+    h("td", { class: "num hide-sm" }, has(f) ? topoNum(f.failed) : "—"), h("td", { class: "num hide-sm" }, has(f) ? topoNum(f.completed) : "—"),
+    h("td", { class: "num nowrap" }, has(f) && f.queued ? topoDur(f.lagSeconds) : "—"),
+    h("td", { class: "num hide-sm nowrap" }, f.avgSendMs ? Math.round(f.avgSendMs).toLocaleString() + " ms" : "—"),
+    h("td", { class: "num hide-sm" }, has(f) ? topoNum(f.workers) : "—"),
+    h("td", { class: "hide-sm" }, f.deletes ? t("on") : t("off")),
+    h("td", { class: "small" }, resync(f)))))),
+  shared ? h("p", { class: "notice" }, t("topo.flow.shared")) : ""];
+}
+
+// topoReceiveTable lists flows this server receives.
+function topoReceiveTable(rows, withPeer) {
+  return h("table", { class: "topo-flows" }, h("thead", {}, h("tr", {},
+    h("th", {}, t("topo.flow.pairIn")), withPeer ? h("th", {}, t("topo.role.replication-source")) : "", h("th", {}, t("col.state")),
+    h("th", {}, t("topo.n.lastReceived")), h("th", { class: "hide-sm" }, t("topo.flow.deletes")))),
+  h("tbody", {}, rows.map(({ p, f }) => h("tr", {},
+    h("td", { class: "mono break" }, f.sourceBucket, " → ", h("a", { href: "#/b/" + enc(f.targetBucket) + "/" }, f.targetBucket)),
+    withPeer ? h("td", {}, h("span", { class: "name" }, icon(topoKindIcon(p.kind)), p.name)) : "",
+    h("td", {}, topoBadge(f.state, topoStateText(f.state, f.reason))),
+    h("td", { class: "nowrap" }, f.lastReceived ? fmtDate(f.lastReceived) : t("topo.never")),
+    h("td", { class: "hide-sm" }, f.deletes ? t("on") : t("off"))))));
+}
+
+function topoHead(kind, name, badges, version, state, text) {
+  return h("div", { class: "topo-head" }, h("span", { class: "topo-ico" + (kind === "pinion" ? " pinion" : "") }, icon(topoKindIcon(kind))),
+    h("div", { class: "topo-txt" }, h("h2", {}, name), h("div", {}, badges, h("span", { class: "muted small" }, t("topo.kind." + kind)))),
+    h("div", { class: "spacer" }),
+    h("div", { class: "topo-head-side" }, h("div", { class: "small" }, h("span", { class: "muted" }, t("about.version") + " "), version), topoBadge(state, text)));
+}
+
+// topoLockCell and topoKeep show the Object Lock of a bucket of this server
+// and how long it keeps earlier versions.
+function topoLockCell(b) {
+  if (!b.objectLock) return h("span", { class: "badge" }, t("off"));
+  if (!b.objectLock.days) return h("span", { class: "badge warn" }, t("topo.bucket.lockNoDefault"));
+  return h("span", { class: "badge on" }, b.objectLock.mode + " · " + t("days", { n: b.objectLock.days }));
+}
+function topoKeep(b) { return b.versioning !== "Enabled" ? "—" : b.noncurrentDays ? t("days", { n: b.noncurrentDays }) : t("topo.sum.unlimited"); }
+
+// topoSelfPanel is the detail panel of this server.
+function topoSelfPanel(tp) {
+  const s = tp.self, cap = s.capacity, lag = (tp.checks || []).find((c) => c.id === "lag") || {};
+  const flows = (dir) => tp.peers.flatMap((p) => (p.flows || []).filter((f) => f.direction === dir).map((f) => ({ p, f })));
+  const sending = flows("send"), receiving = flows("receive"), level = s.protectionLevel || 0;
+  const flag = (on) => on ? h("span", { class: "badge on" }, t("on")) : h("span", { class: "badge" }, t("off"));
+  const urls = (list) => (list || []).length ? h("div", { class: "stack" }, list.map((u) => h("span", { class: "mono break" }, u))) : h("span", { class: "muted" }, t("off"));
+  return h("section", { class: "panel topo-detail", "aria-label": t("topo.detail", { name: s.name }) },
+    topoHead("pinion", s.name, h("span", { class: "badge on" }, t("topo.role.self")), s.version || "?", "ok", t("topo.state.up")),
+    h("div", { class: "stats" },
+      topoStat(t("topo.n.free"), cap ? t("topo.n.freeOf", { free: fmtSize(cap.freeBytes), total: fmtSize(cap.totalBytes) }) : topoNA()),
+      topoStat(topoTerm("lag"), lag.state && lag.state !== "unknown" ? topoDur(lag.lagSeconds) : "—"),
+      topoStat(t("about.level"), String(level))),
+    topoSection("refresh", t("topo.sec.sending"), sending.length ? topoSendTable(sending, true) : h("p", { class: "muted" }, t("topo.sending.none"))),
+    receiving.length ? topoSection("refresh", t("topo.sec.receiving"), topoReceiveTable(receiving, true)) : "",
+    topoSection("bucket", t("topo.sec.buckets"), (s.buckets || []).length ? h("table", {}, h("thead", {}, h("tr", {},
+      h("th", {}, t("col.name")), h("th", {}, t("col.versioning")), h("th", {}, topoTerm("retention")), h("th", {}, topoTerm("lock")),
+      h("th", { class: "hide-sm" }, t("topo.bucket.lifecycle")), h("th", { class: "hide-sm" }, t("topo.bucket.text")), h("th", {}, t("topo.sum.replication")))),
+    h("tbody", {}, s.buckets.map((b) => h("tr", {},
+      h("td", {}, h("a", { class: "name", href: "#/bs/" + enc(b.name) }, icon("bucket"), b.name)), h("td", {}, versioningBadge(b.versioning)), h("td", {}, topoKeep(b)), h("td", {}, topoLockCell(b)),
+      h("td", { class: "hide-sm" }, flag(b.lifecycle)), h("td", { class: "hide-sm" }, flag(b.textIndex)),
+      h("td", {}, b.receiving ? h("span", { class: "badge" }, t("topo.bucket.receiving")) : b.replicated ? h("span", { class: "badge on" }, t("topo.bucket.replicated")) : h("span", { class: "badge warn" }, t("topo.sum.none"))))))) : h("p", { class: "muted" }, t("buckets.empty"))),
+    topoSection("shield", t("topo.sec.protection"), topoKV([
+      [t("topo.prot.redundancy"), [h("strong", {}, t("prot.current", { n: level })), " ", t("prot.l" + level), " — ", t("prot.l" + level + ".d")]],
+      [t("topo.prot.keys"), topoNA()]])),
+    topoSection("network", t("topo.sec.endpoints"), topoKV([
+      ["S3 API", urls(s.endpoints && s.endpoints.s3)], ["Console", urls(s.endpoints && s.endpoints.console)],
+      ["TLS", s.tls ? h("span", { class: "badge on" }, t("on")) : h("span", { class: "badge warn" }, t("off"))],
+      [t("topo.ep.clients"), topoNA()]])),
+    topoSection("history", t("topo.sec.events"), h("p", {}, topoNA())),
+    topoSection("wand", t("topo.sec.actions"), h("div", { class: "row" },
+      h("a", { class: "btn", href: "#/protection" }, icon("refresh"), t("topo.act.replication")),
+      h("a", { class: "btn", href: "#/protection" }, icon("download"), t("bak.title")))));
+}
+
+// topoPeerPanel is the detail panel of another server: what this server
+// knows about it.
+function topoPeerPanel(tp, p) {
+  const target = (p.roles || []).includes("replication-target");
+  const rows = (p.flows || []).map((f) => ({ p, f }));
+  const sum = (k) => (p.flows || []).reduce((n, f) => n + (f[k] || 0), 0);
+  const lag = Math.max(0, ...(p.flows || []).map((f) => f.queued ? f.lagSeconds || 0 : 0));
+  const yes = (v) => v ? t("on") : t("off");
+  const links = (p.links || []).map((l) => topoKV([
+    ["ID", h("span", { class: "mono" }, l.id)], [t("col.created"), fmtDate(l.created)], [t("topo.flow.deletes"), yes(l.deletes)],
+    ...(target ? [[t("topo.link.pinned"), yes(l.pinned)], [t("topo.link.future"), yes(l.future)]] : []),
+    ...(l.stopped ? [[t("col.state"), t("topo.link.stopped." + l.stopped) + (l.stoppedAt ? " · " + fmtDate(l.stoppedAt) : "")]] : [])]));
+  return h("section", { class: "panel topo-detail", "aria-label": t("topo.detail", { name: p.name }) },
+    topoHead(p.kind, p.name, topoRoles(p), topoNA(), p.state, topoPeerText(p)),
+    p.kind === "s3" ? h("p", { class: "muted small" }, t("topo.kind.s3.note")) : "",
+    h("div", { class: "stats" },
+      target ? topoStat(topoTerm("lag"), sum("queued") ? topoDur(lag) : "—", [topoTerm("queue"), " " + topoNum(sum("queued"))])
+        : topoStat(t("topo.n.lastReceived"), p.lastReceived ? fmtDate(p.lastReceived) : t("topo.never")),
+      topoStat(t("topo.n.free"), topoNA()), topoStat(topoTerm("retention"), topoNA())),
+    target ? topoSection("refresh", t("topo.sec.sending"), topoSendTable(rows, false))
+      : topoSection("refresh", t("topo.sec.receiving"), topoReceiveTable(rows, false), h("p", { class: "hint" }, t("topo.receiving.hint"))),
+    links.length ? topoSection("check", t("pair.title"), links) : "",
+    target ? topoSection("lock", t("topo.sec.replicaProtection"), topoKV([
+      [topoTerm("retention"), topoNA()], [topoTerm("lock"), topoNA()], [t("topo.prot.keys"), topoNA()]]))
+      : topoSection("lock", t("topo.sec.replicaProtection"), h("p", { class: "hint" }, t("topo.replica.here")),
+        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("col.name")), h("th", {}, t("col.versioning")), h("th", {}, topoTerm("retention")), h("th", {}, topoTerm("lock")))),
+          h("tbody", {}, [...new Set((p.flows || []).map((f) => f.targetBucket))].map((name) => (tp.self.buckets || []).find((b) => b.name === name)).filter(Boolean).map((b) => h("tr", {},
+            h("td", {}, h("a", { class: "name", href: "#/bs/" + enc(b.name) }, icon("bucket"), b.name)), h("td", {}, versioningBadge(b.versioning)), h("td", {}, topoKeep(b)), h("td", {}, topoLockCell(b)))))),
+        topoKV([[t("topo.prot.srcKey"), topoNA()]])),
+    topoSection("network", t("topo.sec.endpoints"), topoKV([
+      [topoTerm("endpoint"), (p.endpoints || []).length ? h("div", { class: "stack" }, p.endpoints.map((u) => h("span", { class: "mono break" }, u))) : topoNA()],
+      ...(p.from ? [[t("topo.ep.from"), h("span", { class: "mono" }, p.from)]] : [])])),
+    topoSection("history", t("topo.sec.events"), h("p", {}, topoNA())),
+    topoSection("wand", t("topo.sec.actions"), h("div", { class: "row" },
+      h("a", { class: "btn", href: "#/protection" }, icon("refresh"), t("topo.act.replication")))));
+}
+
+// topoChecks is the checklist of the protection against ransomware. A
+// check this server cannot judge says so; it is neither passed nor failed.
+function topoChecks(tp) {
+  const names = (c) => (c.buckets || []).join(t("topo.listSep")) + (c.count > (c.buckets || []).length ? t("topo.check.more", { n: c.count - c.buckets.length }) : "");
+  const text = (c) => {
+    const vars = { list: names(c), n: c.thresholdDays || 0, days: c.days || 0, lag: topoDur(c.lagSeconds), limit: topoDur(c.thresholdSeconds) };
+    let k = "topo.check." + c.id + "." + (c.reason || c.state);
+    if (c.id === "versions" && c.state === "ok") k += c.days ? ".days" : ".unlimited";
+    if (!I18N.en[k]) k = "topo.check.why." + c.reason;
+    return I18N.en[k] ? t(k, vars) : c.reason || "";
+  };
+  const fix = { replica: "topo.check.replica.fix", versions: "topo.check.versions.fix", "config-backup": "bak.title" };
+  return h("section", { class: "panel" }, h("h2", {}, t("topo.checks")), h("p", { class: "muted" }, t("topo.checks.desc")),
+    h("ol", { class: "topo-checks" }, (tp.checks || []).map((c) => h("li", { class: "st-" + ({ ok: "ok", warn: "degraded", fail: "down" }[c.state] || "unknown") },
+      h("span", { class: "n", "aria-hidden": "true" }, String(c.n)),
+      h("div", { class: "body" }, h("strong", {}, t("topo.check." + c.id)), h("div", { class: "muted" }, text(c)),
+        c.partial ? h("div", { class: "muted small" }, t("topo.check.partial")) : "",
+        fix[c.id] && c.state !== "ok" ? h("div", {}, h("a", { href: "#/protection" }, t(fix[c.id]), t("topo.check.onProtection"))) : ""),
+      topoBadge(c.state, t("topo.check.state." + c.state))))));
+}
+
+// topoLegend explains the icons, the arrows and the terms.
+function topoLegend() {
+  const item = (ico, label) => h("li", {}, icon(ico), label);
+  const line = (state) => h("li", {}, h("span", { class: "topo-swatch st-" + state }), t("topo.legend." + state));
+  const terms = ["replication", "target", "lag", "queue", "resync", "retention", "lock", "endpoint", "accessKey"];
+  return h("section", { class: "panel topo-legend" }, h("h2", {}, t("topo.legend")),
+    h("ul", {}, item("server", t("topo.kind.pinion")), item("cloud", t("topo.kind.s3")), item("bucket", t("nav.buckets")), item("refresh", t("topo.term.replication")),
+      item("history", t("topo.sum.retention")), item("lock", "Object Lock"), item("network", t("topo.term.endpoint"))),
+    h("ul", {}, line("ok"), line("degraded"), line("down"), line("unknown")),
+    h("p", { class: "muted small" }, t("topo.legend.arrow")),
+    h("details", {}, h("summary", {}, t("topo.terms")),
+      h("dl", {}, terms.flatMap((k) => [h("dt", {}, t("topo.term." + k)), h("dd", {}, t("topo.tip." + k))]))));
+}
+
+async function viewTopology(main) {
+  const wrap = h("div");
+  main.append(pageHead(t("topo.title"), t("topo.lead"), btn("refresh", t("refresh"), { class: "ghost", onclick: () => load(true).catch(showErr) })), wrap);
+  let tp, drawn = "";
+  const draw = () => {
+    const peer = tp.peers.find((p) => p.id === topoSelected);
+    if (!peer) topoSelected = "self";
+    // Drawing again keeps the place of the keyboard.
+    const active = document.activeElement && wrap.contains(document.activeElement) ? document.activeElement.getAttribute("data-topo") : null;
+    const select = (id) => { topoSelected = id; draw(); const el = wrap.querySelector(".topo-detail"); if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+    const pick = (id, label) => h("button", { type: "button", class: "ghost topo-pick", "data-topo": "row-" + id, "aria-pressed": String(id === topoSelected) }, label);
+    const row = (id, kind, name, roles, endpoint, version, state, text) => h("tr", { class: "topo-pickrow" + (id === topoSelected ? " selected" : ""), onclick: () => select(id) },
+      h("td", {}, pick(id, [icon(topoKindIcon(kind)), name])), h("td", {}, roles), h("td", { class: "mono break topo-ep" }, endpoint),
+      h("td", { class: "hide-sm nowrap" }, version), h("td", {}, topoBadge(state, text)));
+    const s = tp.self;
+    wrap.replaceChildren(
+      s.nodes > 1 ? h("p", { class: "notice" }, t("topo.clusterNote", { n: s.nodes })) : "",
+      topoSummary(tp),
+      h("section", { class: "panel" }, h("h2", {}, t("topo.diagram")), topoDiagram(tp, select),
+        tp.peers.length ? "" : h("p", { class: "muted" }, t("topo.diagram.empty"), " ", h("a", { href: "#/protection" }, t("topo.diagram.setup")))),
+      peer ? topoPeerPanel(tp, peer) : topoSelfPanel(tp),
+      h("section", { class: "panel flush", id: "topo-list" }, h("h2", { class: "pad" }, t("topo.list")), h("table", {},
+        h("thead", {}, h("tr", {}, h("th", {}, t("topo.col.server")), h("th", {}, t("topo.col.role")), h("th", {}, topoTerm("endpoint")),
+          h("th", { class: "hide-sm" }, t("about.version")), h("th", {}, t("col.state")))),
+        h("tbody", {}, row("self", "pinion", s.name, h("span", { class: "badge on" }, t("topo.role.self")), ((s.endpoints || {}).s3 || [])[0] || "", s.version || "?", "ok", t("topo.state.up")),
+          tp.peers.map((p) => row(p.id, p.kind, p.name, topoRoles(p), (p.endpoints || [])[0] || p.from || "", topoNA(), p.state, topoPeerText(p)))))),
+      topoChecks(tp), topoLegend());
+    if (active) { const el = wrap.querySelector('[data-topo="' + active + '"]'); if (el) el.focus({ preventScroll: true }); }
+  };
+  const load = async (loud) => {
+    try {
+      const next = await adm("GET", "/topology");
+      const same = JSON.stringify({ ...next, generated: "" });
+      if (same === drawn && !loud) return;
+      tp = next; tp.peers = tp.peers || []; drawn = same;
+      draw();
+    } catch (e) { if (loud || !tp) throw e; /* keep the last state */ }
+  };
+  await load(true);
+  // Follow the queues while the page is open.
+  const refresh = async () => {
+    if (!wrap.isConnected) return;
+    if (!document.querySelector("dialog[open]") && !wrap.querySelector("details[open]") && !String(getSelection())) await load(false);
+    setTimeout(refresh, 10000);
+  };
+  setTimeout(refresh, 10000);
 }
 
 async function viewApprovals(main, all) {
@@ -2606,6 +3135,7 @@ async function render() {
     else if (hash === "#/about") await viewAbout(main);
     else if (hash === "#/setup") viewSetup(main);
     else if (hash === "#/protection") await viewProtection(main);
+    else if (hash === "#/topology") await viewTopology(main);
     else if (hash === "#/cluster") await viewCluster(main);
     else if (hash === "#/users" || hash.startsWith("#/users/")) await viewIAM(main, hash.slice(8));
     else if (hash === "#/approvals" || hash === "#/approvals/all") await viewApprovals(main, hash === "#/approvals/all");
