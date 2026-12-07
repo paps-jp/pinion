@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/paps-jp/pinion/internal/storage/objmeta"
 )
@@ -399,7 +400,7 @@ func openV1(dir string, o Options) (*Index, error) {
 		if x.active.len() > 0 {
 			// Persist the recovered changes; the old WAL segments go with it.
 			x.freezeLocked()
-			if err := x.flushFrozen(); err != nil {
+			if err := x.flushFrozen(time.Time{}); err != nil {
 				x.Close()
 				return nil, err
 			}
@@ -839,7 +840,7 @@ func (x *Index) change(t Ticket, e entry) error {
 		x.bg.Add(1)
 		go func() {
 			defer x.bg.Done()
-			if err := x.flushFrozen(); err != nil {
+			if err := x.flushFrozen(time.Time{}); err != nil {
 				x.o.Log.Error("index flush failed", "dir", x.dir, "err", err)
 				x.mu.Lock()
 				x.bgErr = err
@@ -891,9 +892,14 @@ func (x *Index) freezeLocked() {
 	}
 }
 
+// errFlushLate stops a flush that would end after its deadline.
+var errFlushLate = errors.New("kindex: the flush did not finish in time")
+
 // flushFrozen writes the frozen memtable to a new run, then drops the WAL
-// segments it covers (those older than the active one).
-func (x *Index) flushFrozen() error {
+// segments it covers (those older than the active one). With a deadline
+// (not zero), it gives up with errFlushLate once the deadline passes while
+// it writes the run; nothing changes then.
+func (x *Index) flushFrozen(deadline time.Time) error {
 	x.mu.Lock()
 	fro := x.frozen
 	seq := x.nextSeq
@@ -909,6 +915,9 @@ func (x *Index) flushFrozen() error {
 	if _, err := writeRun(tmp, x.runVersion(), len(es), x.o.Fsync, func() (entry, bool, error) {
 		if i == len(es) {
 			return entry{}, false, nil
+		}
+		if !deadline.IsZero() && i%1024 == 0 && time.Now().After(deadline) {
+			return entry{}, false, errFlushLate
 		}
 		i++
 		return es[i-1], true, nil
@@ -1151,12 +1160,14 @@ func (x *Index) Abandon() {
 	x.mu.Unlock()
 }
 
-// Close waits for background work and closes the files. Unflushed changes
-// stay in the WAL and are recovered by the next Open. With the meta log, a
-// last checkpoint leaves only key records (readable by older builds); its
+// Close waits for background work and closes the files. With the meta log,
+// a last checkpoint leaves only key records (readable by older builds); its
 // error is returned. When its file system sync takes longer than CloseWait,
 // Close returns ErrNotCheckpointed and leaves the log for the next Open to
-// replay.
+// replay. Then the changes kept in memory are written to a run (within
+// CloseFlushWait), so the next Open need not read the metadata of every
+// key the WAL names again; changes that are not written stay in the WAL and
+// are recovered by the next Open.
 func (x *Index) Close() error {
 	x.mu.Lock()
 	if x.closed {
@@ -1168,6 +1179,11 @@ func (x *Index) Close() error {
 	close(x.stop)
 	x.bg.Wait()
 	err := x.checkpoint(nil, CloseWait)
+	if err == nil && !x.pack {
+		if ferr := x.flushOnClose(); ferr != nil {
+			x.o.Log.Warn("the key index was not written out on close; the next start reads the metadata of the keys its log names", "dir", x.dir, "err", ferr)
+		}
+	}
 	x.walMu.Lock()
 	x.walOpen = false
 	x.walMu.Unlock()
@@ -1175,4 +1191,40 @@ func (x *Index) Close() error {
 	x.closeRuns()
 	x.mu.Unlock()
 	return err
+}
+
+// CloseFlushWait bounds how long Close writes the changes kept in memory to
+// a run. A server stopped by a service manager has some seconds before it is
+// killed; a run cut short is removed and the WAL recovers the changes.
+var CloseFlushWait = 15 * time.Second
+
+// flushOnClose writes the active memtable to a run and drops the WAL
+// segments it covers. It runs after Close's checkpoint, which made the
+// metadata those segments carried durable (meta log).
+func (x *Index) flushOnClose() error {
+	x.walMu.Lock()
+	x.mu.Lock()
+	if x.active.len() == 0 || x.frozen != nil || x.bgErr != nil || !x.walOpen {
+		x.mu.Unlock()
+		x.walMu.Unlock()
+		return nil
+	}
+	// A new segment, so the run covers every older one.
+	if err := x.openWAL(); err != nil {
+		x.mu.Unlock()
+		x.walMu.Unlock()
+		return err
+	}
+	x.freezeLocked()
+	n := x.frozen.len()
+	x.mu.Unlock()
+	x.walMu.Unlock()
+	start := time.Now()
+	if err := x.flushFrozen(start.Add(CloseFlushWait)); err != nil {
+		return err
+	}
+	if took := time.Since(start); took >= time.Second {
+		x.o.Log.Info("key index written out on close", "dir", x.dir, "keys", n, "took", took.Round(100*time.Millisecond))
+	}
+	return nil
 }
