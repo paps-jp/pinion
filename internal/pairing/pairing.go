@@ -215,14 +215,18 @@ type HelloReply struct {
 	// FP is the SHA-256 (hex) of the receiver's TLS certificate ("" over
 	// HTTP).
 	FP string `json:"fp,omitempty"`
+	// Deployment identifies the receiver (its servers share it).
+	Deployment string `json:"deployment,omitempty"`
 }
 
 // AcceptRequest asks the receiver to take backups of these buckets.
 type AcceptRequest struct {
 	Nonce string `json:"nonce"`
 	// Source names the sending server (its host name).
-	Source  string   `json:"source"`
-	Buckets []string `json:"buckets"`
+	Source string `json:"source"`
+	// Deployment identifies the sender.
+	Deployment string   `json:"deployment,omitempty"`
+	Buckets    []string `json:"buckets"`
 	// Deletes: deletions are sent too (delete markers).
 	Deletes bool `json:"deletes,omitempty"`
 }

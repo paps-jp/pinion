@@ -268,10 +268,13 @@ pinion replicate add ALIAS/BUCKET --to ALIAS2/BUCKET2 [--id NAME] [--prefix P] [
 
 ## pinion backup
 
-Back up buckets to another Pinion with a receiving code (no keys to copy).
+Back up buckets to another Pinion: ask and compare a number, or use a receiving code (no keys to copy).
 
 ```
-pinion backup receive ALIAS   (show a receiving code: valid 15 minutes, once)
+pinion backup nearby ALIAS   (the Pinion servers on this network)
+       pinion backup connect ALIAS ADDRESS [--buckets a,b] [--future] [--deletes]   (ask; the other server approves)
+       pinion backup requests ALIAS | approve ALIAS ID | decline ALIAS ID
+       pinion backup receive ALIAS   (show a receiving code: valid 15 minutes, once)
        pinion backup pair ALIAS CODE [--address URL] [--buckets a,b] [--future] [--deletes]
        pinion backup status ALIAS | stop ALIAS LINK | stop-receiving ALIAS LINK
 ```

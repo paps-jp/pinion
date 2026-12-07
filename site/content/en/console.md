@@ -189,14 +189,22 @@ On multi-drive servers the page also shows each drive's state and free space, an
 
 ## Topology
 
-Administrators only. The page shows this server and the servers it replicates with: the servers of **Backups between servers** and the replication destinations registered by hand.
+Administrators only. The page is a map: this server in the middle, and around it the Pinion servers on the same network, the servers of **Backups between servers** and the replication destinations registered by hand.
+
+- **Boxes.** A dashed box is a Pinion found on the network that is not linked. A grey box is an S3-compatible server registered by hand. Each box gives the name, the version and, for a cluster, the number of servers. **Look again** asks the network again; **Add by address** adds a server the network does not show.
+- **Wires.** A wire is a backup; data flows the way the arrow points. Its color gives the state (green, amber, red; grey when it cannot be checked), and the box says the same in words. A wire that is sending moves. A dotted wire is a request waiting for approval, with its number.
+- **Drag to link.** Drag from **This server** to a Pinion box to send backups there. The other server's administrator compares a number and approves (see [Replication](/replication/#draw-a-wire-on-topology)). With a keyboard or a touch screen, select the box and press **Send backups here**.
+- **Requests.** A request from another server to send its backups here shows at the top of the page, and as a count next to **Topology** in the side bar. **Review** shows its number with **Approve** and **Decline**.
+- **Card.** Select a box or a wire: the state of each bucket in one sentence, with **Add buckets**, **Stop** and **Open its Console**.
+
+**More details** (folded at first) holds the earlier views:
 
 - **Summary**: replication (OK, the replication lag, retrying or down), how long earlier versions are kept (the shortest bucket) and Object Lock.
 - **Diagram**: the servers that send replicas here on the left, this server in the middle, the servers it sends to on the right. A solid arrow is replication. Its color gives the state (green, amber, red; grey when it cannot be checked), and the second line of each box says the same in words. A target turns amber while versions wait to be retried or the replication lag is an hour or longer, and red once versions have waited to be retried for 10 minutes.
 - **Details**: select a box or a row of the server list. For this server: free space, the replication lag, the protection level, every bucket pair that is replicated (queue, waiting to retry, failed, done, replication lag, send time, workers, delete markers, resync), the settings of each bucket and the endpoints. For another server: what this server knows about it. What only the other server knows (its version, its free space, the settings of its buckets) reads *not available*.
 - **Protection against ransomware**: seven checks, the most effective first. A check this server cannot judge on its own reads *Cannot be checked*; it counts neither as passed nor as failed.
 
-A destination registered by hand is shown as an S3-compatible server even when it is a Pinion. Settings are changed on the Protection page; this page only reads (`GET /pinion/admin/v1/topology`, permission `admin:Topology`).
+A destination registered by hand is shown as an S3-compatible server even when it is a Pinion. The map and the details read `GET /pinion/admin/v1/topology` (permission `admin:Topology`). Linking, approving and stopping need the permission `admin:Replication`. The settings of destinations registered by hand are changed on the Protection page.
 
 A server in a container knows neither the name of its host nor the addresses the container publishes. Without settings the page shows the address the browser used: as the name when the host name is a container id, and as the Console endpoint. The S3 addresses are marked as those inside the container. `PINION_SERVER_NAME` and `PINION_SERVER_URL` set the name and the S3 endpoint to show. Several rules that send a bucket to the same target are shown as one row, with their number.
 

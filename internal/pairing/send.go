@@ -95,37 +95,48 @@ func probeTLS(s *seen) *tls.Config {
 }
 
 func post(ctx context.Context, hc *http.Client, u string, env Envelope) (Envelope, error) {
-	raw, _ := json.Marshal(env)
+	var out Envelope
+	err := postJSON(ctx, hc, u, env, &out)
+	return out, err
+}
+
+const notPinion = "the server does not take backups by code (is it Pinion, of a version that does?)"
+
+func postJSON(ctx context.Context, hc *http.Client, u string, in, out any) error {
+	raw, _ := json.Marshal(in)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(raw))
 	if err != nil {
-		return Envelope{}, err
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := hc.Do(req)
 	if err != nil {
-		return Envelope{}, err
+		return err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		var e struct {
 			Error string `json:"error"`
+			Code  string `json:"code"`
 		}
 		if json.Unmarshal(body, &e) == nil && e.Error != "" {
-			return Envelope{}, &RemoteError{Status: resp.StatusCode, Message: e.Error}
+			return &RemoteError{Status: resp.StatusCode, Code: e.Code, Message: e.Error}
 		}
-		return Envelope{}, &RemoteError{Status: resp.StatusCode, Message: "the server does not take backups by code (is it Pinion, of a version that does?)"}
+		return &RemoteError{Status: resp.StatusCode, Message: notPinion}
 	}
-	var out Envelope
-	if err := json.Unmarshal(body, &out); err != nil {
-		return Envelope{}, errors.New("the server does not take backups by code (is it Pinion, of a version that does?)")
+	if err := json.Unmarshal(body, out); err != nil {
+		return errors.New(notPinion)
 	}
-	return out, nil
+	return nil
 }
 
 // RemoteError is a refusal of the receiver.
 type RemoteError struct {
-	Status  int
+	Status int
+	// Code is the receiver's error code, when it gave one (CodePending,
+	// CodeDeclined).
+	Code    string
 	Message string
 }
 

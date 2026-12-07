@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -163,7 +164,18 @@ func TestFindLoopback(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	id := k.ID
-	go Respond(ctx, port, func() string { return id }, func() string { return "http://0.0.0.0:9100" }, nil)
+	var here atomic.Bool
+	here.Store(true)
+	go Respond(ctx, port, Responder{
+		ID:  func() string { return id },
+		URL: func() string { return "http://0.0.0.0:9100" },
+		Here: func() *Here {
+			if !here.Load() {
+				return nil
+			}
+			return &Here{Name: "nas-16", Version: "v1", Deployment: "d1", URL: "https://0.0.0.0:9100", Console: "https://0.0.0.0:9101", Requests: true}
+		},
+	}, nil)
 	time.Sleep(100 * time.Millisecond)
 	to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
 	got := Find(context.Background(), k, 3*time.Second, to)
@@ -173,5 +185,62 @@ func TestFindLoopback(t *testing.T) {
 	// Another code: no answer.
 	if got := Find(context.Background(), Derive(NewCode()), 700*time.Millisecond, to); len(got) != 0 {
 		t.Fatalf("another code found %v", got)
+	}
+	// Who is on the network.
+	var mine *Here
+	for _, h := range Scan(context.Background(), 1500*time.Millisecond, to) {
+		if h.Deployment == "d1" {
+			mine = &h
+		}
+	}
+	if mine == nil || mine.Name != "nas-16" || mine.URL != "https://127.0.0.1:9100" || mine.Console != "https://127.0.0.1:9101" || !mine.Requests {
+		t.Fatalf("scan found %+v", mine)
+	}
+	here.Store(false)
+	for _, h := range Scan(context.Background(), 900*time.Millisecond, to) {
+		if h.Deployment == "d1" {
+			t.Fatalf("a server that does not answer was found: %+v", h)
+		}
+	}
+}
+
+func TestAgree(t *testing.T) {
+	s, _ := NewKey()
+	r, _ := NewKey()
+	sp, rp := PubOf(s), PubOf(r)
+	ks, ns, err := Agree(s, rp, sp, rp, "fp1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr, nr, err := Agree(r, sp, sp, rp, "fp1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns != nr || ks.ID != kr.ID || len(ns) != 7 {
+		t.Fatalf("the sides differ: %q %q", ns, nr)
+	}
+	env, _ := ks.Seal(HelloRequest{Nonce: "n1"}, adHello)
+	if req, err := OpenHelloWith(kr, env); err != nil || req.Nonce != "n1" {
+		t.Fatalf("open: %v %v", req, err)
+	}
+	back, err := KeysOf(kr.ID, kr.Export())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenHelloWith(back, env); err != nil {
+		t.Fatalf("exported keys: %v", err)
+	}
+	// A server in the middle agrees with each side on other keys: the
+	// numbers differ.
+	m, _ := NewKey()
+	mp := PubOf(m)
+	_, nSender, _ := Agree(s, mp, sp, mp, "fp1")
+	_, nReceiver, _ := Agree(r, mp, mp, rp, "fp1")
+	if nSender == nReceiver {
+		t.Fatal("a man in the middle got the same number on both sides")
+	}
+	// Another certificate stated: another number.
+	if _, n2, _ := Agree(s, rp, sp, rp, "fp2"); n2 == ns {
+		t.Fatal("the certificate is not bound to the number")
 	}
 }

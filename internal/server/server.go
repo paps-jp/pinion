@@ -83,6 +83,9 @@ type Config struct {
 	// PairingPort is the UDP port this server answers on for its receiving
 	// code (0: pairing.Port, negative: it does not answer).
 	PairingPort int
+	// NoLANDiscovery: this server does not answer who is on the network (the
+	// Topology map of other servers); it still answers for its receiving code.
+	NoLANDiscovery bool
 	// BackupEvery is how often the backup links are completed (new buckets,
 	// failed setups; 0: 30 s).
 	BackupEvery time.Duration
@@ -1113,6 +1116,9 @@ func (in *Instance) Start(ctx context.Context) {
 			every = 30 * time.Second
 		}
 		go in.backup.run(ctx, every)
+		if in.backup.discovery() {
+			in.backup.respond(ctx)
+		}
 	}
 	fresh := map[string]bool{}
 	if in.erasureInfo() != nil {

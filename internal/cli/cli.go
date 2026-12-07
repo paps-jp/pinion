@@ -78,7 +78,7 @@ func init() {
 		{"diff", "diff -f pinion.yaml ALIAS", "Show what `pinion apply` would change", runDiff},
 		{"verify", "verify ALIAS[/BUCKET[/PREFIX]] [--no-deep] | verify --replica ALIAS/BUCKET", "Scrub stored data for bitrot and missing shards, or compare with the replicas (read-only)", runVerify},
 		{"replicate", replicateUsage, "One-way replication of new versions to another S3 server (Pinion, MinIO, AWS S3, R2)", runReplicate},
-		{"backup", backupUsage, "Back up buckets to another Pinion with a receiving code (no keys to copy)", runBackup},
+		{"backup", backupUsage, "Back up buckets to another Pinion: ask and compare a number, or use a receiving code (no keys to copy)", runBackup},
 		{"dev", devUsage, "Run a multi-node cluster in one process for learning and tests (chaos enabled)", runDev},
 		{"cluster", clusterUsage, "Create (init), join and inspect multi-node clusters with automatic mutual TLS", runCluster},
 		{"join", joinUsage, "Add this machine to a running cluster as a node of a new pool, then run the server", runJoin},

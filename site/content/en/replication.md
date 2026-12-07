@@ -7,7 +7,43 @@ Replication automatically copies the versions newly written to a bucket into a b
 
 ## Set up backups in the Console
 
-Between two Pinion servers, the Console sets up replication with a one-time code. You don't create users, keys or buckets by hand.
+Between two Pinion servers, the Console sets up replication for you. You don't create users, keys or buckets by hand. There are two ways:
+
+- **Draw a wire on Topology.** For servers on the same LAN, or any server whose address you know. The other server's administrator approves after comparing a number.
+- **A receiving code.** For a server you can't reach that way. See [With a receiving code](#with-a-receiving-code).
+
+### Draw a wire on Topology
+
+1. On the server whose buckets are backed up, open **Topology**. This server is in the middle. The Pinion servers on the same network are around it, in dashed boxes.
+   - A server on another network is not found. Press **Add by address** and enter its address, such as `10.10.60.16:9000`.
+2. Drag from **This server** to the other server. With a keyboard or a touch screen, select the other server and press **Send backups here**.
+3. Choose:
+   - The buckets to send. All are chosen at first.
+   - **Also send buckets created later**.
+   - **Also apply deletions to the backup** (off at first).
+4. Press **Link**. A six-digit number such as `482 913` appears.
+5. The other server's Console shows the request at the top of **Topology**, and a count next to **Topology** in the side bar. Its administrator presses **Review**. If the number is the same, they press **Approve**. If it differs, they press **Decline**.
+6. The wire turns solid and the backup starts. You may close the dialog while you wait: this server keeps waiting for up to 10 minutes.
+
+Select a box or a wire to see each bucket: up to date, copying, or the reason it cannot send. From there you can add buckets, stop the backup, or open the other server's Console.
+
+The CLI does the same:
+
+```sh
+pinion backup nearby local                               # the Pinion servers on this network
+pinion backup connect local 10.10.60.16:9000 --future    # shows the number and waits
+pinion backup requests nas                               # on the receiving server
+pinion backup approve nas 0dcb4d0c2a3b
+```
+
+Notes:
+
+- **The number.** Both servers make a one-time key pair and agree on a secret. The number is derived from that secret, the two public keys and the receiving server's certificate fingerprint. If someone on the network stood in between, each side would agree with them instead, and the numbers would differ. That is why the number must be compared before approving.
+- **Finding servers.** The Topology page asks on UDP port 9079 (broadcast and multicast 239.255.80.73). Every Pinion server answers with its name, version, the ports of its S3 API and Console, and the number of its servers. It answers nothing secret. To stop answering, set `PINION_LAN_DISCOVERY=off`. A server that does not answer can still be added by its address.
+- **Limits.** A server keeps at most 8 waiting requests, and one per address. A request expires after 10 minutes. After you decline a request, the same address can't ask again for a minute.
+- **Direction.** You draw a wire from this server only. To have another server send its backups here, open that server's Console (**Open its Console** on the map) and draw the wire there.
+
+### With a receiving code
 
 1. On the server that keeps the backups, open **Protection** and press **Receive backups**. It shows a receiving code such as `K7QM-2XRD-9FPA-HT3W` and this server's address. The code works once, within 15 minutes.
 2. On the server whose buckets are backed up, open **Protection** and press **Set up a backup**. Enter the code. You can also paste the line that **Copy all** copied: it holds the address too.
@@ -46,7 +82,7 @@ pinion backup status local
 Notes:
 
 - **Both servers need this version or later.** Older servers don't answer the code.
-- **Ports.** The sending server must reach the receiving server's S3 port (9000 by default). To find it on the LAN without an address, the sending server sends a UDP broadcast and multicast (239.255.80.73) on port 9079. The receiving server listens there only while a code is valid. If a firewall blocks UDP 9079, enter the address.
+- **Ports.** The sending server must reach the receiving server's S3 port (9000 by default). To find it on the LAN without an address, the sending server asks on UDP port 9079 (broadcast and multicast 239.255.80.73). The receiving server answers for its code while the code is valid, even with `PINION_LAN_DISCOVERY=off`. If a firewall blocks UDP 9079, enter the address.
 - **The code and the keys.** The keys and the certificate fingerprint are exchanged encrypted with a key derived from the code. So they can't be read even over plain HTTP. Over HTTPS with a self-signed certificate you don't need to set up a CA: the sending server pins the certificate it was shown.
 - **Deletions are not sent by default.** An object deleted on the sending server stays in the backup. This guards against mistakes and ransomware. Turn on **Also apply deletions to the backup** only if the backup must mirror the source.
 - **Space.** Versioning keeps the earlier version when an object is overwritten or deleted, on both servers. Leave room for it. Old versions are not removed automatically.

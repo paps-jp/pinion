@@ -389,6 +389,10 @@ func runServer(a *App, args []string) error {
 	if err != nil {
 		return err
 	}
+	noLAN, err := parseOnOff("PINION_LAN_DISCOVERY", a.env("PINION_LAN_DISCOVERY"))
+	if err != nil {
+		return err
+	}
 	pack, err := parsePack(a.env("PINION_PACK"))
 	if err != nil {
 		return err
@@ -532,7 +536,7 @@ func runServer(a *App, args []string) error {
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, InlineMax: inlineMax, BitrotSHA256: bitrotSHA256, NoMetaLog: noMetaLog, Pack: pack, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
-		ServerName: serverName, ServerURL: serverURL,
+		ServerName: serverName, ServerURL: serverURL, NoLANDiscovery: noLAN,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
 		MetricsToken:  a.env("PINION_PROMETHEUS_TOKEN"),
@@ -948,14 +952,18 @@ func (a *App) telemetry(log *slog.Logger) *otel.Telemetry {
 // parseMetaLog parses PINION_META_LOG: empty or on for the default (the
 // meta log where it is supported), off to sync each meta.json on its own.
 // It returns whether the meta log is off.
-func parseMetaLog(v string) (bool, error) {
+func parseMetaLog(v string) (bool, error) { return parseOnOff("PINION_META_LOG", v) }
+
+// parseOnOff parses a setting that is on unless set to off; it returns true
+// for off.
+func parseOnOff(name, v string) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", "on", "1", "true":
 		return false, nil
 	case "off", "0", "false":
 		return true, nil
 	}
-	return false, fmt.Errorf("PINION_META_LOG=%q: use on or off", v)
+	return false, fmt.Errorf("%s=%q: use on or off", name, v)
 }
 
 // parsePack parses PINION_PACK: empty or off for the default (a directory

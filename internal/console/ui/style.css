@@ -390,6 +390,54 @@ ol.topo-checks .badge { margin: 2px 0 0; }
 .topo-legend summary { cursor: pointer; color: var(--muted); }
 .topo-legend dt { font-weight: 600; margin-top: 8px; }
 .topo-legend dd { margin: 0; color: var(--muted); }
+/* The map: boxes placed over a layer of wires, both in the same frame (1000 x 600, or 600 x 860 when tall). */
+.topo-mapwrap { padding-bottom: 10px; }
+.topo-map { position: relative; width: 100%; aspect-ratio: 1000 / 600; touch-action: none; user-select: none; }
+.topo-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.topo-wire .line { fill: none; stroke: var(--st); stroke-width: 3.5; stroke-linecap: round; }
+.topo-wire .head { fill: var(--st); }
+.topo-wire text { fill: var(--muted); font-size: 15px; paint-order: stroke; stroke: var(--panel); stroke-width: 5px; }
+.topo-wire.flowing .line { stroke-dasharray: 12 9; animation: topo-flow 0.9s linear infinite; }
+.topo-wire.waiting { --st: var(--muted); }
+.topo-wire.waiting .line { stroke-dasharray: 3 8; stroke-width: 3; }
+@keyframes topo-flow { to { stroke-dashoffset: -21; } }
+@media (prefers-reduced-motion: reduce) { .topo-wire.flowing .line { animation: none; } }
+.topo-drag { fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-dasharray: 6 6; stroke-linecap: round; }
+.topo-node { position: absolute; transform: translate(-50%, -50%); width: 19.2%; min-height: 13.3%; height: auto; display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px; text-align: left; white-space: normal; justify-content: flex-start; font-weight: 400;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-left: 4px solid var(--st); border-radius: var(--radius); box-shadow: var(--shadow, 0 1px 3px rgba(0,0,0,.08)); }
+.topo-node:hover { background: var(--row-hover); border-color: var(--line); border-left-color: var(--st); }
+.topo-node.found { border-style: dashed; border-left-style: dashed; }
+.topo-node.self { width: 22.4%; min-height: 15.3%; cursor: grab; border-left-color: var(--accent); }
+.topo-map.dragging .topo-node.self { cursor: grabbing; }
+.topo-node.selected, .topo-node.selected:hover { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.topo-node.more { justify-content: center; border-left-width: 1px; }
+.topo-map.dragging .topo-node[data-can="1"] { border-color: var(--accent); }
+.topo-map.dragging .topo-node.over { background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent); }
+.topo-node .topo-ico { width: 30px; height: 30px; }
+.topo-node .topo-txt strong { font-size: 13.5px; line-height: 1.25; }
+.topo-node .topo-line { font-size: 12px; }
+.topo-node .topo-role { font-size: 11.5px; }
+.topo-plug { position: absolute; right: -8px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
+.topo-maphint { margin: 6px 4px 0; }
+.topo-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.topo-ask span { flex: 1; min-width: 200px; }
+.pair-no { font-variant-numeric: tabular-nums; letter-spacing: 0.08em; }
+.pair-no.big { font-size: 34px; font-weight: 700; text-align: center; margin: 10px 0; }
+.topo-addr { display: block; }
+.topo-fold > summary { cursor: pointer; padding: 2px 0; }
+.topo-fold[open] > summary { margin-bottom: 12px; }
+/* A narrow screen gets a tall frame (TOPO_TALL in app.js). */
+.topo-map.tall { aspect-ratio: 600 / 860; }
+.topo-map.tall .topo-wire text { font-size: 24px; }
+@media (max-width: 700px) {
+  .topo-node { width: 32%; min-height: 0; padding: 6px 8px; gap: 4px; }
+  .topo-node.self { width: 30%; min-height: 0; }
+  .topo-node .topo-ico { display: none; }
+  .topo-node .topo-role { display: none; }
+  .topo-node .topo-txt strong { font-size: 12px; }
+  .topo-node .topo-line { font-size: 11px; }
+}
 /* Three columns of boxes need the width; below it the diagram runs from top to bottom. */
 @media (max-width: 1100px) {
   .topo-diagram { flex-direction: column; }

@@ -29,6 +29,29 @@ type Backups interface {
 	Links(ctx context.Context) (any, error)
 	AddBuckets(ctx context.Context, id string, buckets []string) (any, error)
 	RemoveLink(ctx context.Context, id string) error
+
+	// Nearby lists the Pinion servers on this network.
+	Nearby(ctx context.Context) (any, error)
+	// Request asks a server to receive backups from this one; it waits for
+	// an administrator there to approve (both show the same number).
+	Request(ctx context.Context, in BackupRequest) (any, error)
+	// Requests lists the requests this server made; CancelRequest stops one.
+	Requests(ctx context.Context) (any, error)
+	CancelRequest(ctx context.Context, id string) error
+	// Incoming lists the requests to send backups here; Answer approves or
+	// declines one.
+	Incoming(ctx context.Context) (any, error)
+	Answer(ctx context.Context, id string, approve bool) error
+	// WaitingRequests counts the requests no administrator answered yet.
+	WaitingRequests() int
+}
+
+// BackupRequest asks the server at Address to receive backups of Buckets.
+type BackupRequest struct {
+	Address string   `json:"address"`
+	Buckets []string `json:"buckets"`
+	Future  bool     `json:"future,omitempty"`
+	Deletes bool     `json:"deletes,omitempty"`
 }
 
 // BackupLink asks for backups of buckets to the receiver of a code.
@@ -70,6 +93,13 @@ func backupErr(err error) error {
 //	POST   links                {code, address?, buckets, future, deletes}
 //	POST   links/ID/buckets     {buckets}
 //	DELETE links/ID             stop sending over a link
+//	GET    nearby               Pinion servers on this network
+//	POST   links/request        {address, buckets, future, deletes}: ask a server
+//	GET    links/requests       requests this server made
+//	DELETE links/requests/ID    stop waiting for one
+//	GET    requests             requests to send backups here
+//	POST   requests/ID/approve  approve one
+//	DELETE requests/ID          decline one
 func (h *Handler) backups(w http.ResponseWriter, r *http.Request, id iam.Identity, name string, body io.Reader) error {
 	if err := h.allow(id, "admin:Replication"); err != nil {
 		return err
@@ -87,6 +117,40 @@ func (h *Handler) backups(w http.ResponseWriter, r *http.Request, id iam.Identit
 	}
 	parts := strings.Split(name, "/")
 	switch {
+	case name == "nearby" && m == http.MethodGet:
+		v, err := h.Backups.Nearby(ctx)
+		return reply(http.StatusOK, v, err)
+	case name == "links/request" && m == http.MethodPost:
+		var in BackupRequest
+		if err := decode(body, &in); err != nil {
+			return err
+		}
+		v, err := h.Backups.Request(ctx, in)
+		return reply(http.StatusCreated, v, err)
+	case name == "links/requests" && m == http.MethodGet:
+		v, err := h.Backups.Requests(ctx)
+		return reply(http.StatusOK, v, err)
+	case len(parts) == 3 && parts[0] == "links" && parts[1] == "requests" && m == http.MethodDelete:
+		if err := h.Backups.CancelRequest(ctx, parts[2]); err != nil {
+			return backupErr(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	case name == "requests" && m == http.MethodGet:
+		v, err := h.Backups.Incoming(ctx)
+		return reply(http.StatusOK, v, err)
+	case len(parts) == 3 && parts[0] == "requests" && parts[2] == "approve" && m == http.MethodPost:
+		if err := h.Backups.Answer(ctx, parts[1], true); err != nil {
+			return backupErr(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	case len(parts) == 2 && parts[0] == "requests" && m == http.MethodDelete:
+		if err := h.Backups.Answer(ctx, parts[1], false); err != nil {
+			return backupErr(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
 	case name == "receive" && m == http.MethodGet:
 		v, err := h.Backups.Receiving(ctx)
 		return reply(http.StatusOK, v, err)

@@ -285,6 +285,28 @@ const I18N = {
     "add.static1": "新しいノードを、今の一覧の後ろに自分のドライブを足して起動します（待ち状態になります）。",
     "add.static2": "動いているノードで、新しいプールを足します。",
     "nav.topology": "トポロジー", "topo.title": "トポロジー",
+    "topo.map.lead": "このサーバーと、同じネットワークの Pinion、つないでいるサーバーの地図です。線はバックアップで、矢印の向きにデータが流れます。",
+    "topo.map.alt": "サーバーの地図", "topo.map.found": "見つかりました（未接続）", "topo.map.sending": "送っています", "topo.map.upToDate": "最新です",
+    "topo.map.receivingFrom": "ここに送ってきます", "topo.map.waitingNo": "許可待ち {n}",
+    "topo.map.dragHint": "「このサーバー」から相手の箱へドラッグすると、その相手にバックアップを送れます。相手の箱を押して「ここにバックアップを送る」でも同じです。",
+    "topo.map.dropMiss": "線は Pinion の箱の上で離してください。", "topo.map.sendHere": "ここにバックアップを送る", "topo.map.openConsole": "相手の管理画面を開く",
+    "topo.map.rescan": "探し直す", "topo.map.byAddress": "アドレスで追加",
+    "topo.map.empty": "同じネットワークにほかの Pinion は見つかりませんでした。別のネットワークのサーバーは「アドレスで追加」から送れます。",
+    "topo.map.discoveryOff": "このサーバーではネットワークの発見が止まっています（PINION_LAN_DISCOVERY=off）。「アドレスで追加」から送れます。",
+    "topo.card.self": "このサーバーです。送り先 {send} 件、送り元 {recv} 件。",
+    "topo.req.state.waiting": "相手の許可を待っています。番号", "topo.req.state.linking": "許可されました。設定しています…", "topo.req.state.done": "つながりました。バックアップを送り始めました。",
+    "topo.req.state.declined": "断られたか、期限が切れました。", "topo.req.state.failed": "設定できませんでした。", "topo.req.state.expired": "10 分のうちに許可されませんでした。",
+    "topo.req.state.canceled": "取り消しました。", "topo.req.canceled": "取り消しました",
+    "topo.conn.title": "{name} にバックアップを送る", "topo.conn.connect": "つなぐ", "topo.conn.noBuckets": "送れるバケットがありません。先にバケットを作ってください。",
+    "topo.conn.compare": "{name} の管理画面に、次の番号で許可を求める知らせが出ます。同じ番号なら「許可」を押すよう伝えてください。",
+    "topo.conn.waiting": "{name} の許可を待っています（10 分まで）…", "topo.conn.closeOk": "この画面は閉じても構いません。許可されると、このサーバーが続きを進めます。",
+    "topo.appr.banner": "{name}（{from}）が、このサーバーにバックアップを送りたいと言っています。", "topo.appr.check": "確かめる",
+    "topo.appr.title": "バックアップの受け取りを許可しますか？", "topo.appr.who": "{name}（{from}）が、このサーバーにバックアップを送りたいと言っています。",
+    "topo.appr.compare": "送り元の画面に同じ番号が出ていれば「許可」を押してください。違う番号なら、途中で誰かが入れ替わっています。「断る」を押してください。",
+    "topo.appr.what": "許可すると、この連携専用のユーザーと、バージョン管理を有効にした受け取り用のバケットができます。",
+    "topo.appr.approve": "許可", "topo.appr.decline": "断る", "topo.appr.approved": "{name} からの受け取りを許可しました", "topo.appr.declined": "断りました",
+    "topo.addr.desc": "同じネットワークで見つからない Pinion（別の拠点など）のアドレスを入れてください。",
+    "topo.fold": "詳しく見る", "topo.fold.desc": "集計、一覧、7 つのチェック、凡例",
     "topo.lead": "このサーバーと、レプリケーションでつながっているサーバーの全体です。",
     "topo.clusterNote": "このサーバーは {n} ノードのクラスターです。キューの数と最後に受信した時刻は、いま応答したノードのものです。",
     "topo.fromProtection": "トポロジーのページで、つながりの全体と状態を見る",
@@ -656,6 +678,28 @@ const I18N = {
     "add.static1": "Start the new nodes with the current list followed by their own drives (they wait).",
     "add.static2": "On a running node, add them as a pool:",
     "nav.topology": "Topology", "topo.title": "Topology",
+    "topo.map.lead": "A map of this server, the Pinion servers on the same network and the servers it is linked to. A wire is a backup; data flows the way the arrow points.",
+    "topo.map.alt": "Map of the servers", "topo.map.found": "Found (not linked)", "topo.map.sending": "Sending", "topo.map.upToDate": "Up to date",
+    "topo.map.receivingFrom": "Sends here", "topo.map.waitingNo": "Waiting {n}",
+    "topo.map.dragHint": "Drag from This server to another box to send backups there. Or press a box and choose Send backups here.",
+    "topo.map.dropMiss": "Drop the wire on a Pinion box.", "topo.map.sendHere": "Send backups here", "topo.map.openConsole": "Open its Console",
+    "topo.map.rescan": "Look again", "topo.map.byAddress": "Add by address",
+    "topo.map.empty": "No other Pinion was found on this network. To send to a server on another network, use Add by address.",
+    "topo.map.discoveryOff": "Network discovery is off on this server (PINION_LAN_DISCOVERY=off). Use Add by address.",
+    "topo.card.self": "This server. Sends to {send}, receives from {recv}.",
+    "topo.req.state.waiting": "Waiting for approval. Number", "topo.req.state.linking": "Approved. Setting up…", "topo.req.state.done": "Linked. Backups are on their way.",
+    "topo.req.state.declined": "Declined, or it expired.", "topo.req.state.failed": "Could not be set up.", "topo.req.state.expired": "Not approved within 10 minutes.",
+    "topo.req.state.canceled": "Canceled.", "topo.req.canceled": "Canceled",
+    "topo.conn.title": "Send backups to {name}", "topo.conn.connect": "Link", "topo.conn.noBuckets": "There is no bucket to send. Create one first.",
+    "topo.conn.compare": "{name}'s Console now asks for approval with this number. Ask its administrator to press Approve if the number is the same.",
+    "topo.conn.waiting": "Waiting for {name} to approve (up to 10 minutes)…", "topo.conn.closeOk": "You can close this window. Once approved, this server finishes the setup.",
+    "topo.appr.banner": "{name} ({from}) wants to send its backups here.", "topo.appr.check": "Review",
+    "topo.appr.title": "Receive backups from this server?", "topo.appr.who": "{name} ({from}) wants to send its backups here.",
+    "topo.appr.compare": "Approve if the sending server shows the same number. If it shows another number, something in between took its place: decline.",
+    "topo.appr.what": "Approving creates a user for this link only and receiving buckets with versioning on.",
+    "topo.appr.approve": "Approve", "topo.appr.decline": "Decline", "topo.appr.approved": "Receiving backups from {name} approved", "topo.appr.declined": "Declined",
+    "topo.addr.desc": "Enter the address of a Pinion the network does not show (at another site, for example).",
+    "topo.fold": "More details", "topo.fold.desc": "summary, list, seven checks, legend",
     "topo.lead": "This server and the servers it replicates with.",
     "topo.clusterNote": "This server is a cluster of {n} nodes. The queue counts and the last received time are those of the node that answered.",
     "topo.fromProtection": "See every connection and its state on the Topology page",
@@ -2279,54 +2323,6 @@ function topoSummary(tp) {
     cell("lock", "Object Lock", ls, lv, ln));
 }
 
-// topoArrow is an arrow of the diagram: solid for replication, its color
-// for the state. alt says the same in words.
-function topoArrow(state, label, alt) {
-  const ns = "http://www.w3.org/2000/svg";
-  const draw = (cls, box, ...ds) => {
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", box);
-    svg.setAttribute("class", cls);
-    svg.setAttribute("aria-hidden", "true");
-    for (const d of ds) { const p = document.createElementNS(ns, "path"); p.setAttribute("d", d); svg.append(p); }
-    return svg;
-  };
-  return h("span", { class: "topo-arrow st-" + state },
-    h("span", { class: "topo-arrow-label", "aria-hidden": "true" }, label),
-    draw("wide", "0 0 80 16", "M3 8h70", "M67 3l8 5-8 5"), draw("narrow", "0 0 16 32", "M8 3v24", "M3 21l5 8 5-8"),
-    h("span", { class: "sr-only" }, alt));
-}
-
-// topoDiagram draws the servers as boxes: the ones that send here on the
-// left, this server in the middle, the ones it sends to on the right.
-function topoDiagram(tp, select) {
-  const rank = { down: 0, degraded: 1, ok: 2, unknown: 3 };
-  const side = (role) => tp.peers.filter((p) => (p.roles || [])[0] === role).sort((a, b) => rank[a.state] - rank[b.state]);
-  const box = (id, kind, name, state, line, role) => h("button", { type: "button", "data-topo": id,
-    class: "topo-box st-" + state + (kind === "pinion" ? " pinion" : "") + (id === topoSelected ? " selected" : ""),
-    "aria-pressed": String(id === topoSelected), onclick: () => select(id) },
-  h("span", { class: "topo-ico" }, icon(topoKindIcon(kind))),
-  h("span", { class: "topo-txt" }, h("strong", {}, name), h("span", { class: "topo-line" }, line), h("span", { class: "topo-role" }, role)));
-  const column = (role, list, row) => {
-    if (!list.length) return "";
-    const more = list.length - TOPO_MAX;
-    return h("div", { class: "topo-col" }, h("div", { class: "topo-cap" }, t("topo.role." + role)),
-      h("div", { class: "topo-rows" }, list.slice(0, TOPO_MAX).map(row),
-        more > 0 ? h("button", { type: "button", class: "ghost topo-more", onclick: () => { const el = $("#topo-list"); if (el) el.scrollIntoView({ behavior: "smooth" }); } },
-          t("topo.diagram.more", { n: more })) : ""));
-  };
-  const peerBox = (p) => box(p.id, p.kind, p.name, p.state, topoPeerText(p), t("topo.kind." + p.kind));
-  const flows = (p) => t("topo.diagram.flows", { n: new Set((p.flows || []).filter((f) => f.sourceBucket).map((f) => f.direction + "/" + f.sourceBucket)).size });
-  const sources = side("replication-source"), targets = side("replication-target");
-  return h("div", { class: "topo-diagram", role: "group", "aria-label": t("topo.diagram.alt") },
-    column("replication-source", sources, (p) => h("div", { class: "topo-row" }, peerBox(p),
-      topoArrow(p.state, flows(p), t("topo.diagram.arrow", { from: p.name, to: tp.self.name, state: topoPeerText(p) })))),
-    h("div", { class: "topo-col self" }, h("div", { class: "topo-cap" }, t("topo.role.self")),
-      h("div", { class: "topo-rows" }, box("self", "pinion", tp.self.name, "ok", t("topo.state.up"), tp.self.version || ""))),
-    column("replication-target", targets, (p) => h("div", { class: "topo-row" },
-      topoArrow(p.state, flows(p), t("topo.diagram.arrow", { from: tp.self.name, to: p.name, state: topoPeerText(p) })), peerBox(p))));
-}
-
 // topoSendTable lists flows this server sends. rows: [{p, f}].
 function topoSendTable(rows, withPeer) {
   const has = (f) => f.queued !== undefined;
@@ -2514,52 +2510,410 @@ function topoLegend() {
       h("dl", {}, terms.flatMap((k) => [h("dt", {}, t("topo.term." + k)), h("dd", {}, t("topo.tip." + k))]))));
 }
 
+// ---------------------------------------------------------------- topology map
+
+// The map at the top of the Topology page: this server in the middle, and
+// around it the other Pinion servers on the network and the servers it
+// replicates with. A wire is a backup: its arrow points the way the data
+// goes, its color is its state, and it moves while data is being sent.
+// Dragging a wire from this server to another one asks that server to
+// receive backups; an administrator there compares a number and approves.
+
+// The map is a wide frame, or a tall one on a narrow screen (the same
+// width as .topo-map's aspect-ratio in style.css).
+const TOPO_WIDE = { w: 1000, h: 600, rx: 360, ry: 212, start: 0, max: 12 };
+const TOPO_TALL = { w: 600, h: 860, rx: 190, ry: 320, start: -Math.PI / 2, max: 8 };
+let topoFoldOpen = false;
+
+function topoHostPort(u) { return String(u || "").replace(/^[a-z]+:\/\//i, "").split("/")[0].toLowerCase(); }
+function topoIP(u) {
+  const hp = topoHostPort(u);
+  return hp.startsWith("[") ? hp.slice(1, hp.indexOf("]")) : hp.split(":")[0];
+}
+
+// topoNodes merges what the topology, the network and the requests tell into
+// the boxes of the map, the busiest first.
+function topoNodes(m) {
+  const nodes = [];
+  const add = (n) => { const x = { peers: [], sending: false, receiving: false, flowing: false, ...n }; nodes.push(x); return x; };
+  const samePinion = (x, name, url) => x.kind === "pinion" && ((url && x.url && topoHostPort(x.url) === topoHostPort(url)) || x.name === name);
+  for (const p of m.tp.peers) {
+    const url = (p.endpoints || [])[0] || "";
+    let x = p.kind === "pinion" ? nodes.find((n) => samePinion(n, p.name, url)) : nodes.find((n) => url && topoHostPort(n.url) === topoHostPort(url));
+    if (!x) x = add({ key: p.id, name: p.name, kind: p.kind, url, ip: p.from || topoIP(url) });
+    x.peers.push(p);
+    if (!x.url && url) x.url = url;
+    if ((p.roles || []).includes("replication-target")) {
+      x.sending = true;
+      x.sendState = p.state;
+      x.flowing = x.flowing || (p.flows || []).some((f) => f.queued > 0 || (f.resync && f.resync.state === "running"));
+    } else if ((p.links || []).some((l) => !l.stopped) || !(p.links || []).length) {
+      x.receiving = true;
+      x.recvState = p.state;
+    }
+  }
+  for (const s of m.near.servers || []) {
+    let x = nodes.find((n) => (n.url && topoHostPort(n.url) === topoHostPort(s.url)) || (n.kind === "pinion" && n.name === s.name) ||
+      (n.kind === "pinion" && n.ip && n.ip === topoIP(s.url)));
+    if (!x) x = add({ key: "near-" + (s.deployment || s.url), name: s.name, kind: "pinion" });
+    Object.assign(x, { near: s, kind: "pinion", url: s.url, version: s.version, console: s.console, nodes: s.nodes });
+  }
+  for (const o of m.out || []) {
+    if (!["waiting", "linking", "declined", "failed", "expired"].includes(o.state)) continue;
+    let x = nodes.find((n) => (n.url && topoHostPort(n.url) === topoHostPort(o.url)) || (n.kind === "pinion" && n.name === o.peer));
+    if (!x) x = add({ key: "req-" + o.id, name: o.peer, kind: "pinion", url: o.url });
+    if (!x.request || new Date(o.created) > new Date(x.request.created)) x.request = o;
+  }
+  const rank = (x) => x.sending || x.receiving ? 0 : x.request ? 1 : 2;
+  return nodes.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+// topoWireState is the state a wire is drawn in.
+function topoWireText(x, dir) {
+  const p = x.peers.find((q) => (q.roles || []).includes(dir === "send" ? "replication-target" : "replication-source"));
+  return p ? topoPeerText(p) : "";
+}
+
+// topoMap draws the map. pick(node) selects a box; connect(node) is called
+// when a wire is dropped on one.
+function topoMap(m, nodes, pick, connect) {
+  const ns = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v); return e; };
+  const F = window.matchMedia("(max-width: 700px)").matches ? TOPO_TALL : TOPO_WIDE;
+  const W = F.w, H = F.h, cx = W / 2, cy = H / 2;
+  const shown = nodes.slice(0, F.max), more = nodes.length - shown.length;
+  const svg = el("svg", { viewBox: "0 0 " + W + " " + H, class: "topo-wires", "aria-hidden": "true" });
+  const layer = el("g", {});
+  svg.append(layer);
+  const map = h("div", { class: "topo-map" + (F === TOPO_TALL ? " tall" : ""), role: "group", "aria-label": t("topo.map.alt") }, svg);
+  // The point where the line from (ax, ay) to (bx, by) leaves a box of half
+  // size (hw, hh) around (ax, ay).
+  const edge = (ax, ay, bx, by, hw, hh) => {
+    const dx = bx - ax, dy = by - ay;
+    const k = Math.min(dx ? hw / Math.abs(dx) : Infinity, dy ? hh / Math.abs(dy) : Infinity);
+    return [ax + dx * k, ay + dy * k];
+  };
+  // Half the size of a box in map units, as it is laid out.
+  const half = (b) => {
+    const r = map.getBoundingClientRect();
+    return r.width && r.height ? { hw: (b.offsetWidth / 2 / r.width) * W, hh: (b.offsetHeight / 2 / r.height) * H } : { hw: W * 0.1, hh: H * 0.07 };
+  };
+  const wires = [];
+  const wire = (w) => {
+    const { x, y, dir, cls, label, off } = w;
+    const [fx, fy, tx, ty] = dir === "send" ? [cx, cy, x, y] : [x, y, cx, cy];
+    const from = half(dir === "send" ? self : w.box), to = half(dir === "send" ? w.box : self);
+    let [ax, ay] = edge(fx, fy, tx, ty, from.hw + 4, from.hh + 4), [bx, by] = edge(tx, ty, fx, fy, to.hw + 6, to.hh + 6);
+    const len = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / len, uy = (by - ay) / len;
+    ax -= uy * off; ay += ux * off; bx -= uy * off; by += ux * off;
+    const g = el("g", { class: "topo-wire " + cls });
+    g.append(el("path", { class: "line", d: `M${ax} ${ay}L${bx - ux * 12} ${by - uy * 12}` }),
+      el("path", { class: "head", d: `M${bx} ${by}L${bx - ux * 16 - uy * 8} ${by - uy * 16 + ux * 8}L${bx - ux * 16 + uy * 8} ${by - uy * 16 - ux * 8}Z` }));
+    if (label) {
+      const tx2 = (ax + bx) / 2 - uy * 14, ty2 = (ay + by) / 2 + ux * 14;
+      const txt = el("text", { x: tx2, y: ty2, "text-anchor": "middle", "dominant-baseline": "middle" });
+      txt.textContent = label;
+      g.append(txt);
+    }
+    layer.append(g);
+  };
+  // The wires end at the edges of the boxes, so they are drawn once the
+  // boxes are laid out, and again when the map changes size.
+  const redraw = () => { layer.replaceChildren(); wires.forEach(wire); };
+  const place = (i, n) => {
+    const a = F.start + (n === 1 ? 0 : (2 * Math.PI * i) / n);
+    return [cx + F.rx * Math.cos(a), cy + F.ry * Math.sin(a)];
+  };
+  const pos = (x, y) => ({ left: (x / W) * 100 + "%", top: (y / H) * 100 + "%" });
+  // Placed through the CSSOM: the Console's CSP refuses style attributes.
+  const at = (e, p) => { e.style.left = p.left; e.style.top = p.top; return e; };
+  const boxes = [];
+  shown.forEach((x, i) => {
+    const [px, py] = place(i, shown.length + (more > 0 ? 1 : 0));
+    const both = x.sending && x.receiving;
+    const ws = [];
+    if (x.sending) ws.push({ dir: "send", cls: "st-" + (x.sendState || "unknown") + (x.flowing ? " flowing" : ""), label: x.sendState && x.sendState !== "ok" ? topoWireText(x, "send") : "", off: both ? 9 : 0 });
+    if (x.receiving) ws.push({ dir: "receive", cls: "st-" + (x.recvState || "unknown"), label: "", off: both ? 9 : 0 });
+    if (x.request && !x.sending && ["waiting", "linking"].includes(x.request.state)) ws.push({ dir: "send", cls: "waiting", label: t("topo.map.waitingNo", { n: x.request.number }), off: 0 });
+    const can = x.kind === "pinion" && x.url && !x.sending;
+    const state = x.sending ? x.sendState : x.receiving ? x.recvState : "unknown";
+    const line = x.sending || x.receiving ? topoMapState(x) : x.request ? t("topo.req.state." + x.request.state) : x.kind === "pinion" ? t("topo.map.found") : "";
+    const b = h("button", { type: "button", class: "topo-node st-" + state + (x.kind === "pinion" ? " pinion" : " s3") + (x.sending || x.receiving ? " linked" : " found") +
+      (topoSelected === x.key ? " selected" : ""), "data-node": x.key, "data-can": can ? "1" : "",
+      "aria-pressed": String(topoSelected === x.key), onclick: () => pick(x) },
+    h("span", { class: "topo-ico" }, icon(topoKindIcon(x.kind))),
+    h("span", { class: "topo-txt" }, h("strong", {}, x.name),
+      h("span", { class: "topo-line" }, line),
+      h("span", { class: "topo-role" }, x.kind === "pinion" ? [x.version || "", x.nodes > 1 ? " · " + t("cl.count", { n: x.nodes }) : ""] : t("topo.kind.s3"))));
+    boxes.push(at(b, pos(px, py)));
+    ws.forEach((w) => wires.push({ ...w, x: px, y: py, box: b }));
+  });
+  if (more > 0) {
+    const [px, py] = place(shown.length, shown.length + 1);
+    boxes.push(at(h("button", { type: "button", class: "topo-node more",
+      onclick: () => { topoFoldOpen = true; const f = $("#topo-fold"); if (f) { f.open = true; f.scrollIntoView({ behavior: "smooth" }); } } },
+    h("span", { class: "topo-txt" }, h("strong", {}, t("topo.diagram.more", { n: more })))), pos(px, py)));
+  }
+  const self = h("button", { type: "button", class: "topo-node self st-ok" + (topoSelected === "self" ? " selected" : ""), "data-node": "self",
+    "aria-pressed": String(topoSelected === "self"), title: t("topo.map.dragHint") },
+  h("span", { class: "topo-ico pinion" }, icon("server")),
+  h("span", { class: "topo-txt" }, h("strong", {}, m.tp.self.name), h("span", { class: "topo-line" }, t("topo.role.self")),
+    h("span", { class: "topo-role" }, (m.tp.self.version || "") + (m.tp.self.nodes > 1 ? " · " + t("cl.count", { n: m.tp.self.nodes }) : ""))),
+  h("span", { class: "topo-plug", "aria-hidden": "true" }));
+  at(self, pos(cx, cy));
+  map.append(...boxes, self);
+  redraw();
+  if (window.ResizeObserver) {
+    let size = "";
+    const ro = new ResizeObserver(() => {
+      if (!map.isConnected) { ro.disconnect(); return; }
+      const now = map.clientWidth + "x" + map.clientHeight;
+      if (now !== size) { size = now; redraw(); }
+    });
+    ro.observe(map);
+  }
+
+  // Drag a wire from this server. A short move is a click.
+  let drag = null;
+  const toMap = (ev) => { const r = svg.getBoundingClientRect(); return [((ev.clientX - r.left) / r.width) * W, ((ev.clientY - r.top) / r.height) * H]; };
+  const target = (ev) => { const e = document.elementFromPoint(ev.clientX, ev.clientY); return e && e.closest && e.closest(".topo-node[data-can='1']"); };
+  self.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    drag = { x: ev.clientX, y: ev.clientY, moved: false, line: null };
+    self.setPointerCapture(ev.pointerId);
+  });
+  self.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    if (!drag.moved && Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) < 8) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      map.classList.add("dragging");
+      drag.line = el("path", { class: "topo-drag" });
+      svg.append(drag.line);
+    }
+    const [mx, my] = toMap(ev);
+    drag.line.setAttribute("d", `M${cx} ${cy}L${mx} ${my}`);
+    const over = target(ev);
+    map.querySelectorAll(".topo-node.over").forEach((n) => n !== over && n.classList.remove("over"));
+    if (over) over.classList.add("over");
+  });
+  const end = (ev, drop) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    map.classList.remove("dragging");
+    if (d.line) d.line.remove();
+    map.querySelectorAll(".topo-node.over").forEach((n) => n.classList.remove("over"));
+    if (!d.moved) { if (drop) pick({ key: "self" }); return; }
+    const over = drop && target(ev);
+    const x = over && nodes.find((n) => n.key === over.getAttribute("data-node"));
+    if (x) connect(x);
+    else if (drop) toast(t("topo.map.dropMiss"));
+  };
+  self.addEventListener("pointerup", (ev) => end(ev, true));
+  self.addEventListener("pointercancel", (ev) => end(ev, false));
+  self.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick({ key: "self" }); } });
+  return map;
+}
+
+// topoMapState is the line under the name of a linked server.
+function topoMapState(x) {
+  if (x.sending && x.sendState !== "ok") return topoWireText(x, "send");
+  if (x.sending) return x.flowing ? t("topo.map.sending") : t("topo.map.upToDate");
+  return t("topo.map.receivingFrom");
+}
+
+// topoCard describes the selected server and what can be done with it.
+function topoCard(m, x, connect) {
+  if (!x) {
+    const s = m.tp.self;
+    return h("section", { class: "panel topo-card" },
+      topoHead("pinion", s.name, h("span", { class: "badge on" }, t("topo.role.self")), s.version || "?", "ok", t("topo.state.up")),
+      h("p", {}, t("topo.card.self", { send: m.links.length, recv: m.recv.filter((l) => !l.stopped).length })),
+      h("p", { class: "hint" }, t("topo.map.dragHint")));
+  }
+  const out = [topoHead(x.kind, x.name, x.url ? h("span", { class: "mono small topo-addr" }, topoHostPort(x.url)) : "",
+    x.version || "—", x.sending ? x.sendState : x.receiving ? x.recvState : "unknown",
+    x.sending || x.receiving ? topoMapState(x) : x.kind === "pinion" ? t("topo.map.found") : "")];
+  const r = x.request;
+  if (r && !x.sending) {
+    const st = r.state;
+    out.push(h("p", { class: st === "waiting" || st === "linking" ? "notice" : "error" }, t("topo.req.state." + st), st === "waiting" ? [" ", h("strong", { class: "pair-no" }, r.number)] : "",
+      r.lastError ? h("div", { class: "small" }, pairWhy(r.lastError)) : ""));
+    if (st === "waiting") out.push(h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => act(() => adm("DELETE", "/backup/links/requests/" + enc(r.id)), t("topo.req.canceled")) }, t("cancel"))));
+  }
+  for (const l of m.links.filter((l) => x.peers.some((p) => (p.links || []).some((k) => k.id === l.id)))) {
+    out.push(h("h3", {}, t("pair.sendingTo", { name: l.peer }), l.pinned ? " 🔒" : ""),
+      h("table", {}, h("tbody", {}, (l.buckets || []).map((b) => h("tr", {}, h("td", { class: "mono" }, b.source + (b.bucket ? " → " + b.bucket : "")), h("td", {}, pairState(b)))))),
+      h("div", { class: "row" },
+        h("button", { class: "ghost", onclick: () => addPairBuckets(l, new Set(m.recv.flatMap((k) => (k.buckets || []).map((b) => b.bucket)))) }, t("pair.addBuckets")),
+        h("button", { class: "danger", onclick: () => confirm(t("pair.confirmStop", { name: l.peer })) && act(() => adm("DELETE", "/backup/links/" + enc(l.id))) }, t("pair.stop"))));
+  }
+  for (const l of m.recv.filter((l) => x.peers.some((p) => (p.links || []).some((k) => k.id === l.id)))) {
+    out.push(h("h3", {}, t("pair.receivingFrom", { name: l.source })),
+      h("p", { class: "muted small" }, l.lastReceived ? t("pair.last", { t: fmtDate(l.lastReceived) }) : t("pair.lastNone")),
+      h("ul", { class: "small" }, (l.buckets || []).map((b) => h("li", { class: "mono" }, b.source + " → ", h("a", { href: "#/buckets/" + enc(b.bucket) }, b.bucket)))),
+      l.stopped ? h("p", {}, h("span", { class: "badge" }, l.stopped === "here" ? t("pair.stoppedHere") : t("pair.stoppedSender")))
+        : h("div", { class: "row" }, h("button", { class: "danger", onclick: () => confirm(t("pair.confirmStopReceiving", { name: l.source })) &&
+          act(() => adm("DELETE", "/backup/receive/" + enc(l.id))) }, t("pair.stopReceiving"))));
+  }
+  if (x.kind === "s3") out.push(h("p", { class: "muted small" }, t("topo.kind.s3.note")), h("p", {}, h("a", { href: "#/protection" }, t("topo.act.replication"))));
+  const acts = [];
+  if (x.kind === "pinion" && x.url && !x.sending && !(r && ["waiting", "linking"].includes(r.state))) acts.push(btn("plus", t("topo.map.sendHere"), { onclick: () => connect(x) }));
+  if (x.console) acts.push(h("a", { class: "btn ghost", href: x.console, target: "_blank", rel: "noopener" }, icon("right"), t("topo.map.openConsole")));
+  if (acts.length) out.push(h("div", { class: "row" }, acts));
+  return h("section", { class: "panel topo-card", "aria-label": t("topo.detail", { name: x.name }) }, out);
+}
+
+// connectDialog asks a server to receive backups of the buckets chosen, then
+// shows the number to compare until an administrator there answers.
+async function connectDialog(x) {
+  let data, recv;
+  try { [data, recv] = await Promise.all([api("GET", "/buckets"), adm("GET", "/backup/receive")]); } catch (e) { showErr(e); return; }
+  const receiving = new Set((recv.links || []).flatMap((l) => (l.buckets || []).map((b) => b.bucket)));
+  const names = data.buckets.map((b) => b.name).filter((n) => !receiving.has(n));
+  if (!names.length) { toast(t("topo.conn.noBuckets"), true); return; }
+  const list = checklist(names, names, t("pair.buckets"));
+  const future = h("input", { type: "checkbox", checked: true });
+  const deletes = h("input", { type: "checkbox" });
+  const body = h("div", {},
+    h("p", {}, h("strong", {}, t("pair.dest", { name: x.name })), " ", h("span", { class: "muted mono" }, topoHostPort(x.url) + (x.version ? " · " + x.version : ""))),
+    field(t("pair.buckets"), list),
+    h("label", { class: "check" }, future, h("span", {}, t("pair.future"))),
+    h("label", { class: "check" }, deletes, h("span", {}, t("pair.deletes"))),
+    h("p", { class: "hint" }, t("pair.deletesHint")),
+    h("p", { class: "notice" }, t("pair.versioning")));
+  let req = null, timer = 0;
+  const dlg = modal(t("topo.conn.title", { name: x.name }), body, t("topo.conn.connect"), async () => {
+    if (req) return true;
+    const chosen = list.values();
+    if (!chosen.length) throw new Error(t("pair.noneChosen"));
+    try {
+      req = await adm("POST", "/backup/links/request", { address: x.url, buckets: chosen, future: future.checked, deletes: deletes.checked });
+    } catch (e) { throw pairErr(e); }
+    const status = h("p", { class: "notice" }, t("topo.conn.waiting", { name: req.peer }));
+    const closeOk = h("p", { class: "hint" }, t("topo.conn.closeOk"));
+    body.replaceChildren(
+      h("p", {}, t("topo.conn.compare", { name: req.peer })),
+      h("p", { class: "pair-no big" }, req.number),
+      x.console ? h("p", {}, h("a", { href: x.console, target: "_blank", rel: "noopener" }, t("topo.map.openConsole"))) : "",
+      status, closeOk);
+    const submit = dlg.querySelector("button[type=submit]");
+    submit.hidden = true;
+    submit.previousElementSibling.textContent = t("close");
+    const poll = async () => {
+      if (!dlg.isConnected) return;
+      try {
+        const o = ((await adm("GET", "/backup/links/requests")).requests || []).find((r) => r.id === req.id);
+        if (o && o.state !== "waiting") {
+          status.textContent = t("topo.req.state." + o.state) + (o.lastError ? " — " + pairWhy(o.lastError) : "");
+          status.className = o.state === "done" ? "notice ok" : o.state === "linking" ? "notice" : "error";
+          if (o.state !== "linking") { closeOk.hidden = true; return; }
+        }
+      } catch (e) { /* try again */ }
+      timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 1500);
+    return false;
+  }, { wide: true });
+  dlg.addEventListener("close", () => { clearTimeout(timer); render(); });
+}
+
+// approveDialog shows a request to send backups here with its number.
+function approveDialog(r) {
+  const dlg = modal(t("topo.appr.title"), [
+    h("p", {}, t("topo.appr.who", { name: r.name, from: r.from })),
+    h("p", { class: "pair-no big" }, r.number),
+    h("p", {}, t("topo.appr.compare")),
+    h("p", { class: "hint" }, t("topo.appr.what")),
+    h("div", { class: "row" }, h("button", { type: "button", class: "danger", onclick: async () => {
+      try { await adm("DELETE", "/backup/requests/" + enc(r.id)); toast(t("topo.appr.declined")); dlg.close(); } catch (e) { showErr(e); }
+    } }, t("topo.appr.decline")))], t("topo.appr.approve"), async () => {
+    await adm("POST", "/backup/requests/" + enc(r.id) + "/approve");
+    toast(t("topo.appr.approved", { name: r.name }));
+  });
+  dlg.addEventListener("close", () => render());
+}
+
+// addressDialog asks for the address of a server the network did not show.
+function addressDialog() {
+  const address = h("input", { type: "text", required: true, autocomplete: "off", spellcheck: "false", placeholder: "http://192.168.1.20:9000" });
+  modal(t("topo.map.byAddress"), [h("p", {}, t("topo.addr.desc")), field(t("pair.address"), address, t("pair.addressHint"))], t("pair.next"), async () => {
+    const v = address.value.trim();
+    if (!v) return false;
+    setTimeout(() => connectDialog({ key: "addr", name: topoHostPort(v), kind: "pinion", url: v }), 0);
+  });
+}
+
 async function viewTopology(main) {
   const wrap = h("div");
-  main.append(pageHead(t("topo.title"), t("topo.lead"), btn("refresh", t("refresh"), { class: "ghost", onclick: () => load(true).catch(showErr) })), wrap);
-  let tp, drawn = "";
+  const rescan = btn("refresh", t("topo.map.rescan"), { class: "ghost", onclick: () => load(true, true).catch(showErr) });
+  main.append(pageHead(t("topo.title"), t("topo.map.lead"), rescan,
+    btn("plus", t("topo.map.byAddress"), { class: "ghost", onclick: addressDialog })), wrap);
+  const m = { tp: null, near: { servers: [], enabled: true }, inReq: [], out: [], links: [], recv: [] };
+  let drawn = "", nearAt = 0;
   const draw = () => {
-    const peer = tp.peers.find((p) => p.id === topoSelected);
-    if (!peer) topoSelected = "self";
-    // Drawing again keeps the place of the keyboard.
-    const active = document.activeElement && wrap.contains(document.activeElement) ? document.activeElement.getAttribute("data-topo") : null;
-    const select = (id) => { topoSelected = id; draw(); const el = wrap.querySelector(".topo-detail"); if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
-    const pick = (id, label) => h("button", { type: "button", class: "ghost topo-pick", "data-topo": "row-" + id, "aria-pressed": String(id === topoSelected) }, label);
-    const row = (id, kind, name, roles, endpoint, version, state, text) => h("tr", { class: "topo-pickrow" + (id === topoSelected ? " selected" : ""), onclick: () => select(id) },
-      h("td", {}, pick(id, [icon(topoKindIcon(kind)), name])), h("td", {}, roles), h("td", { class: "mono break topo-ep" }, endpoint),
-      h("td", { class: "hide-sm nowrap" }, version), h("td", {}, topoBadge(state, text)));
-    const s = tp.self;
-    wrap.replaceChildren(
+    const nodes = topoNodes(m);
+    const sel = nodes.find((x) => x.key === topoSelected);
+    if (!sel && !(m.tp.peers || []).some((p) => p.id === topoSelected)) topoSelected = "self";
+    const active = document.activeElement && wrap.contains(document.activeElement) ? document.activeElement.getAttribute("data-node") : null;
+    const pick = (x) => { topoSelected = x.key; draw(); const el = wrap.querySelector(".topo-card"); if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+    const select = (id) => { topoSelected = id; draw(); };
+    const s = m.tp.self;
+    const peerSel = m.tp.peers.find((p) => p.id === topoSelected) || (sel && sel.peers[0]);
+    const fold = h("details", { class: "panel topo-fold", id: "topo-fold", ontoggle: (ev) => { topoFoldOpen = ev.target.open; } },
+      h("summary", {}, h("strong", {}, t("topo.fold")), " ", h("span", { class: "muted small" }, t("topo.fold.desc"))),
       s.nodes > 1 ? h("p", { class: "notice" }, t("topo.clusterNote", { n: s.nodes })) : "",
-      topoSummary(tp),
-      h("section", { class: "panel" }, h("h2", {}, t("topo.diagram")), topoDiagram(tp, select),
-        tp.peers.length ? "" : h("p", { class: "muted" }, t("topo.diagram.empty"), " ", h("a", { href: "#/protection" }, t("topo.diagram.setup")))),
-      peer ? topoPeerPanel(tp, peer) : topoSelfPanel(tp),
+      topoSummary(m.tp),
+      peerSel ? topoPeerPanel(m.tp, peerSel) : topoSelfPanel(m.tp),
       h("section", { class: "panel flush", id: "topo-list" }, h("h2", { class: "pad" }, t("topo.list")), h("table", {},
         h("thead", {}, h("tr", {}, h("th", {}, t("topo.col.server")), h("th", {}, t("topo.col.role")), h("th", {}, topoTerm("endpoint")),
           h("th", { class: "hide-sm" }, t("about.version")), h("th", {}, t("col.state")))),
-        h("tbody", {}, row("self", "pinion", s.name, h("span", { class: "badge on" }, t("topo.role.self")), (topoInner(s) ? s.endpoints.console : (s.endpoints || {}).s3 || [])[0] || "", s.version || "?", "ok", t("topo.state.up")),
-          tp.peers.map((p) => row(p.id, p.kind, p.name, topoRoles(p), (p.endpoints || [])[0] || p.from || "", topoNA(), p.state, topoPeerText(p)))))),
-      topoChecks(tp), topoLegend());
-    if (active) { const el = wrap.querySelector('[data-topo="' + active + '"]'); if (el) el.focus({ preventScroll: true }); }
+        h("tbody", {}, m.tp.peers.map((p) => h("tr", { class: "topo-pickrow" + (p.id === topoSelected ? " selected" : ""), onclick: () => select(p.id) },
+          h("td", {}, h("button", { type: "button", class: "ghost topo-pick", "aria-pressed": String(p.id === topoSelected) }, icon(topoKindIcon(p.kind)), p.name)),
+          h("td", {}, topoRoles(p)), h("td", { class: "mono break topo-ep" }, (p.endpoints || [])[0] || p.from || ""),
+          h("td", { class: "hide-sm nowrap" }, topoNA()), h("td", {}, topoBadge(p.state, topoPeerText(p)))))))),
+      topoChecks(m.tp), topoLegend());
+    fold.open = topoFoldOpen;
+    const waiting = m.inReq.filter((r) => !r.approved);
+    wrap.replaceChildren(
+      ...waiting.map((r) => h("div", { class: "notice topo-ask", role: "status" }, icon("download"),
+        h("span", {}, t("topo.appr.banner", { name: r.name, from: r.from })), h("button", { onclick: () => approveDialog(r) }, t("topo.appr.check")))),
+      h("section", { class: "panel topo-mapwrap" },
+        topoMap(m, nodes, pick, connectDialog),
+        h("p", { class: "muted small topo-maphint" }, m.near.enabled === false ? t("topo.map.discoveryOff") : nodes.length ? t("topo.map.dragHint") : t("topo.map.empty"))),
+      topoCard(m, sel || null, connectDialog),
+      fold);
+    if (active) { const el = wrap.querySelector('[data-node="' + active + '"]'); if (el) el.focus({ preventScroll: true }); }
   };
-  const load = async (loud) => {
+  const load = async (loud, scan) => {
     try {
-      const next = await adm("GET", "/topology");
-      const same = JSON.stringify({ ...next, generated: "" });
+      const reqs = [adm("GET", "/topology"), adm("GET", "/backup/requests"), adm("GET", "/backup/links/requests"), adm("GET", "/backup/links"), adm("GET", "/backup/receive")];
+      if (scan || (nearAt && Date.now() - nearAt > 30000)) reqs.push(adm("GET", "/backup/nearby"));
+      const [tpv, inq, outq, links, recv, near] = await Promise.all(reqs);
+      if (near) { m.near = near; nearAt = Date.now(); }
+      const next = { tp: { ...tpv, generated: "" }, inq, outq, links, recv, near: m.near };
+      const same = JSON.stringify(next);
       if (same === drawn && !loud) return;
-      tp = topoLocal(next); tp.peers = tp.peers || []; drawn = same;
+      drawn = same;
+      m.tp = topoLocal(tpv); m.tp.peers = m.tp.peers || [];
+      m.inReq = inq.requests || []; m.out = outq.requests || []; m.links = links.links || []; m.recv = recv.links || [];
+      const c = $("#topology-count"), n = m.inReq.filter((r) => !r.approved).length;
+      if (c) { c.textContent = String(n); c.hidden = n === 0; }
       draw();
-    } catch (e) { if (loud || !tp) throw e; /* keep the last state */ }
+    } catch (e) { if (loud || !m.tp) throw e; /* keep the last state */ }
   };
-  await load(true);
-  // Follow the queues while the page is open.
+  // Draw what this server knows at once; the servers on the network follow
+  // (the scan listens for 1.5 s).
+  await load(true, false);
+  load(false, true).catch(() => {});
+  // Follow the queues and the requests while the page is open.
   const refresh = async () => {
     if (!wrap.isConnected) return;
-    if (!document.querySelector("dialog[open]") && !wrap.querySelector("details[open]") && !String(getSelection())) await load(false);
-    setTimeout(refresh, 10000);
+    if (!document.querySelector("dialog[open]") && !wrap.querySelector(".topo-fold details[open], .topo-map.dragging") && !String(getSelection())) await load(false, false);
+    setTimeout(refresh, 5000);
   };
-  setTimeout(refresh, 10000);
+  setTimeout(refresh, 5000);
 }
 
 async function viewApprovals(main, all) {
@@ -3116,6 +3470,11 @@ function chrome(hash) {
   $("#scrim").hidden = true;
   closeMenu();
   if (me && me.admin) {
+    adm("GET", "/backup/requests").then((d) => {
+      const n = (d.requests || []).filter((r) => !r.approved).length;
+      const c = $("#topology-count");
+      if (c) { c.textContent = String(n); c.hidden = n === 0; }
+    }).catch(() => {});
     api("GET", "/approvals?status=pending").then((d) => {
       const n = (d.approvals || []).length;
       const c = $("#approvals-count");

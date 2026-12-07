@@ -48,6 +48,12 @@ type backupService struct {
 	codes pairing.Codes
 	recv  *sealedDoc // []receiveLink
 	links *sealedDoc // []sendLink
+	reqs  *sealedDoc // []incomingRequest
+	// reqMu serializes the changes of the requests.
+	reqMu sync.Mutex
+	rs    requestState
+	// scanAlso lists more addresses Nearby asks (tests).
+	scanAlso []*net.UDPAddr
 	// mu serializes the changes of links.
 	mu sync.Mutex
 	// seen holds when each link user last wrote a replica here.
@@ -75,7 +81,8 @@ func newBackupService(in *Instance, cl *cluster, key rootSealer, roots []string)
 		return d
 	}
 	b := &backupService{in: in, recv: doc("backup/receive", "backup-receive.json"), links: doc("backup/links", "backup-links.json"),
-		pending: map[string]string{}, pairPort: in.cfg.PairingPort}
+		reqs: doc("backup/requests", "backup-requests.json"), pending: map[string]string{}, pairPort: in.cfg.PairingPort,
+		rs: requestState{declined: map[string]time.Time{}, nonces: map[string]map[string]bool{}, out: map[string]*outgoingRequest{}}}
 	if len(in.cfg.TLSCert) > 0 {
 		b.fp = discover.Fingerprint(in.cfg.TLSCert)
 	}
@@ -237,10 +244,12 @@ func (b *backupService) iamChange(ctx context.Context, f func() error) error {
 
 // receiveLink is a server that sends its backups here.
 type receiveLink struct {
-	ID        string `json:"id"`
-	Source    string `json:"source"`
-	From      string `json:"from,omitempty"` // address it paired from
-	AccessKey string `json:"accessKey"`
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	From   string `json:"from,omitempty"` // address it paired from
+	// Deployment identifies the sender (when it said).
+	Deployment string `json:"deployment,omitempty"`
+	AccessKey  string `json:"accessKey"`
 	// Buckets maps each bucket of the sender to the bucket here.
 	Buckets map[string]string `json:"buckets"`
 	Deletes bool              `json:"deletes,omitempty"`
@@ -362,16 +371,17 @@ func checkBuckets(buckets []string) error {
 	return nil
 }
 
-// accept creates a link for the sender: buckets, policy and user.
-func (b *backupService) accept(ctx context.Context, k pairing.Keys, req pairing.AcceptRequest, from string) (pairing.AcceptReply, error) {
+// accept creates a link for the sender: buckets, policy and user. valid
+// tells whether the code or the request is still good (another request may
+// have used it up meanwhile); used uses it up once the link exists.
+func (b *backupService) accept(ctx context.Context, k pairing.Keys, req pairing.AcceptRequest, from string, valid func() error, used func()) (pairing.AcceptReply, error) {
 	if err := checkBuckets(req.Buckets); err != nil {
 		return pairing.AcceptReply{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Another request may have used the code up meanwhile.
-	if _, cur, _, ok := b.codes.Current(); !ok || cur.ID != k.ID {
-		return pairing.AcceptReply{}, pairing.ErrNoCode
+	if err := valid(); err != nil {
+		return pairing.AcceptReply{}, err
 	}
 	links, err := b.receiveLinks()
 	if err != nil {
@@ -381,7 +391,7 @@ func (b *backupService) accept(ctx context.Context, k pairing.Keys, req pairing.
 	if err != nil {
 		return pairing.AcceptReply{}, err
 	}
-	l := receiveLink{ID: newLinkID(), Source: req.Source, From: from, AccessKey: iam.RandomAccessKey(),
+	l := receiveLink{ID: newLinkID(), Source: req.Source, From: from, Deployment: req.Deployment, AccessKey: iam.RandomAccessKey(),
 		Buckets: map[string]string{}, Deletes: req.Deletes, Created: time.Now().UTC()}
 	for _, src := range req.Buckets {
 		if _, ok := l.Buckets[src]; ok {
@@ -409,7 +419,7 @@ func (b *backupService) accept(ctx context.Context, k pairing.Keys, req pairing.
 	if err := b.recv.save(ctx, append(links, l)); err != nil {
 		return pairing.AcceptReply{}, err
 	}
-	b.codes.Consume(k)
+	used()
 	b.log().Info("receiving backups", "from", req.Source, "address", from, "buckets", len(l.Buckets))
 	return pairing.AcceptReply{Link: l.ID, Name: b.in.name(), AccessKey: l.AccessKey, SecretKey: secret,
 		Region: b.region(), FP: b.fp, Buckets: l.Buckets}, nil
@@ -553,7 +563,7 @@ func (b *backupService) replicaSeen(ak string) { b.seen.Store(ak, time.Now().UTC
 // NewCode shows a new receiving code.
 func (b *backupService) NewCode(context.Context) (any, error) {
 	code, expires := b.codes.New()
-	b.respond()
+	b.respond(b.base())
 	return b.codeView(code, expires), nil
 }
 
@@ -588,26 +598,44 @@ func (b *backupService) codeView(code string, expires time.Time) codeView {
 	return v
 }
 
-// respond answers on the network for the receiving code while there is one.
-func (b *backupService) respond() {
+// base is the context of the server's background work.
+func (b *backupService) base() context.Context {
+	b.in.topoMu.Lock()
+	defer b.in.topoMu.Unlock()
+	if b.in.runCtx != nil {
+		return b.in.runCtx
+	}
+	return context.Background()
+}
+
+// discovery tells whether this server answers who is on the network (the
+// Topology map of other servers).
+func (b *backupService) discovery() bool { return b.pairPort >= 0 && !b.in.cfg.NoLANDiscovery }
+
+// respond answers on the network: always when discovery is on, else for the
+// receiving code while there is one.
+func (b *backupService) respond(base context.Context) {
 	if b.pairPort < 0 || !b.responding.CompareAndSwap(false, true) {
 		return
 	}
-	base := b.in.runCtx
-	if base == nil {
-		base = context.Background()
-	}
 	ctx, cancel := context.WithCancel(base)
-	go func() {
-		defer b.responding.Store(false)
-		defer cancel()
-		go pairing.Respond(ctx, b.pairPort, func() string {
+	r := pairing.Responder{
+		ID: func() string {
 			_, k, _, ok := b.codes.Current()
 			if !ok {
 				return ""
 			}
 			return k.ID
-		}, func() string { return b.scheme() + "://" + net.JoinHostPort("0.0.0.0", b.port) }, b.log())
+		},
+		URL: func() string { return b.scheme() + "://" + net.JoinHostPort("0.0.0.0", b.port) },
+	}
+	if b.discovery() {
+		r.Here = b.here
+	}
+	go func() {
+		defer b.responding.Store(false)
+		defer cancel()
+		go pairing.Respond(ctx, b.pairPort, r, b.log())
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
 		for {
@@ -616,7 +644,7 @@ func (b *backupService) respond() {
 				return
 			case <-t.C:
 			}
-			if _, _, _, ok := b.codes.Current(); !ok {
+			if _, _, _, ok := b.codes.Current(); !ok && !b.discovery() {
 				return
 			}
 		}
@@ -694,12 +722,38 @@ func (b *backupService) ServePairing(w http.ResponseWriter, r *http.Request, acc
 			fail(http.StatusBadRequest, err)
 		}
 	}
+	failCode := func(status int, code string, err error) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": code})
+	}
 	ctx := r.Context()
 	switch {
+	case accessKey == "" && r.Method == http.MethodPost && r.URL.Path == pairing.PathRequest:
+		var start pairing.RequestStart
+		if err := decodeLimited(body, 1<<12, &start); err != nil {
+			fail(http.StatusBadRequest, errors.New("malformed request"))
+			return
+		}
+		from, _, _ := net.SplitHostPort(r.RemoteAddr)
+		rep, err := b.openRequest(ctx, start, from)
+		if err != nil {
+			var be *backupError
+			if errors.As(err, &be) {
+				failCode(be.status, be.code, be)
+				return
+			}
+			fail(http.StatusInternalServerError, err)
+			return
+		}
+		ok(rep)
 	case accessKey == "" && r.Method == http.MethodPost && (r.URL.Path == pairing.PathHello || r.URL.Path == pairing.PathAccept):
 		var env pairing.Envelope
 		if err := json.NewDecoder(io.LimitReader(body, 1<<16)).Decode(&env); err != nil {
 			fail(http.StatusBadRequest, errors.New("malformed pairing message"))
+			return
+		}
+		if b.servePairingRequest(w, r, env, failCode, ok) {
 			return
 		}
 		if r.URL.Path == pairing.PathHello {
@@ -708,7 +762,7 @@ func (b *backupService) ServePairing(w http.ResponseWriter, r *http.Request, acc
 				codeErr(err)
 				return
 			}
-			out, err := pairing.SealHelloReply(k, req, pairing.HelloReply{Name: b.in.name(), Version: version.Version, FP: b.fp})
+			out, err := pairing.SealHelloReply(k, req, pairing.HelloReply{Name: b.in.name(), Version: version.Version, FP: b.fp, Deployment: b.deployment()})
 			if err != nil {
 				fail(http.StatusInternalServerError, err)
 				return
@@ -722,7 +776,12 @@ func (b *backupService) ServePairing(w http.ResponseWriter, r *http.Request, acc
 			return
 		}
 		from, _, _ := net.SplitHostPort(r.RemoteAddr)
-		rep, err := b.accept(ctx, k, req, from)
+		rep, err := b.accept(ctx, k, req, from, func() error {
+			if _, cur, _, ok := b.codes.Current(); !ok || cur.ID != k.ID {
+				return pairing.ErrNoCode
+			}
+			return nil
+		}, func() { b.codes.Consume(k) })
 		if err != nil {
 			b.log().Warn("could not set up receiving backups", "from", req.Source, "err", err)
 			codeErr(err)
@@ -770,13 +829,15 @@ func (b *backupService) ServePairing(w http.ResponseWriter, r *http.Request, acc
 
 // sendLink is a server this one sends backups to.
 type sendLink struct {
-	ID        string `json:"id"`
-	Peer      string `json:"peer"`
-	Endpoint  string `json:"endpoint"`
-	FP        string `json:"fp,omitempty"`
-	Region    string `json:"region"`
-	AccessKey string `json:"accessKey"`
-	SecretKey string `json:"secretKey"`
+	ID       string `json:"id"`
+	Peer     string `json:"peer"`
+	Endpoint string `json:"endpoint"`
+	// Deployment identifies the receiver (when it said).
+	Deployment string `json:"deployment,omitempty"`
+	FP         string `json:"fp,omitempty"`
+	Region     string `json:"region"`
+	AccessKey  string `json:"accessKey"`
+	SecretKey  string `json:"secretKey"`
 	// Buckets maps each bucket here to its bucket on the peer.
 	Buckets map[string]string `json:"buckets"`
 	// Skip lists the buckets left out when the link was made: Future does
@@ -938,28 +999,30 @@ func (b *backupService) Link(ctx context.Context, in admin.BackupLink) (any, err
 	if err != nil {
 		return nil, err
 	}
-	if err := checkBuckets(in.Buckets); err != nil {
-		return nil, backupErr(http.StatusBadRequest, "BadInput", "%v", err)
-	}
-	local, err := b.localBuckets(ctx)
+	local, err := b.checkLocal(ctx, in.Buckets)
 	if err != nil {
 		return nil, err
-	}
-	for _, bk := range in.Buckets {
-		if !slices.Contains(local, bk) {
-			return nil, backupErr(http.StatusBadRequest, "BadInput", "there is no bucket %s to send here", bk)
-		}
 	}
 	p, err := b.findPeer(ctx, addr, k)
 	if err != nil {
 		return nil, err
 	}
-	rep, err := pairing.Accept(ctx, p, k, pairing.AcceptRequest{Source: b.in.name(), Buckets: in.Buckets, Deletes: in.Deletes})
+	l, err := b.finishLink(ctx, p, k, in.Buckets, in.Future, in.Deletes, local)
 	if err != nil {
-		return nil, peerError(err)
+		return nil, err
 	}
-	l := sendLink{ID: rep.Link, Peer: rep.Name, Endpoint: p.URL, FP: p.Pin, Region: rep.Region, AccessKey: rep.AccessKey,
-		SecretKey: rep.SecretKey, Buckets: rep.Buckets, Future: in.Future, Deletes: in.Deletes, Created: time.Now().UTC()}
+	return b.linkView(ctx, l), nil
+}
+
+// finishLink asks the receiver p to take the buckets, records the link and
+// sets each bucket up.
+func (b *backupService) finishLink(ctx context.Context, p pairing.Peer, k pairing.Keys, buckets []string, future, deletes bool, local []string) (sendLink, error) {
+	rep, err := pairing.Accept(ctx, p, k, pairing.AcceptRequest{Source: b.in.name(), Deployment: b.deployment(), Buckets: buckets, Deletes: deletes})
+	if err != nil {
+		return sendLink{}, peerError(err)
+	}
+	l := sendLink{ID: rep.Link, Peer: rep.Name, Endpoint: p.URL, Deployment: p.Hello.Deployment, FP: p.Pin, Region: rep.Region, AccessKey: rep.AccessKey,
+		SecretKey: rep.SecretKey, Buckets: rep.Buckets, Future: future, Deletes: deletes, Created: time.Now().UTC()}
 	for _, bk := range local {
 		if _, ok := l.Buckets[bk]; !ok {
 			l.Skip = append(l.Skip, bk)
@@ -972,13 +1035,13 @@ func (b *backupService) Link(ctx context.Context, in admin.BackupLink) (any, err
 	}
 	b.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return sendLink{}, err
 	}
 	b.log().Info("sending backups", "to", l.Peer, "endpoint", l.Endpoint, "buckets", len(l.Buckets))
 	for _, src := range slices.Sorted(mapKeys(l.Buckets)) {
 		b.setup(ctx, l, src)
 	}
-	return b.linkView(ctx, l), nil
+	return l, nil
 }
 
 func mapKeys(m map[string]string) func(func(string) bool) {
