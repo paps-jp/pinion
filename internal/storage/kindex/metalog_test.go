@@ -498,6 +498,10 @@ func TestMetaLogReplayThenFlush(t *testing.T) {
 	}
 	x.closeWALForTest()
 	s.crash()
+	replayed, err := walSegments(dir)
+	if err != nil || len(replayed) == 0 {
+		t.Fatalf("no segments to replay: %v %v", replayed, err)
+	}
 	y, err := Open(dir, o)
 	if err != nil {
 		t.Fatal(err)
@@ -506,10 +510,23 @@ func TestMetaLogReplayThenFlush(t *testing.T) {
 	for i := 0; i < 35; i++ {
 		put(y, fmt.Sprintf("b%02d", i), "2")
 	}
-	y.closeWALForTest() // waits for the flushes
+	// The first flush deletes the replayed segments once a sync made the
+	// replayed metadata durable. Wait for it: closing gives up on a sync
+	// still running (and keeps the segments), which on a slow machine can
+	// be every flush's.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if _, err := os.Stat(walPath(dir, replayed[0])); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the flushes kept the replayed segments")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if s.syncCount() == 0 {
 		t.Fatal("the flushes deleted replayed segments without a sync")
 	}
+	y.closeWALForTest()
 	s.crash()
 	z, err := Open(dir, o)
 	if err != nil {
