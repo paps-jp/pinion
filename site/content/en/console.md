@@ -191,11 +191,11 @@ On multi-drive servers the page also shows each drive's state and free space, an
 
 Administrators only. The page is a map: this server in the middle, and around it the Pinion servers on the same network, the servers of **Backups between servers** and the replication destinations registered by hand.
 
-- **Boxes.** A dashed box is a Pinion found on the network that is not linked. A grey box is an S3-compatible server registered by hand. Each box gives the name, the version and, for a cluster, the number of servers. **Look again** asks the network again; **Add by address** adds a server the network does not show.
+- **Boxes.** A dashed box is a Pinion found on the network that is not linked. A grey box is an S3-compatible server registered by hand. Each box gives the name and one word of state; select it for the rest (address, version, buckets). The page asks the network when it opens and every 30 seconds. **Add a server** adds one the network does not show.
 - **Wires.** A wire is a backup; data flows the way the arrow points. Its color gives the state (green, amber, red; grey when it cannot be checked), and the box says the same in words. A wire that is sending moves. A dotted wire is a request waiting for approval, with its number.
 - **Drag to link.** Drag from **This server** to a Pinion box to send backups there. The other server's administrator compares a number and approves (see [Replication](/replication/#draw-a-wire-on-topology)). With a keyboard or a touch screen, select the box and press **Send backups here**.
 - **Requests.** A request from another server to send its backups here shows at the top of the page, and as a count next to **Topology** in the side bar. **Review** shows its number with **Approve** and **Decline**.
-- **Card.** Select a box or a wire: the state of each bucket in one sentence, with **Add buckets**, **Stop** and **Open its Console**.
+- **Card.** Select a box (select it again to close the card): the state of each bucket in one sentence, with **Add buckets**, **Stop** and **Open its Console**.
 
 **More details** (folded at first) holds the earlier views:
 

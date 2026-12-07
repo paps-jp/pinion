@@ -15,7 +15,7 @@ Between two Pinion servers, the Console sets up replication for you. You don't c
 ### Draw a wire on Topology
 
 1. On the server whose buckets are backed up, open **Topology**. This server is in the middle. The Pinion servers on the same network are around it, in dashed boxes.
-   - A server on another network is not found. Press **Add by address** and enter its address, such as `10.10.60.16:9000`.
+   - A server on another network is not found. Press **Add a server** and enter its address, such as `10.10.60.16:9000`.
 2. Drag from **This server** to the other server. With a keyboard or a touch screen, select the other server and press **Send backups here**.
 3. Choose:
    - The buckets to send. All are chosen at first.
@@ -25,7 +25,7 @@ Between two Pinion servers, the Console sets up replication for you. You don't c
 5. The other server's Console shows the request at the top of **Topology**, and a count next to **Topology** in the side bar. Its administrator presses **Review**. If the number is the same, they press **Approve**. If it differs, they press **Decline**.
 6. The wire turns solid and the backup starts. You may close the dialog while you wait: this server keeps waiting for up to 10 minutes.
 
-Select a box or a wire to see each bucket: up to date, copying, or the reason it cannot send. From there you can add buckets, stop the backup, or open the other server's Console.
+Select the other server's box to see each bucket: up to date, copying, or the reason it cannot send. From there you can add buckets, stop the backup, or open the other server's Console.
 
 The CLI does the same:
 
