@@ -36,6 +36,8 @@
 | `PINION_SCANNER_INTERVAL` | | Lifecycle scan period (Go duration, default `1h`). |
 | `PINION_REPLICATION_WORKERS` | | Senders per replication target, 1 to 256 (default `16`). Versions of one key always use the same sender, so they arrive in order. Raise it when `pinion replicate status` shows the queue growing. |
 | `PINION_REPLICATION_QUEUE_LIMIT` | | Most replications kept queued per target (default `1000000`). Beyond it new versions stay `PENDING` and are replicated by `pinion replicate resync`. |
+| `PINION_SERVER_NAME` | | The name the server gives itself on the Console's Topology page and to the servers it pairs with for backups (at most 63 characters; default: the host name). Set it in a container, where the host name is the id the runtime gave the container (or start the container with `--hostname`). |
+| `PINION_SERVER_URL` | | The S3 endpoint other machines reach the server by (`http://HOST[:PORT]` or `https://HOST[:PORT]`), shown on the Topology page instead of the listen addresses. Set it in a container, which only knows its inner addresses, or behind a reverse proxy. It is only shown: it changes neither what the server listens on nor the URLs it signs. |
 | `PINION_CORS_ALLOW_ALL` | | `1` answers every cross-origin request (development only). |
 | `PINION_PROMETHEUS_TOKEN` | | Bearer token required by the metrics endpoints. |
 | `PINION_PROMETHEUS_AUTH_TYPE` | `MINIO_PROMETHEUS_AUTH_TYPE` | `public` disables metrics authentication. |

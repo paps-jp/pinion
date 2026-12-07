@@ -68,6 +68,14 @@ type Config struct {
 	// Address is the S3 listen address (host:port) of this node; it
 	// identifies the node's own endpoints in a distributed pool.
 	Address string
+	// ServerName is the name this server gives itself on the Topology page
+	// and to the servers it pairs with for backups ("": the host name). A
+	// container's host name is the id the runtime gave it.
+	ServerName string
+	// ServerURL is the S3 endpoint other machines reach this server by; the
+	// Topology page shows it ("": the listen addresses). A container sees
+	// only its inner addresses, not the ones the runtime publishes.
+	ServerURL string
 	// TLSCert is the certificate the S3 port presents (DER; nil: plain
 	// HTTP). A backup pairing states its fingerprint, which the sending
 	// server pins.

@@ -198,6 +198,8 @@ Administrators only. The page shows this server and the servers it replicates wi
 
 A destination registered by hand is shown as an S3-compatible server even when it is a Pinion. Settings are changed on the Protection page; this page only reads (`GET /pinion/admin/v1/topology`, permission `admin:Topology`).
 
+A server in a container knows neither the name of its host nor the addresses the container publishes. Without settings the page shows the address the browser used: as the name when the host name is a container id, and as the Console endpoint. The S3 addresses are marked as those inside the container. `PINION_SERVER_NAME` and `PINION_SERVER_URL` set the name and the S3 endpoint to show. Several rules that send a bucket to the same target are shown as one row, with their number.
+
 ## Cluster
 
 Administrators only. The page shows how the server stores its data and runs the maintenance jobs:

@@ -318,7 +318,9 @@ const I18N = {
     "topo.flow.pair": "バケット → ターゲットのバケット", "topo.flow.pairIn": "レプリケーション元のバケット → バケット",
     "topo.flow.retrying": "再試行待ち", "topo.flow.failed": "失敗", "topo.flow.completed": "完了", "topo.flow.sendTime": "送信時間",
     "topo.flow.workers": "ワーカー数", "topo.flow.deletes": "削除マーカーの複製",
-    "topo.flow.shared": "同じターゲットを複数のレプリケーションルールが使っています。キューと失敗の数は、それらのルールの合計です。",
+    "topo.flow.shared": "同じターゲットを複数のバケットのレプリケーションルールが使っています。キューと失敗の数は、それらのバケットの合計です。",
+    "topo.flow.rules": "このターゲットへのレプリケーションルールが {n} 本あります（1 つにまとめて表示しています）",
+    "topo.ep.container": "コンテナの中のアドレスです。ほかのマシンから接続するアドレスは、コンテナの公開ポートの設定で決まります。PINION_SERVER_URL を設定すると、そのアドレスをここに表示します。",
     "topo.resync.line": "{s}（{n} 個のキーを確認、{q} 個のバージョンをキューに追加）", "topo.resync.stop": "再同期を止める",
     "topo.resync.confirmStop": "{b} の再同期 (resync) を止めますか？止めたあとに続きから再開することはできません。",
     "topo.bucket.lifecycle": "ライフサイクル", "topo.bucket.text": "全文検索", "topo.bucket.receiving": "受信", "topo.bucket.replicated": "送信",
@@ -687,7 +689,9 @@ const I18N = {
     "topo.flow.pair": "Bucket → target bucket", "topo.flow.pairIn": "Source bucket → bucket",
     "topo.flow.retrying": "Waiting to retry", "topo.flow.failed": "Failed", "topo.flow.completed": "Done", "topo.flow.sendTime": "Send time",
     "topo.flow.workers": "Workers", "topo.flow.deletes": "Delete markers replicated",
-    "topo.flow.shared": "More than one replication rule uses the same target. The queue and failure counts are the totals of those rules.",
+    "topo.flow.shared": "Replication rules of more than one bucket use the same target. The queue and failure counts are the totals of those buckets.",
+    "topo.flow.rules": "{n} replication rules send this bucket to this target (shown as one)",
+    "topo.ep.container": "These are the addresses inside the container. The address other machines connect to depends on the ports the container publishes. Set PINION_SERVER_URL to show that address here.",
     "topo.resync.line": "{s} ({n} key(s) looked at, {q} version(s) queued)", "topo.resync.stop": "Stop the resync",
     "topo.resync.confirmStop": "Stop the resync of {b}? A stopped resync cannot be continued from where it stopped.",
     "topo.bucket.lifecycle": "Lifecycle", "topo.bucket.text": "Full-text search", "topo.bucket.receiving": "Receiving", "topo.bucket.replicated": "Sending",
@@ -2342,6 +2346,7 @@ function topoSendTable(rows, withPeer) {
     h("th", { class: "num hide-sm" }, t("topo.flow.workers")), h("th", { class: "hide-sm" }, t("topo.flow.deletes")), h("th", {}, topoTerm("resync")))),
   h("tbody", {}, rows.map(({ p, f }) => h("tr", {},
     h("td", {}, h("div", { class: "mono break" }, f.sourceBucket ? h("a", { href: "#/bs/" + enc(f.sourceBucket) }, f.sourceBucket) : "—", " → ", f.targetBucket || "—"),
+      f.rules > 1 ? h("div", { class: "muted small" }, t("topo.flow.rules", { n: f.rules })) : "",
       f.lastError && f.retrying ? h("div", { class: "error small" }, f.lastError) : "", f.pending ? h("div", { class: "error small" }, f.pending) : ""),
     withPeer ? h("td", {}, h("span", { class: "name" }, icon(topoKindIcon(p.kind)), p.name)) : "",
     h("td", {}, topoBadge(f.state, topoStateText(f.state, f.reason, f.lagSeconds))),
@@ -2384,6 +2389,24 @@ function topoLockCell(b) {
 }
 function topoKeep(b) { return b.versioning !== "Enabled" ? "—" : b.noncurrentDays ? t("days", { n: b.noncurrentDays }) : t("topo.sum.unlimited"); }
 
+// topoLocal completes what a server in a container cannot know with what the
+// browser used to reach it. The container's host name is the id the runtime
+// gave it (12 hex digits) unless a name was set, and its Console listens on
+// an address inside the container: the page shows the browser's instead.
+function topoLocal(tp) {
+  const s = tp.self || {};
+  if (!s.container) return tp;
+  const loopback = /^(localhost|127\.|\[::1\]$|::1$)/.test(location.hostname);
+  if (!loopback && /^[0-9a-f]{12}$/.test(s.name || "")) s.name = location.hostname;
+  s.endpoints = s.endpoints || {};
+  s.endpoints.console = [location.origin];
+  return tp;
+}
+
+// topoInner tells whether the S3 addresses of this server are those inside a
+// container (no PINION_SERVER_URL): other machines may reach it elsewhere.
+function topoInner(s) { return !!(s.container && !(s.endpoints || {}).configured); }
+
 // topoSelfPanel is the detail panel of this server.
 function topoSelfPanel(tp) {
   const s = tp.self, cap = s.capacity, lag = (tp.checks || []).find((c) => c.id === "lag") || {};
@@ -2410,7 +2433,7 @@ function topoSelfPanel(tp) {
       [t("topo.prot.redundancy"), [h("strong", {}, t("prot.current", { n: level })), " ", t("prot.l" + level), " — ", t("prot.l" + level + ".d")]],
       [t("topo.prot.keys"), topoNA()]])),
     topoSection("network", t("topo.sec.endpoints"), topoKV([
-      ["S3 API", urls(s.endpoints && s.endpoints.s3)], ["Console", urls(s.endpoints && s.endpoints.console)],
+      ["S3 API", [urls(s.endpoints && s.endpoints.s3), topoInner(s) ? h("div", { class: "muted small" }, t("topo.ep.container")) : ""]], ["Console", urls(s.endpoints && s.endpoints.console)],
       ["TLS", s.tls ? h("span", { class: "badge on" }, t("on")) : h("span", { class: "badge warn" }, t("off"))],
       [t("topo.ep.clients"), topoNA()]])),
     topoSection("history", t("topo.sec.events"), h("p", {}, topoNA())),
@@ -2515,7 +2538,7 @@ async function viewTopology(main) {
       h("section", { class: "panel flush", id: "topo-list" }, h("h2", { class: "pad" }, t("topo.list")), h("table", {},
         h("thead", {}, h("tr", {}, h("th", {}, t("topo.col.server")), h("th", {}, t("topo.col.role")), h("th", {}, topoTerm("endpoint")),
           h("th", { class: "hide-sm" }, t("about.version")), h("th", {}, t("col.state")))),
-        h("tbody", {}, row("self", "pinion", s.name, h("span", { class: "badge on" }, t("topo.role.self")), ((s.endpoints || {}).s3 || [])[0] || "", s.version || "?", "ok", t("topo.state.up")),
+        h("tbody", {}, row("self", "pinion", s.name, h("span", { class: "badge on" }, t("topo.role.self")), (topoInner(s) ? s.endpoints.console : (s.endpoints || {}).s3 || [])[0] || "", s.version || "?", "ok", t("topo.state.up")),
           tp.peers.map((p) => row(p.id, p.kind, p.name, topoRoles(p), (p.endpoints || [])[0] || p.from || "", topoNA(), p.state, topoPeerText(p)))))),
       topoChecks(tp), topoLegend());
     if (active) { const el = wrap.querySelector('[data-topo="' + active + '"]'); if (el) el.focus({ preventScroll: true }); }
@@ -2525,7 +2548,7 @@ async function viewTopology(main) {
       const next = await adm("GET", "/topology");
       const same = JSON.stringify({ ...next, generated: "" });
       if (same === drawn && !loud) return;
-      tp = next; tp.peers = tp.peers || []; drawn = same;
+      tp = topoLocal(next); tp.peers = tp.peers || []; drawn = same;
       draw();
     } catch (e) { if (loud || !tp) throw e; /* keep the last state */ }
   };

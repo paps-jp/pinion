@@ -245,11 +245,13 @@
       "Topology": {"type": "object", "properties": {
         "generated": {"type": "string", "format": "date-time"},
         "self": {"type": "object", "description": "This server", "properties": {
-          "name": {"type": "string", "description": "Host name without the domain: the name backup links give to other servers"}, "hostname": {"type": "string"},
+          "name": {"type": "string", "description": "The name set with PINION_SERVER_NAME, else the host name without the domain: the name backup links give to other servers"}, "hostname": {"type": "string"},
+          "container": {"type": "boolean", "description": "The server runs in a container (absent otherwise): without PINION_SERVER_NAME the name is the id the runtime gave the container, and the listen addresses are those inside it"},
           "version": {"type": "string"}, "deploymentId": {"type": "string"},
           "nodes": {"type": "integer", "description": "Nodes of a distributed deployment (absent on one node). The queues and lastReceived are those of the node that answers"},
           "tls": {"type": "boolean"},
-          "endpoints": {"type": "object", "properties": {"s3": {"type": "array", "items": {"type": "string"}}, "console": {"type": "array", "items": {"type": "string"}, "description": "Empty when the Console is off"}}},
+          "endpoints": {"type": "object", "properties": {"s3": {"type": "array", "items": {"type": "string"}, "description": "PINION_SERVER_URL when it is set, else the listen addresses"}, "console": {"type": "array", "items": {"type": "string"}, "description": "Empty when the Console is off"},
+            "configured": {"type": "boolean", "description": "s3 is PINION_SERVER_URL (absent otherwise)"}}},
           "capacity": {"type": ["object", "null"], "description": "Sum over the drives that answer (parity is not taken off); null when they cannot be asked", "properties": {
             "totalBytes": {"type": "integer"}, "freeBytes": {"type": "integer"}, "drives": {"type": "integer"}, "drivesOffline": {"type": "integer"}}},
           "protectionLevel": {"type": "integer", "minimum": 0, "maximum": 4}, "protection": {"type": "string"},
@@ -285,6 +287,7 @@
             "lastError": {"type": "string"}, "lastErrorTime": {"type": "string", "format": "date-time"},
             "pending": {"type": "string", "description": "Why a bucket of a backup link is not set up yet"},
             "resync": {"type": "object", "description": "The last resync of the source bucket, as in GET /replication/targets"},
+            "rules": {"type": "integer", "description": "send: the number of rules that send the source bucket to this target, when there are several (they are one flow)"},
             "sharedTarget": {"type": "boolean", "description": "Several buckets replicate to this target: the counters are those of all of them"},
             "lastReceived": {"type": "string", "format": "date-time", "description": "receive: that of the link (it is not kept for each bucket)"}},
             "description": "queued to lastErrorTime are the counters of the replication target since the server started: present on a send flow whose target is registered, absent on a receive flow"}}}}},

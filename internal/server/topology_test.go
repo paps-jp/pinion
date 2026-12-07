@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/paps-jp/pinion/internal/client"
+	"github.com/paps-jp/pinion/internal/server"
 )
 
 type topoFlowReply struct {
@@ -324,5 +325,94 @@ func TestTopologyAuthorization(t *testing.T) {
 	var ae *client.APIError
 	if !errors.As(err, &ae) || ae.Status != http.StatusNotFound {
 		t.Fatalf("POST /topology: %v", err)
+	}
+}
+
+// Two rules that send a bucket to the same target are one flow, which says
+// how many rules there are.
+func TestTopologyRulesOfOneTarget(t *testing.T) {
+	ctx := context.Background()
+	src, dst := startBackupServer(t, false), startBackupServer(t, false)
+	for _, s := range []struct {
+		c      *client.Client
+		bucket string
+	}{{src.c, "data"}, {dst.c, "copies"}} {
+		if err := s.c.MakeBucket(ctx, s.bucket); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.c.SetVersioning(ctx, s.bucket, "Enabled"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := src.c.Admin(ctx, http.MethodPost, "/replication/targets", nil, map[string]any{
+		"id": "dr", "endpoint": dst.hs.URL, "bucket": "copies", "accessKey": rootUser, "secretKey": rootPass}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rule := func(id string, priority int) string {
+		return `<Rule><ID>` + id + `</ID><Status>Enabled</Status><Priority>` + string(rune('0'+priority)) + `</Priority><Filter></Filter>` +
+			`<DeleteMarkerReplication><Status>Disabled</Status></DeleteMarkerReplication>` +
+			`<Destination><Bucket>arn:pinion:replication::dr:copies</Bucket></Destination></Rule>`
+	}
+	two := `<ReplicationConfiguration>` + rule("first", 1) + rule("second", 2) + `</ReplicationConfiguration>`
+	if err := src.c.PutReplication(ctx, "data", []byte(two)); err != nil {
+		t.Fatal(err)
+	}
+	var tr struct {
+		Peers []struct {
+			Flows []struct {
+				SourceBucket, Rule string
+				Rules              int
+				SharedTarget       bool
+			}
+		}
+	}
+	if err := src.c.Admin(ctx, http.MethodGet, "/topology", nil, nil, &tr); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.Peers) != 1 || len(tr.Peers[0].Flows) != 1 {
+		t.Fatalf("two rules to one target: %+v", tr.Peers)
+	}
+	if f := tr.Peers[0].Flows[0]; f.SourceBucket != "data" || f.Rule != "enabled" || f.Rules != 2 || f.SharedTarget {
+		t.Fatalf("flow: %+v", f)
+	}
+}
+
+// The name and the S3 endpoint a server was given are what the topology
+// shows, and a server in a container says so: its own host name and
+// addresses are those inside the container.
+func TestTopologyNameURLAndContainer(t *testing.T) {
+	type reply struct {
+		Self struct {
+			Name      string
+			Container bool
+			Endpoints struct {
+				S3         []string
+				Configured bool
+			}
+		}
+	}
+	get := func(s *backupServer) reply {
+		t.Helper()
+		var r reply
+		if err := s.c.Admin(context.Background(), http.MethodGet, "/topology", nil, nil, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	defer server.SetInContainer(false)()
+	plain := startBackupServer(t, false)
+	if r := get(plain); r.Self.Name == "" || r.Self.Container || r.Self.Endpoints.Configured || len(r.Self.Endpoints.S3) != 1 || r.Self.Endpoints.S3[0] != plain.hs.URL {
+		t.Fatalf("no settings: %+v", r.Self)
+	}
+	named := startBackupServer(t, false, func(cfg *server.Config) {
+		cfg.ServerName, cfg.ServerURL = "attic", "http://attic.example.com:9000"
+	})
+	server.SetInContainer(true)
+	r := get(named)
+	if r.Self.Name != "attic" || !r.Self.Container || !r.Self.Endpoints.Configured || len(r.Self.Endpoints.S3) != 1 || r.Self.Endpoints.S3[0] != "http://attic.example.com:9000" {
+		t.Fatalf("a name and a URL in a container: %+v", r.Self)
+	}
+	if r := get(plain); !r.Self.Container || r.Self.Endpoints.Configured || r.Self.Endpoints.S3[0] != plain.hs.URL {
+		t.Fatalf("a container without settings: %+v", r.Self)
 	}
 }

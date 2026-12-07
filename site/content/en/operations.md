@@ -497,6 +497,8 @@ Every command also accepts `--output json` (one JSON document per line) and `--i
 | `PINION_SCANNER_INTERVAL` | `1h` | lifecycle scan period |
 | `PINION_REPLICATION_WORKERS` | `16` | senders per replication target (1 to 256); versions of one key always use the same sender |
 | `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | most replications kept queued per target; beyond it new versions stay `PENDING` until `pinion replicate resync` |
+| `PINION_SERVER_NAME` | host name | name the server gives itself on the Topology page and to the servers it pairs with for backups (at most 63 characters). In a container the host name is the container's id: set this, or start the container with `--hostname` |
+| `PINION_SERVER_URL` | listen addresses | S3 endpoint other machines reach the server by (`http://HOST[:PORT]` or `https://HOST[:PORT]`), shown on the Topology page. For containers and reverse proxies; it is only shown and changes nothing the server does |
 | `PINION_PROMETHEUS_TOKEN`, `PINION_PROMETHEUS_AUTH_TYPE` | none | metrics authentication |
 | `PINION_LOG_FORMAT` | text | `json` for JSON logs |
 | `PINION_IDENTITY_OPENID_*` | none | OpenID Connect ([Identity and access](/iam/)) |

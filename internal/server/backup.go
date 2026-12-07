@@ -103,6 +103,15 @@ func hostName() string {
 	return h
 }
 
+// name is the name this server gives itself: Config.ServerName, else the
+// host name.
+func (in *Instance) name() string {
+	if in.cfg.ServerName != "" {
+		return in.cfg.ServerName
+	}
+	return hostName()
+}
+
 func newLinkID() string {
 	var r [8]byte
 	_, _ = rand.Read(r[:])
@@ -402,7 +411,7 @@ func (b *backupService) accept(ctx context.Context, k pairing.Keys, req pairing.
 	}
 	b.codes.Consume(k)
 	b.log().Info("receiving backups", "from", req.Source, "address", from, "buckets", len(l.Buckets))
-	return pairing.AcceptReply{Link: l.ID, Name: hostName(), AccessKey: l.AccessKey, SecretKey: secret,
+	return pairing.AcceptReply{Link: l.ID, Name: b.in.name(), AccessKey: l.AccessKey, SecretKey: secret,
 		Region: b.region(), FP: b.fp, Buckets: l.Buckets}, nil
 }
 
@@ -699,7 +708,7 @@ func (b *backupService) ServePairing(w http.ResponseWriter, r *http.Request, acc
 				codeErr(err)
 				return
 			}
-			out, err := pairing.SealHelloReply(k, req, pairing.HelloReply{Name: hostName(), Version: version.Version, FP: b.fp})
+			out, err := pairing.SealHelloReply(k, req, pairing.HelloReply{Name: b.in.name(), Version: version.Version, FP: b.fp})
 			if err != nil {
 				fail(http.StatusInternalServerError, err)
 				return
@@ -945,7 +954,7 @@ func (b *backupService) Link(ctx context.Context, in admin.BackupLink) (any, err
 	if err != nil {
 		return nil, err
 	}
-	rep, err := pairing.Accept(ctx, p, k, pairing.AcceptRequest{Source: hostName(), Buckets: in.Buckets, Deletes: in.Deletes})
+	rep, err := pairing.Accept(ctx, p, k, pairing.AcceptRequest{Source: b.in.name(), Buckets: in.Buckets, Deletes: in.Deletes})
 	if err != nil {
 		return nil, peerError(err)
 	}

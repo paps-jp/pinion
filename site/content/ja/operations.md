@@ -497,6 +497,8 @@ pinion quota clear local/uploads               # 上限をなくす
 | `PINION_SCANNER_INTERVAL` | `1h` | ライフサイクルの走査の間隔 |
 | `PINION_REPLICATION_WORKERS` | `16` | レプリケーションの送り先ごとの送信の並列数（1〜256）。同じキーのバージョンは必ず同じ送り手を通ります |
 | `PINION_REPLICATION_QUEUE_LIMIT` | `1000000` | 送り先ごとに待ち行列へ置く件数の上限。超えた分は `PENDING` のまま残り、`pinion replicate resync` で送ります |
+| `PINION_SERVER_NAME` | ホスト名 | 「トポロジー」ページと、サーバー間のバックアップの相手に示す、このサーバーの名前（63 文字まで）。コンテナではホスト名がコンテナの ID になるので、これを設定するか、コンテナを `--hostname` 付きで起動します |
+| `PINION_SERVER_URL` | 待ち受けアドレス | ほかのマシンからこのサーバーに接続する S3 のエンドポイント（`http://HOST[:PORT]` か `https://HOST[:PORT]`）。「トポロジー」ページに表示します。コンテナやリバースプロキシの後ろで使います。表示に使うだけで、サーバーの動作は変わりません |
 | `PINION_PROMETHEUS_TOKEN`、`PINION_PROMETHEUS_AUTH_TYPE` | なし | メトリクスの認証 |
 | `PINION_LOG_FORMAT` | テキスト | `json` で JSON のログ |
 | `PINION_IDENTITY_OPENID_*` | なし | OpenID Connect（[ユーザーと権限](/iam/)） |

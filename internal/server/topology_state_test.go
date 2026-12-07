@@ -204,3 +204,23 @@ func TestTopologyHelpers(t *testing.T) {
 		t.Errorf("a year: %+v", l)
 	}
 }
+
+// Rules of one bucket for a target are one entry: enabled when one of them
+// is, and deletions as the enabled ones say.
+func TestTopologyAddRule(t *testing.T) {
+	var refs []ruleRef
+	refs = addRule(refs, "a", false, true)
+	refs = addRule(refs, "b", true, false)
+	refs = addRule(refs, "a", true, false)
+	refs = addRule(refs, "a", true, true)
+	refs = addRule(refs, "a", false, false)
+	want := []ruleRef{{bucket: "a", enabled: true, deletes: true, count: 4}, {bucket: "b", enabled: true, count: 1}}
+	if !slices.Equal(refs, want) {
+		t.Fatalf("rules: %+v, want %+v", refs, want)
+	}
+	// A disabled rule that sends deletions says nothing about the enabled one.
+	refs = addRule(addRule(nil, "c", false, true), "c", true, false)
+	if !slices.Equal(refs, []ruleRef{{bucket: "c", enabled: true, count: 2}}) {
+		t.Fatalf("a disabled rule first: %+v", refs)
+	}
+}

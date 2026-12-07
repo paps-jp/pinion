@@ -424,6 +424,10 @@ func runServer(a *App, args []string) error {
 			return usagef("PINION_HEAL_INTERVAL: %v", err)
 		}
 	}
+	serverName, serverURL, err := serverIdentity(a.env("PINION_SERVER_NAME"), a.env("PINION_SERVER_URL"))
+	if err != nil {
+		return err
+	}
 	replWorkers, replQueue := 0, 0
 	if v := a.env("PINION_REPLICATION_WORKERS"); v != "" {
 		if replWorkers, err = strconv.Atoi(v); err != nil || replWorkers < 1 || replWorkers > replication.MaxShards {
@@ -528,6 +532,7 @@ func runServer(a *App, args []string) error {
 		Domains: splitList(*domain), Buckets: splitList(*buckets), SeedDir: *seed,
 		Fsync: fsync, InlineMax: inlineMax, BitrotSHA256: bitrotSHA256, NoMetaLog: noMetaLog, Pack: pack, EventLog: a.env("PINION_EVENT_LOG") == "1", Log: log,
 		ReplicationWorkers: replWorkers, ReplicationQueueLimit: replQueue,
+		ServerName: serverName, ServerURL: serverURL,
 		ScannerInterval: scanEvery, TrashDefaultDays: trashDays, CORSAllowAll: a.env("PINION_CORS_ALLOW_ALL") == "1",
 		MetricsAuth:   metricsAuth(a.env("PINION_PROMETHEUS_AUTH_TYPE", "MINIO_PROMETHEUS_AUTH_TYPE"), a.env("PINION_PROMETHEUS_TOKEN")),
 		MetricsToken:  a.env("PINION_PROMETHEUS_TOKEN"),
@@ -993,4 +998,24 @@ func parseBitrotHash(v string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("PINION_BITROT_HASH=%q: use crc32c or sha256", v)
+}
+
+// serverIdentity checks PINION_SERVER_NAME (the name the server gives
+// itself, at most 63 characters) and PINION_SERVER_URL (the S3 endpoint
+// other machines reach it by: http or https, a host, nothing else).
+func serverIdentity(name, rawURL string) (string, string, error) {
+	name = strings.TrimSpace(name)
+	if len([]rune(name)) > 63 || strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return "", "", usagef("PINION_SERVER_NAME: expected a name of at most 63 characters without control characters")
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return name, "", nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", usagef("PINION_SERVER_URL: expected http://HOST[:PORT] or https://HOST[:PORT], without a path, a query or credentials")
+	}
+	return name, u.Scheme + "://" + u.Host, nil
 }

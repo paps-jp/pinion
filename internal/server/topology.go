@@ -130,8 +130,12 @@ type topologyView struct {
 
 // topoSelf describes this server.
 type topoSelf struct {
-	Name         string `json:"name"`
-	Hostname     string `json:"hostname,omitempty"`
+	Name     string `json:"name"`
+	Hostname string `json:"hostname,omitempty"`
+	// Container: the server runs in a container. Its host name is then the
+	// id the runtime gave it, unless a name was set, and the listen
+	// addresses are those inside the container.
+	Container    bool   `json:"container,omitempty"`
 	Version      string `json:"version"`
 	DeploymentID string `json:"deploymentId"`
 	// Nodes is the number of nodes of a distributed deployment.
@@ -148,6 +152,9 @@ type topoSelf struct {
 type topoEndpoints struct {
 	S3      []string `json:"s3"`
 	Console []string `json:"console"`
+	// Configured: S3 is the configured endpoint (Config.ServerURL), not the
+	// listen addresses.
+	Configured bool `json:"configured,omitempty"`
 }
 
 // topoCapacity is the sum over the drives that answer (erasure coding's
@@ -230,6 +237,9 @@ type topoFlow struct {
 	Link         string `json:"link,omitempty"`
 	// Rule: enabled, disabled or none (send).
 	Rule string `json:"rule,omitempty"`
+	// Rules is the number of rules that send the source bucket to this
+	// target, when there are several: they are shown as one flow.
+	Rules int `json:"rules,omitempty"`
 	// Deletes: deletions are sent too.
 	Deletes bool   `json:"deletes"`
 	State   string `json:"state"`
@@ -405,9 +415,43 @@ func endpointHost(endpoint string) string {
 }
 
 // ruleRef is a replication rule of a bucket.
+// ruleRef is the rules of a bucket for one target, taken together: enabled
+// when one of them is, deletes as the enabled ones say.
 type ruleRef struct {
 	bucket           string
 	enabled, deletes bool
+	count            int
+}
+
+// addRule adds a rule to the rules of a target. Rules of the same bucket
+// are one entry: they send the same versions to the same place.
+func addRule(refs []ruleRef, bucket string, enabled, deletes bool) []ruleRef {
+	for i := range refs {
+		r := &refs[i]
+		if r.bucket != bucket {
+			continue
+		}
+		r.count++
+		switch {
+		case enabled && !r.enabled:
+			r.enabled, r.deletes = true, deletes
+		case enabled == r.enabled:
+			r.deletes = r.deletes || deletes
+		}
+		return refs
+	}
+	return append(refs, ruleRef{bucket: bucket, enabled: enabled, deletes: deletes, count: 1})
+}
+
+// inContainer tells whether the server runs in a container (Docker, Podman,
+// Kubernetes). A variable for tests.
+var inContainer = func() bool {
+	for _, p := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return os.Getenv("KUBERNETES_SERVICE_HOST") != ""
 }
 
 func (in *Instance) topology(ctx context.Context) (*topologyView, error) {
@@ -449,7 +493,7 @@ func (in *Instance) topology(ctx context.Context) (*topologyView, error) {
 	if len(in.cfg.TLSCert) > 0 {
 		scheme = "https"
 	}
-	self := topoSelf{Name: hostName(), Version: version.Version, DeploymentID: in.Layer.Topology().DeploymentID,
+	self := topoSelf{Name: in.name(), Container: inContainer(), Version: version.Version, DeploymentID: in.Layer.Topology().DeploymentID,
 		TLS: scheme == "https", Capacity: in.capacity(ctx), ProtectionLevel: prot.Level, Protection: prot.Summary,
 		Endpoints: topoEndpoints{S3: listenURLs(scheme, in.cfg.Address), Console: []string{}}, Buckets: []topoBucket{}}
 	if h, err := os.Hostname(); err == nil {
@@ -460,6 +504,9 @@ func (in *Instance) topology(ctx context.Context) (*topologyView, error) {
 		if c.selfURL != "" && !slices.Contains(self.Endpoints.S3, c.selfURL) {
 			self.Endpoints.S3 = append([]string{c.selfURL}, self.Endpoints.S3...)
 		}
+	}
+	if in.cfg.ServerURL != "" {
+		self.Endpoints.S3, self.Endpoints.Configured = []string{in.cfg.ServerURL}, true
 	}
 	if a := in.consoleAddr.Load(); a != nil && *a != "" {
 		self.Endpoints.Console = listenURLs(scheme, *a)
@@ -484,9 +531,9 @@ func (in *Instance) topology(ctx context.Context) (*topologyView, error) {
 			if rc, err := replication.Parse(cfg.Replication, nil); err == nil {
 				for _, r := range rc.Rules {
 					id, _, _ := replication.ParseARN(r.Destination.Bucket)
-					ref := ruleRef{bucket: b.Name, enabled: r.Status == "Enabled", deletes: r.ReplicatesDeleteMarkers()}
-					rules[id] = append(rules[id], ref)
-					if _, known := status[id]; known && ref.enabled {
+					enabled := r.Status == "Enabled"
+					rules[id] = addRule(rules[id], b.Name, enabled, r.ReplicatesDeleteMarkers())
+					if _, known := status[id]; known && enabled {
 						tb.Replicated = true
 					}
 				}
@@ -566,6 +613,9 @@ func (in *Instance) topology(ctx context.Context) (*topologyView, error) {
 		for _, r := range refs {
 			f := topoFlow{Direction: "send", SourceBucket: r.bucket, TargetBucket: st.Bucket, Target: id, Link: st.Link, Rule: "disabled",
 				Deletes: r.deletes, State: stateUnknown, Reason: "rule-disabled", flowCounters: counters, Resync: resyncs[r.bucket]}
+			if r.count > 1 {
+				f.Rules = r.count
+			}
 			if r.enabled {
 				f.Rule, f.SharedTarget = "enabled", enabled > 1
 				f.State, f.Reason = sendState(st, f.Resync)
