@@ -88,6 +88,9 @@ type TextQuery struct {
 	// Bundle shapes the documents of bundles (the term that drives the
 	// search, and the one documents are listed for).
 	Bundle BundleOptions
+	// Cursor (relevance order) is the cursor Candidates returned for the
+	// previous page: the plugin goes on with that ranking from Offset.
+	Cursor string
 }
 
 // TextSource answers text: terms (a search/v1 plugin).
@@ -95,8 +98,9 @@ type TextSource interface {
 	// Enabled reports whether a bucket's contents are indexed.
 	Enabled(bucket string) bool
 	// Candidates returns objects holding the term, in key or relevance
-	// order; more is true when more follow.
-	Candidates(ctx context.Context, q TextQuery) (ms []TextMatch, more bool, err error)
+	// order; more is true when more follow. In relevance order cursor may
+	// name the ranking, for the next page's TextQuery.Cursor.
+	Candidates(ctx context.Context, q TextQuery) (ms []TextMatch, more bool, cursor string, err error)
 	// Contains returns which of q.Keys hold the term.
 	Contains(ctx context.Context, q TextQuery) (map[string]TextMatch, error)
 }
@@ -274,7 +278,7 @@ func (t *textRun) keyOrder(buckets []string) error {
 				if err := t.ctx.Err(); err != nil {
 					return err
 				}
-				ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: b, Term: t.driver.val, After: after, Limit: t.driverPage(), Bundle: t.o.Bundle})
+				ms, more, _, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: b, Term: t.driver.val, After: after, Limit: t.driverPage(), Bundle: t.o.Bundle})
 				if err != nil {
 					return err
 				}
@@ -357,6 +361,8 @@ type stream struct {
 	fetched  int  // candidates of the ranking read
 	more     bool // the plugin has more after fetched
 	queue    []ranked
+	// cursor is the plugin's name of the ranking (TextQuery.Cursor).
+	cursor string
 }
 
 type ranked struct {
@@ -368,6 +374,9 @@ type ranked struct {
 // relevanceCursor is the state of a search in relevance order.
 type relevanceCursor struct {
 	Offsets map[string]int `json:"o"`
+	// Cursors holds the plugin's cursor of a bucket's ranking, when it
+	// returned one.
+	Cursors map[string]string `json:"c,omitempty"`
 }
 
 func decodeRelCursor(s string) (relevanceCursor, error) {
@@ -389,11 +398,12 @@ func encodeRelCursor(c relevanceCursor) string {
 
 // fill reads the next page of a stream's ranking and checks it.
 func (t *textRun) fill(s *stream) error {
-	ms, more, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: s.bucket, Term: t.driver.val, Offset: s.fetched, Limit: t.driverPage(), Relevance: true,
-		Bundle: t.o.Bundle})
+	ms, more, cursor, err := t.o.Text.Candidates(t.ctx, TextQuery{Bucket: s.bucket, Term: t.driver.val, Offset: s.fetched, Limit: t.driverPage(), Relevance: true,
+		Bundle: t.o.Bundle, Cursor: s.cursor})
 	if err != nil {
 		return err
 	}
+	s.cursor = cursor
 	s.more = more && len(ms) > 0
 	known := map[*cond]map[string]TextMatch{t.driver: {}}
 	var page []storage.ObjectInfo
@@ -494,13 +504,19 @@ func (t *textRun) relevance(buckets []string) error {
 		if t.o.After != "" && !ok {
 			continue // finished in an earlier page
 		}
-		streams = append(streams, &stream{bucket: b, consumed: off, fetched: off, more: true})
+		streams = append(streams, &stream{bucket: b, consumed: off, fetched: off, more: true, cursor: cur.Cursors[b]})
 	}
 	next := func() string {
 		c := relevanceCursor{Offsets: map[string]int{}}
 		for _, s := range streams {
 			if len(s.queue) > 0 || s.more {
 				c.Offsets[s.bucket] = s.consumed
+				if s.cursor != "" {
+					if c.Cursors == nil {
+						c.Cursors = map[string]string{}
+					}
+					c.Cursors[s.bucket] = s.cursor
+				}
 			}
 		}
 		return encodeRelCursor(c)

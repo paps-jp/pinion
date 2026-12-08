@@ -30,6 +30,14 @@ func TestMessagesRoundTrip(t *testing.T) {
 	if err := e2.Unmarshal(e.Marshal()); err != nil || len(e2.Events) != 2 || e2.Events[1].Key != "y" || e2.Events[0].Size != 3 {
 		t.Fatalf("events: %+v %v", e2, err)
 	}
+	var sr SearchTextRequest
+	if err := sr.Unmarshal((&SearchTextRequest{Term: "t", Offset: 3, Cursor: "c1"}).Marshal()); err != nil || sr.Cursor != "c1" || sr.Offset != 3 {
+		t.Fatalf("search request: %+v %v", sr, err)
+	}
+	var sres SearchTextResponse
+	if err := sres.Unmarshal((&SearchTextResponse{Truncated: true, Cursor: "c2"}).Marshal()); err != nil || sres.Cursor != "c2" || !sres.Truncated {
+		t.Fatalf("search response: %+v %v", sres, err)
+	}
 	if err := new(WriteRequest).Unmarshal([]byte{0x1a, 0x05, 'a'}); err == nil {
 		t.Fatal("truncated message accepted")
 	}

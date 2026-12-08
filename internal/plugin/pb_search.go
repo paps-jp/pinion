@@ -56,6 +56,10 @@ type SearchTextRequest struct {
 	// index). It is the bucket's: an index made with another key, or
 	// plain, is rebuilt. Keep it in memory only.
 	IndexKey []byte
+	// Cursor, in relevance order, is the previous page's
+	// SearchTextResponse.Cursor: the plugin goes on with the same ranking
+	// from Offset. One it does not know is ignored.
+	Cursor string
 }
 
 // DocumentHit is a document of a bundle that holds the term.
@@ -130,6 +134,9 @@ type SearchTextResponse struct {
 	Candidates  []TextCandidate
 	Truncated   bool
 	Error, Hint string
+	// Cursor, in relevance order, names the ranking of this page, kept by
+	// the plugin for a while: send it with the next page.
+	Cursor string
 }
 
 // IndexStatusRequest is IndexStatus' input.
@@ -387,6 +394,7 @@ func (r *SearchTextRequest) Marshal() []byte {
 	e.Bool(12, r.Dedupe)
 	e.Int64(13, int64(r.PerGroup))
 	e.BytesField(14, r.IndexKey)
+	e.String(15, r.Cursor)
 	return e.Bytes()
 }
 
@@ -422,6 +430,8 @@ func (r *SearchTextRequest) Unmarshal(b []byte) error {
 			r.PerGroup = int(int32(f.U))
 		case 14:
 			r.IndexKey = cloneBytes(f.B)
+		case 15:
+			r.Cursor = f.String()
 		}
 		return nil
 	})
@@ -666,6 +676,7 @@ func (r *SearchTextResponse) Marshal() []byte {
 	e.Bool(2, r.Truncated)
 	e.String(3, r.Error)
 	e.String(4, r.Hint)
+	e.String(5, r.Cursor)
 	return e.Bytes()
 }
 
@@ -685,6 +696,8 @@ func (r *SearchTextResponse) Unmarshal(b []byte) error {
 			r.Error = f.String()
 		case 4:
 			r.Hint = f.String()
+		case 5:
+			r.Cursor = f.String()
 		}
 		return nil
 	})
