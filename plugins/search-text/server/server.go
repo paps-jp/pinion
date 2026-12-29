@@ -134,7 +134,7 @@ func (h *Handler) SearchText(r *plugin.SearchTextRequest) (*plugin.SearchTextRes
 	if r.PerGroup > 0 {
 		page, out.Truncated, err = whole(b, r, limit)
 	} else {
-		page, out.Truncated, err = paged(b, r, limit, per)
+		page, out.Truncated, out.Cursor, err = paged(b, r, limit, per)
 	}
 	if errors.Is(err, index.ErrNoTerm) {
 		return &plugin.SearchTextResponse{Error: "a text: term needs two letters or digits in a row",
@@ -205,15 +205,17 @@ type object struct {
 }
 
 // paged answers a page, reading only its objects (index.SearchPage): in
-// key order after After, or in relevance order from Offset. A page ends
-// early, with Truncated, after PageBudget.
-func paged(b *index.Bucket, r *plugin.SearchTextRequest, limit, per int) ([]*object, bool, error) {
+// key order after After, or in relevance order from Offset (going on with
+// the ranking of Cursor when it is still kept; the cursor of the ranking
+// is returned). A page ends early, with Truncated, after PageBudget.
+func paged(b *index.Bucket, r *plugin.SearchTextRequest, limit, per int) ([]*object, bool, string, error) {
 	now := time.Now()
 	pg, err := b.SearchPage(r.Term, index.SearchOptions{Verify: r.Verify, Relevance: r.Sort == "relevance", Dedupe: r.Dedupe,
 		Deadline: now.Add(CheckBudget)},
-		index.PageOptions{After: r.After, Offset: r.Offset, Keys: r.Keys, Limit: limit, PerObject: per, Soft: now.Add(PageBudget)})
+		index.PageOptions{After: r.After, Offset: r.Offset, Keys: r.Keys, Limit: limit, PerObject: per, Soft: now.Add(PageBudget),
+			Cursor: r.Cursor})
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 	page := make([]*object, 0, len(pg.Objects))
 	for _, om := range pg.Objects {
@@ -223,7 +225,7 @@ func paged(b *index.Bucket, r *plugin.SearchTextRequest, limit, per int) ([]*obj
 		}
 		page = append(page, o)
 	}
-	return page, pg.More, nil
+	return page, pg.More, pg.Cursor, nil
 }
 
 // whole answers from every document holding the term: PerGroup needs

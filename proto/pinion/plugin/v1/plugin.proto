@@ -147,6 +147,10 @@ message SearchTextRequest {
   // bucket. It is the bucket's: an index made with another key, or plain,
   // must not be used. Keep it in memory only.
   bytes index_key = 14;
+  // Relevance order: the cursor of the previous page (SearchTextResponse.cursor),
+  // to go on with the same ranking from offset. A plugin that does not know
+  // it answers from offset as without one.
+  string cursor = 15;
 }
 
 // A document of a bundle that holds the term.
@@ -220,6 +224,9 @@ message SearchTextResponse {
   bool truncated = 2;              // more candidates follow the last one
   string error = 3;                // non-empty: the term cannot be searched (never echoes the term)
   string hint = 4;
+  // Relevance order: names the ranking of this page, kept for a while, to
+  // send back with the next page (SearchTextRequest.cursor). Empty: none.
+  string cursor = 5;
 }
 
 message IndexStatusRequest {

@@ -1147,7 +1147,7 @@ func snippets(sns []plugin.Snippet) []search.Snippet {
 func request(q search.TextQuery) plugin.SearchTextRequest {
 	r := plugin.SearchTextRequest{Bucket: q.Bucket, Term: q.Term, After: q.After, Offset: q.Offset, Limit: q.Limit,
 		Keys: q.Keys, Snippets: q.Snippets, Verify: true,
-		PerObject: q.Bundle.PerObject, PerGroup: q.Bundle.PerGroup, Dedupe: q.Bundle.Dedupe}
+		PerObject: q.Bundle.PerObject, PerGroup: q.Bundle.PerGroup, Dedupe: q.Bundle.Dedupe, Cursor: q.Cursor}
 	if q.Relevance {
 		r.Sort = "relevance"
 	}
@@ -1156,12 +1156,12 @@ func request(q search.TextQuery) plugin.SearchTextRequest {
 
 // Candidates implements search.TextSource. Candidates are checked against
 // the stored text.
-func (f *Feeder) Candidates(ctx context.Context, q search.TextQuery) ([]search.TextMatch, bool, error) {
+func (f *Feeder) Candidates(ctx context.Context, q search.TextQuery) ([]search.TextMatch, bool, string, error) {
 	r, err := f.ask(ctx, request(q))
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
-	return matches(r.Candidates), r.Truncated, nil
+	return matches(r.Candidates), r.Truncated, r.Cursor, nil
 }
 
 // Contains implements search.TextSource.

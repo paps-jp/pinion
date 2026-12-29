@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 package index
 
 import (
@@ -55,10 +57,17 @@ func describe(key string, matched int, docs []Match) string {
 
 func pagedObjects(t *testing.T, b *Bucket, term string, o SearchOptions, limit, per int) []string {
 	t.Helper()
+	return pagedWith(t, b, term, o, limit, per, false)
+}
+
+// pagedWith pages through a search; with cursor, in relevance order, each
+// page sends the cursor of the last one.
+func pagedWith(t *testing.T, b *Bucket, term string, o SearchOptions, limit, per int, cursor bool) []string {
+	t.Helper()
 	var out []string
-	after, offset := "", 0
+	after, offset, cur := "", 0, ""
 	for n := 0; ; n++ {
-		pg, err := b.SearchPage(term, o, PageOptions{After: after, Offset: offset, Limit: limit, PerObject: per})
+		pg, err := b.SearchPage(term, o, PageOptions{After: after, Offset: offset, Limit: limit, PerObject: per, Cursor: cur})
 		if err != nil {
 			t.Fatalf("%s page %d: %v", term, n, err)
 		}
@@ -70,8 +79,14 @@ func pagedObjects(t *testing.T, b *Bucket, term string, o SearchOptions, limit, 
 			after = om.Docs[0].Key
 		}
 		offset += len(pg.Objects)
+		if o.Relevance != (pg.Cursor != "") {
+			t.Fatalf("%s page %d: cursor %q in relevance order %v", term, n, pg.Cursor, o.Relevance)
+		}
 		if !pg.More {
 			return out
+		}
+		if cursor {
+			cur = pg.Cursor
 		}
 		if n > 1000 {
 			t.Fatal("pages do not end")
@@ -132,9 +147,11 @@ func TestSearchPageMatchesWhole(t *testing.T) {
 				t.Fatalf("%s %+v: %d objects; the test wants more", term, o, len(want))
 			}
 			for _, limit := range []int{1, 3, 1000} {
-				got := pagedObjects(t, b, term, o, limit, 3)
-				if strings.Join(got, "\n") != strings.Join(want, "\n") {
-					t.Fatalf("%s %+v limit %d:\ngot\n%s\nwant\n%s", term, o, limit, strings.Join(got, "\n"), strings.Join(want, "\n"))
+				for _, cursor := range []bool{false, true} {
+					got := pagedWith(t, b, term, o, limit, 3, cursor)
+					if strings.Join(got, "\n") != strings.Join(want, "\n") {
+						t.Fatalf("%s %+v limit %d cursor %v:\ngot\n%s\nwant\n%s", term, o, limit, cursor, strings.Join(got, "\n"), strings.Join(want, "\n"))
+					}
 				}
 			}
 			// Given keys: those of them that hold the term, in key order.
