@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,59 @@ func TestListSkipped(t *testing.T) {
 	}
 	if r, more := b.ListSkipped("", true, "a.rtf", 1); len(r) != 1 || r[0].Key != "d.sjis" || more {
 		t.Fatalf("page: %+v %v", r, more)
+	}
+}
+
+// The objects to retry are listed page by page from one collected list,
+// without those that were indexed or removed meanwhile.
+func TestListRetryPages(t *testing.T) {
+	s := newStore(t, t.TempDir(), &clock{t: time.Now()})
+	defer s.Close()
+	b, _ := s.Bucket("bk", true)
+	key := func(i int) string { return fmt.Sprintf("%03d.rtf", i) }
+	var items []Item
+	for i := range 25 {
+		items = append(items, Item{Key: key(i), ContentType: "application/rtf", Body: []byte("x")})
+	}
+	if err := b.Apply(items, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := extract.Version
+	extract.Version++
+	defer func() { extract.Version = old }()
+	var got []string
+	after := ""
+	for page := 0; ; page++ {
+		r, more := b.ListSkipped("", true, after, 10)
+		for _, it := range r {
+			got = append(got, it.Key)
+		}
+		if more != (b.retryKeys != nil) {
+			t.Fatalf("page %d: more %v, %d keys kept", page, more, len(b.retryKeys))
+		}
+		if !more {
+			break
+		}
+		after = r[len(r)-1].Key
+		if page == 0 { // 012 is indexed again, 013 becomes text, 014 is removed
+			err := b.Apply([]Item{
+				{Key: key(12), ContentType: "application/rtf", Body: []byte("x")},
+				{Key: key(13), ContentType: "text/plain", Body: []byte("text")},
+				{Key: key(14), Removed: true},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var want []string
+	for i := range 25 {
+		if i < 12 || i > 14 {
+			want = append(want, key(i))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v", got)
 	}
 }
 

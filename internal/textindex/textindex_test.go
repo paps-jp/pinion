@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,5 +125,105 @@ func TestResendSkipped(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "a.pdf,b.docx,c.pdf" {
 		t.Fatalf("sent %v", got)
+	}
+}
+
+// slowPlugin answers IndexStatus only when told to, whatever happens to
+// the context, and counts what it is sent.
+type slowPlugin struct {
+	recorder
+	asked   chan chan struct{}
+	indexed atomic.Int32
+}
+
+func (p *slowPlugin) IndexStatus(context.Context, plugin.IndexStatusRequest) ([]plugin.BucketIndexStatus, error) {
+	answer := make(chan struct{})
+	p.asked <- answer
+	<-answer
+	return []plugin.BucketIndexStatus{{Bucket: "docs", BackfillDone: true}}, nil
+}
+
+func (p *slowPlugin) Index(context.Context, plugin.IndexRequest) error {
+	p.indexed.Add(1)
+	return nil
+}
+
+// A stopped backfill or job that ends after its successor started leaves
+// the successor's entry: it is not started twice, and can be stopped.
+func TestStoppedJobKeepsSuccessor(t *testing.T) {
+	p := &slowPlugin{asked: make(chan chan struct{}, 10)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := &Feeder{Layer: goneLayer{}, Plugin: func() Plugin { return p }, ctx: ctx}
+	job := func(ctx context.Context) error { _, err := p.IndexStatus(ctx, plugin.IndexStatusRequest{}); return err }
+	for name, c := range map[string]struct {
+		start, stop func()
+		running     func() bool
+	}{
+		"backfill": {func() { f.startBackfill("docs") }, func() { f.stopBackfill("docs") }, func() bool { return f.backfills["docs"] != nil }},
+		"job":      {func() { f.startJob("docs", "retry", job) }, func() { f.stopJobs("docs") }, func() bool { return f.jobs["retry\x00docs"] != nil }},
+	} {
+		running := func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return c.running()
+		}
+		c.start()
+		old := <-p.asked
+		c.stop()
+		c.start()
+		successor := <-p.asked
+		close(old)
+		for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if !running() {
+				t.Fatalf("%s: the stopped one removed its successor", name)
+			}
+		}
+		close(successor)
+		for end := time.Now().Add(5 * time.Second); running(); time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: still listed after its end", name)
+			}
+		}
+	}
+}
+
+// listedLayer has one object, whatever the context.
+type listedLayer struct{ goneLayer }
+
+func (listedLayer) ListObjects(context.Context, string, string, string, string, int) (storage.ListResult, error) {
+	return storage.ListResult{Objects: []storage.ObjectInfo{{Key: "a.txt"}}}, nil
+}
+
+// freshPlugin has an index whose backfill has not started.
+type freshPlugin struct{ slowPlugin }
+
+func (p *freshPlugin) IndexStatus(context.Context, plugin.IndexStatusRequest) ([]plugin.BucketIndexStatus, error) {
+	return nil, nil
+}
+
+// A backfill or job stopped while it waits for the bucket's lock, which a
+// reindex holds to drop the index, sends nothing to the new index.
+func TestStoppedWhileWaitingSendsNothing(t *testing.T) {
+	p := &freshPlugin{}
+	f := &Feeder{Layer: listedLayer{}, Plugin: func() Plugin { return p }}
+	for name, run := range map[string]func(context.Context) error{
+		"backfill": func(ctx context.Context) error { return f.Backfill(ctx, "docs") },
+		"send":     func(ctx context.Context) error { return f.send(ctx, "docs", []string{"a.txt"}) },
+	} {
+		if err := run(context.Background()); err != nil || p.indexed.Swap(0) != 1 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		l := f.lock("docs")
+		l.Lock()
+		done := make(chan error, 1)
+		go func() { done <- run(ctx) }()
+		time.Sleep(50 * time.Millisecond) // until it waits
+		cancel()
+		l.Unlock()
+		if err := <-done; !errors.Is(err, context.Canceled) || p.indexed.Load() != 0 {
+			t.Fatalf("%s: %v, sent %d", name, err, p.indexed.Load())
+		}
 	}
 }

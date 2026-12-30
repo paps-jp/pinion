@@ -187,6 +187,11 @@ type Bucket struct {
 	mergeNote string
 	mergeWG   sync.WaitGroup
 
+	// retryKeys are the keys, in order, a listing of the objects to retry
+	// goes through (listRetry); nil when none is under way.
+	retryMu   sync.Mutex
+	retryKeys []string
+
 	cacheMu sync.Mutex
 	cache   map[string]cached
 	// pages keeps what page searches collected (SearchPage).
@@ -1243,23 +1248,66 @@ type SkippedItem struct {
 // indexed (only for reason, when set; only those the current extractors
 // may handle, with retryOnly).
 func (b *Bucket) ListSkipped(reason string, retryOnly bool, after string, limit int) ([]SkippedItem, bool) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	if retryOnly {
+		return b.listRetry(reason, after, limit)
+	}
 	b.mu.RLock()
 	var out []SkippedItem
 	for k, l := range b.live {
 		o := l.seg.object(l.doc)
-		if o.kind != KindSkipped || k <= after || reason != "" && o.reason != reason || retryOnly && !retry(o) {
+		if o.kind != KindSkipped || k <= after || reason != "" && o.reason != reason {
 			continue
 		}
 		out = append(out, SkippedItem{k, o.reason})
 	}
 	b.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	if limit <= 0 {
-		limit = 1000
-	}
 	if len(out) > limit {
 		return out[:limit], true
 	}
+	return out, false
+}
+
+// listRetry lists the objects to retry. Its caller goes through all of
+// them in small pages, so the keys are collected and sorted once, by the
+// first page, and kept until the last one. Nothing is missed: an object
+// indexed since then was handled by the current extractors, so objects
+// only stop being ones to retry, and that is checked for every page.
+func (b *Bucket) listRetry(reason, after string, limit int) ([]SkippedItem, bool) {
+	b.retryMu.Lock()
+	defer b.retryMu.Unlock()
+	if after == "" || b.retryKeys == nil {
+		var keys []string
+		b.mu.RLock()
+		for k, l := range b.live {
+			if retry(l.seg.object(l.doc)) {
+				keys = append(keys, k)
+			}
+		}
+		b.mu.RUnlock()
+		sort.Strings(keys)
+		b.retryKeys = keys
+	}
+	var out []SkippedItem
+	i := sort.Search(len(b.retryKeys), func(i int) bool { return b.retryKeys[i] > after })
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, k := range b.retryKeys[i:] {
+		l, ok := b.live[k]
+		if !ok {
+			continue
+		}
+		if o := l.seg.object(l.doc); retry(o) && (reason == "" || o.reason == reason) {
+			if len(out) == limit {
+				return out, true
+			}
+			out = append(out, SkippedItem{k, o.reason})
+		}
+	}
+	b.retryKeys = nil
 	return out, false
 }
 

@@ -109,11 +109,25 @@ type Feeder struct {
 	Retry time.Duration
 
 	mu        sync.Mutex
-	jobs      map[string]context.CancelFunc // name NUL bucket -> running job
-	readFails map[string]int                // bucket/key -> failed reads in a row
-	locks     map[string]*sync.Mutex        // bucket -> read-and-send lock
-	backfills map[string]context.CancelFunc // running backfills
+	jobs      map[string]*job        // name NUL bucket -> running job
+	readFails map[string]int         // bucket/key -> failed reads in a row
+	locks     map[string]*sync.Mutex // bucket -> read-and-send lock
+	backfills map[string]*job        // running backfills
 	ctx       context.Context
+}
+
+// job is a running background job. One that was stopped may still be
+// running when its successor starts, so a job that ends removes only its
+// own entry from the map (finish).
+type job struct{ cancel context.CancelFunc }
+
+func (f *Feeder) finish(m map[string]*job, id string, j *job) {
+	f.mu.Lock()
+	if m[id] == j {
+		delete(m, id)
+	}
+	f.mu.Unlock()
+	j.cancel()
 }
 
 // Errors returned to the admin API.
@@ -397,21 +411,17 @@ func (f *Feeder) startJob(bucket, name string, fn func(ctx context.Context) erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.jobs == nil {
-		f.jobs = map[string]context.CancelFunc{}
+		f.jobs = map[string]*job{}
 	}
 	id := name + "\x00" + bucket
 	if _, running := f.jobs[id]; running || f.ctx == nil {
 		return false
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
-	f.jobs[id] = cancel
+	j := &job{cancel}
+	f.jobs[id] = j
 	go func() {
-		defer func() {
-			f.mu.Lock()
-			delete(f.jobs, id)
-			f.mu.Unlock()
-			cancel()
-		}()
+		defer f.finish(f.jobs, id, j)
 		if err := fn(ctx); err != nil && ctx.Err() == nil {
 			f.log().Warn("text index job failed", "job", name, "bucket", bucket, "err", err)
 		}
@@ -422,9 +432,9 @@ func (f *Feeder) startJob(bucket, name string, fn func(ctx context.Context) erro
 func (f *Feeder) stopJobs(bucket string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for id, cancel := range f.jobs {
+	for id, j := range f.jobs {
 		if strings.HasSuffix(id, "\x00"+bucket) {
-			cancel()
+			j.cancel()
 			delete(f.jobs, id)
 		}
 	}
@@ -447,6 +457,10 @@ func (f *Feeder) send(ctx context.Context, bucket string, keys []string) error {
 	l := f.lock(bucket)
 	for len(keys) > 0 {
 		l.Lock()
+		if err := ctx.Err(); err != nil {
+			l.Unlock()
+			return err // stopped while waiting: the index may be a new one
+		}
 		req := plugin.IndexRequest{Settings: settings, IndexKeys: keyOf(bucket, ikey)}
 		size := 0
 		for len(keys) > 0 && (size == 0 || size < batchBytes) {
@@ -569,20 +583,16 @@ func (f *Feeder) startBackfill(bucket string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.backfills == nil {
-		f.backfills = map[string]context.CancelFunc{}
+		f.backfills = map[string]*job{}
 	}
 	if _, running := f.backfills[bucket]; running || f.ctx == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
-	f.backfills[bucket] = cancel
+	j := &job{cancel}
+	f.backfills[bucket] = j
 	go func() {
-		defer func() {
-			f.mu.Lock()
-			delete(f.backfills, bucket)
-			f.mu.Unlock()
-			cancel()
-		}()
+		defer f.finish(f.backfills, bucket, j)
 		wait := f.Retry
 		if wait <= 0 {
 			wait = 5 * time.Second
@@ -605,11 +615,11 @@ func (f *Feeder) startBackfill(bucket string) {
 
 func (f *Feeder) stopBackfill(bucket string) {
 	f.mu.Lock()
-	cancel := f.backfills[bucket]
+	j := f.backfills[bucket]
 	delete(f.backfills, bucket)
 	f.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if j != nil {
+		j.cancel()
 	}
 }
 
@@ -657,6 +667,12 @@ func (f *Feeder) Backfill(ctx context.Context, bucket string) error {
 		}
 		l := f.lock(bucket)
 		l.Lock()
+		if err := ctx.Err(); err != nil {
+			// Stopped while waiting: the index may be a new one, whose
+			// backfill must not go on from this cursor.
+			l.Unlock()
+			return err
+		}
 		req := plugin.IndexRequest{BackfillBucket: bucket, Settings: settings, IndexKeys: keyOf(bucket, ikey)}
 		size := 0
 		cut := false

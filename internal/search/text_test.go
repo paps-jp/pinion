@@ -307,3 +307,53 @@ func TestRunTextStatErrors(t *testing.T) {
 		t.Fatalf("a removed candidate: %d %v", len(res.Objects), err)
 	}
 }
+
+// A search in relevance order stops at MaxScan also when no candidate
+// matches the other conditions, and its cursor goes on from there.
+func TestRunTextRelevanceMaxScan(t *testing.T) {
+	l := statLister{fakeLister{}}
+	ft := &fakeText{enabled: map[string]bool{"a": true, "b": true}, contents: map[string]string{}, etags: map[string]string{}}
+	var want []string
+	for _, b := range []string{"a", "b"} {
+		for i := 0; i < 300; i++ {
+			o := storage.ObjectInfo{Bucket: b, Key: fmt.Sprintf("x/%04d", i), ETag: "e", Size: 1}
+			if i%140 == 139 {
+				o.Size = 100
+				want = append(want, b+"/"+o.Key)
+			}
+			l.fakeLister[b] = append(l.fakeLister[b], o)
+			ft.contents[b+"/"+o.Key], ft.etags[b+"/"+o.Key] = "invoice", "e"
+		}
+	}
+	for _, maxScan := range []int{1, 50, 299, 600, 1000} {
+		q, _ := Parse("text:invoice size>10")
+		var got []string
+		after, scanned, pages := "", 0, 0
+		for {
+			res, err := Run(context.Background(), l, q, Options{Buckets: []string{"a", "b"}, Text: ft, MaxScan: maxScan, After: after, Now: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Relevance || res.Scanned > maxScan {
+				t.Fatalf("MaxScan %d: scanned %d, relevance %v", maxScan, res.Scanned, res.Relevance)
+			}
+			for _, o := range res.Objects {
+				got = append(got, o.Bucket+"/"+o.Key)
+			}
+			scanned += res.Scanned
+			if pages++; pages > 700 {
+				t.Fatalf("MaxScan %d: no end", maxScan)
+			}
+			if !res.Truncated {
+				break
+			}
+			if after = res.Next; after == "" {
+				t.Fatalf("MaxScan %d: truncated without a cursor", maxScan)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) || scanned != 600 {
+			t.Fatalf("MaxScan %d: %v after scanning %d", maxScan, got, scanned)
+		}
+	}
+}

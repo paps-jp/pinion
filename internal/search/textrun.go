@@ -429,7 +429,8 @@ func (t *textRun) fill(s *stream) error {
 }
 
 // head returns the stream's next match, taking the candidates before it
-// that do not match; nil when the stream is exhausted.
+// that do not match; nil when the stream is exhausted or MaxScan is
+// reached.
 func (t *textRun) head(s *stream) (*ranked, error) {
 	for {
 		for len(s.queue) > 0 {
@@ -442,6 +443,9 @@ func (t *textRun) head(s *stream) (*ranked, error) {
 			}
 			s.consumed = r.pos + 1
 			s.queue = s.queue[1:]
+			if t.res.Scanned >= t.o.MaxScan {
+				return nil, nil // relevance stops here
+			}
 		}
 		if !s.more {
 			return nil, nil
@@ -505,6 +509,16 @@ func (t *textRun) relevance(buckets []string) error {
 		}
 		return encodeRelCursor(c)
 	}
+	// stop ends the page: truncated, unless no stream has anything left.
+	stop := func() {
+		t.res.Truncated, t.res.Next = false, ""
+		for _, s := range streams {
+			if len(s.queue) > 0 || s.more {
+				t.res.Truncated, t.res.Next = true, next()
+				return
+			}
+		}
+	}
 	for {
 		var best *ranked
 		var bestS *stream
@@ -512,6 +526,10 @@ func (t *textRun) relevance(buckets []string) error {
 			r, err := t.head(s)
 			if err != nil {
 				return err
+			}
+			if t.res.Scanned >= t.o.MaxScan {
+				stop() // the matches found but not taken stay for the next page
+				return nil
 			}
 			if r != nil && (best == nil || before(r, s.bucket, best, bestS.bucket)) {
 				best, bestS = r, s
@@ -524,16 +542,7 @@ func (t *textRun) relevance(buckets []string) error {
 		bestS.consumed = best.pos + 1
 		bestS.queue = bestS.queue[1:]
 		if t.add(bestS.bucket, ev, next) {
-			// Truncated with nothing left: no cursor.
-			left := false
-			for _, s := range streams {
-				if len(s.queue) > 0 || s.more {
-					left = true
-				}
-			}
-			if !left {
-				t.res.Truncated, t.res.Next = false, ""
-			}
+			stop()
 			return nil
 		}
 	}
