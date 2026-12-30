@@ -24,9 +24,14 @@ import (
 
 func newServer(t *testing.T) *client.Client {
 	t.Helper()
+	return newServerKMS(t, "")
+}
+
+func newServerKMS(t *testing.T, kmsKey string) *client.Client {
+	t.Helper()
 	inst, err := server.New(context.Background(), server.Config{
 		Drives: []string{t.TempDir()}, RootUser: "migrator", RootPassword: "migrator-secret",
-		Region: "us-east-1", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Region: "us-east-1", KMSSecretKey: kmsKey, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +174,35 @@ func TestMigrateEndToEnd(t *testing.T) {
 	}
 	if _, err := dst.Stat(ctx, "photos", "empty"); err == nil {
 		t.Fatal("sync --remove kept a deleted object")
+	}
+}
+
+// Objects copied to a bucket with default encryption are verified too, those
+// sent in several parts included.
+func TestMigrateToEncryptedBucket(t *testing.T) {
+	ctx := context.Background()
+	src, dst := newServer(t), newServerKMS(t, "migrate-test:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	big := make([]byte, 13<<20)
+	rand.Read(big)
+	for _, c := range []*client.Client{src, dst} {
+		if err := c.MakeBucket(ctx, "docs"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := dst.PutBucketSubresource(ctx, "docs", "encryption", []byte(`<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>`)); err != nil {
+		t.Fatal(err)
+	}
+	for k, data := range map[string][]byte{"small.txt": []byte("small"), "big.bin": big} {
+		if _, err := src.PutObject(ctx, "docs", k, bytes.NewReader(data), int64(len(data)), client.PutOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := Run(ctx, src, dst, RunOptions{}, nil)
+	if err != nil || sum.Copied != 2 || sum.Verified != 2 || sum.Unverified != 0 || sum.Failed != 0 {
+		t.Fatalf("run: %+v %v", sum, err)
+	}
+	if got, info := get(t, dst, "docs", "big.bin"); !bytes.Equal(got, big) || !info.Encrypted {
+		t.Fatalf("big.bin: same content %v, encrypted %v", bytes.Equal(got, big), info.Encrypted)
 	}
 }
 

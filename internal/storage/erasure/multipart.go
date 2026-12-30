@@ -344,11 +344,12 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 		return storage.ObjectInfo{}, storage.ErrInvalidPart
 	}
 	var (
-		refs     []objmeta.PartRef
-		md5s     []byte
-		size     int64
-		partSums []string
-		algo     = u.ChecksumAlgorithm
+		refs      []objmeta.PartRef
+		md5s      []byte
+		size      int64
+		partSums  []string
+		partSizes []int64
+		algo      = u.ChecksumAlgorithm
 	)
 	for i, cp := range req {
 		if i > 0 && cp.Number <= req[i-1].Number {
@@ -372,6 +373,7 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 		refs = append(refs, objmeta.PartRefOf(p.PartInfo, p.File))
 		if algo != "" {
 			partSums = append(partSums, p.Checksums[algo])
+			partSizes = append(partSizes, p.Size)
 		}
 	}
 	sum := md5.Sum(md5s)
@@ -401,7 +403,9 @@ func (s *Set) CompleteMultipartUpload(ctx context.Context, bucket, key, id strin
 		var sumv string
 		ok := true
 		if typ == checksum.TypeFullObject && u.Encryption != nil {
-			ok = false // the stored data is ciphertext; no full-object checksum
+			// The stored data is ciphertext: combine the checksums of the
+			// parts, which were computed from the plaintext as it arrived.
+			sumv, ok = checksum.FullObject(algo, partSums, partSizes)
 		} else if typ == checksum.TypeFullObject {
 			sumv, err = s.fullObjectChecksum(ctx, bucket, key, dir, algo, refs, e)
 			if err != nil {

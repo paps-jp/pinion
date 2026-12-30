@@ -5,6 +5,7 @@ package s3_test
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
@@ -17,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	minio "github.com/minio/minio-go/v7"
 	miniocreds "github.com/minio/minio-go/v7/pkg/credentials"
+
+	"github.com/paps-jp/pinion/internal/checksum"
 )
 
 // minio-go with TrailingHeaders (the setting of `mc`) sends the checksum of
@@ -212,4 +215,98 @@ func TestCompleteMultipartUploadObjectChecksum(t *testing.T) {
 		}
 		same(t, "plain")
 	})
+}
+
+// The data of an encrypted upload is ciphertext at rest: the full-object
+// checksum comes from the checksums of the parts. A wrong one is refused as
+// for an upload without encryption, and the object has a checksum.
+func TestCompleteEncryptedMultipartFullObjectChecksum(t *testing.T) {
+	ts, _ := startKMSServer(t, true)
+	c := awsClient(t, ts.URL)
+	ctx := context.Background()
+	b := aws.String("encrypted-sums")
+	if _, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: b}); err != nil {
+		t.Fatal(err)
+	}
+	parts := [][]byte{bytes.Repeat([]byte("first part "), 5<<20/11+1), bytes.Repeat([]byte("second "), 5<<20/7+1), []byte("tail")}
+	all := bytes.Join(parts, nil)
+	key := bytes.Repeat([]byte("k"), 32)
+	keyMD5 := md5.Sum(key)
+	ck, ckMD5 := aws.String(base64.StdEncoding.EncodeToString(key)), aws.String(base64.StdEncoding.EncodeToString(keyMD5[:]))
+
+	for _, enc := range []string{"SSE-S3", "SSE-KMS", "SSE-C"} {
+		for _, algo := range []types.ChecksumAlgorithm{types.ChecksumAlgorithmCrc32, types.ChecksumAlgorithmCrc32c, types.ChecksumAlgorithmCrc64nvme} {
+			t.Run(enc+" "+string(algo), func(t *testing.T) {
+				k := aws.String(enc + "/" + string(algo))
+				create := &s3.CreateMultipartUploadInput{Bucket: b, Key: k, ChecksumAlgorithm: algo, ChecksumType: types.ChecksumTypeFullObject}
+				var ca, cv, cm *string // SSE-C headers
+				switch enc {
+				case "SSE-S3":
+					create.ServerSideEncryption = types.ServerSideEncryptionAes256
+				case "SSE-KMS":
+					create.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+				case "SSE-C":
+					ca, cv, cm = aws.String("AES256"), ck, ckMD5
+				}
+				create.SSECustomerAlgorithm, create.SSECustomerKey, create.SSECustomerKeyMD5 = ca, cv, cm
+				up, err := c.CreateMultipartUpload(ctx, create)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var done []types.CompletedPart
+				for i, p := range parts {
+					res, err := c.UploadPart(ctx, &s3.UploadPartInput{Bucket: b, Key: k, UploadId: up.UploadId, PartNumber: aws.Int32(int32(i + 1)),
+						Body: bytes.NewReader(p), ChecksumAlgorithm: algo, SSECustomerAlgorithm: ca, SSECustomerKey: cv, SSECustomerKeyMD5: cm})
+					if err != nil {
+						t.Fatal(err)
+					}
+					done = append(done, types.CompletedPart{PartNumber: aws.Int32(int32(i + 1)), ETag: res.ETag})
+				}
+				complete := func(parts []types.CompletedPart, sum string) (*s3.CompleteMultipartUploadOutput, error) {
+					in := &s3.CompleteMultipartUploadInput{Bucket: b, Key: k, UploadId: up.UploadId, ChecksumType: types.ChecksumTypeFullObject,
+						MultipartUpload: &types.CompletedMultipartUpload{Parts: parts}, SSECustomerAlgorithm: ca, SSECustomerKey: cv, SSECustomerKeyMD5: cm}
+					switch algo {
+					case types.ChecksumAlgorithmCrc32:
+						in.ChecksumCRC32 = aws.String(sum)
+					case types.ChecksumAlgorithmCrc32c:
+						in.ChecksumCRC32C = aws.String(sum)
+					default:
+						in.ChecksumCRC64NVME = aws.String(sum)
+					}
+					return c.CompleteMultipartUpload(ctx, in)
+				}
+				full, _ := checksum.Compute(string(algo), bytes.NewReader(all))
+				wrong, _ := checksum.Compute(string(algo), strings.NewReader("something else"))
+				if _, err := complete(done, wrong); apiCode(err) != "BadDigest" {
+					t.Fatalf("wrong checksum: %v", err)
+				}
+				// A part left out: every listed part is fine, the object is not.
+				if _, err := complete(append(append([]types.CompletedPart{}, done[0]), done[2]), full); apiCode(err) != "BadDigest" {
+					t.Fatalf("part left out: %v", err)
+				}
+				head := &s3.HeadObjectInput{Bucket: b, Key: k, ChecksumMode: types.ChecksumModeEnabled,
+					SSECustomerAlgorithm: ca, SSECustomerKey: cv, SSECustomerKeyMD5: cm}
+				if _, err := c.HeadObject(ctx, head); err == nil {
+					t.Fatal("the object exists after a refused CompleteMultipartUpload")
+				}
+				out, err := complete(done, full)
+				if err != nil {
+					t.Fatalf("right checksum: %v", err)
+				}
+				if got := aws.ToString(out.ChecksumCRC32) + aws.ToString(out.ChecksumCRC32C) + aws.ToString(out.ChecksumCRC64NVME); got != full || out.ChecksumType != types.ChecksumTypeFullObject {
+					t.Fatalf("answer: checksum %q type %q, want %q", got, out.ChecksumType, full)
+				}
+				h, err := c.HeadObject(ctx, head)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := aws.ToString(h.ChecksumCRC32) + aws.ToString(h.ChecksumCRC32C) + aws.ToString(h.ChecksumCRC64NVME); got != full {
+					t.Fatalf("HEAD: checksum %q, want %q", got, full)
+				}
+				if got := getBody(t)(c.GetObject(ctx, &s3.GetObjectInput{Bucket: b, Key: k, SSECustomerAlgorithm: ca, SSECustomerKey: cv, SSECustomerKeyMD5: cm})); !bytes.Equal(got, all) {
+					t.Fatal("content differs")
+				}
+			})
+		}
+	}
 }
