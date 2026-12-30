@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"hash"
 	"hash/crc32"
 	"hash/crc64"
@@ -35,8 +36,10 @@ var Algorithms = []string{CRC32, CRC32C, CRC64NVME, SHA1, SHA256}
 
 // CRC-64/NVME: reflected polynomial 0x9a6c9329ac4bc9b5, init and xorout
 // all ones, which is exactly what hash/crc64 computes for a reversed poly.
+const crc64NVMEPoly = 0x9a6c9329ac4bc9b5
+
 var (
-	crc64NVMETable = crc64.MakeTable(0x9a6c9329ac4bc9b5)
+	crc64NVMETable = crc64.MakeTable(crc64NVMEPoly)
 	crc32cTable    = crc32.MakeTable(crc32.Castagnoli)
 )
 
@@ -125,6 +128,78 @@ func Composite(algo string, partChecksums []string) (string, bool) {
 		h.Write(raw)
 	}
 	return Encode(h) + "-" + strconv.Itoa(len(partChecksums)), true
+}
+
+// FullObject computes the full-object checksum of a multipart object from
+// the checksums and sizes of its parts, without reading the data again (the
+// data at rest may be ciphertext). ok is false when algo is not a CRC or a
+// part has no valid checksum.
+func FullObject(algo string, partChecksums []string, partSizes []int64) (sum string, ok bool) {
+	var poly uint64 // reflected
+	var width uint
+	switch strings.ToUpper(algo) {
+	case CRC32:
+		poly, width = crc32.IEEE, 32
+	case CRC32C:
+		poly, width = crc32.Castagnoli, 32
+	case CRC64NVME:
+		poly, width = crc64NVMEPoly, 64
+	default:
+		return "", false
+	}
+	if len(partChecksums) != len(partSizes) {
+		return "", false
+	}
+	var crc uint64 // the CRC of no data is 0
+	for i, p := range partChecksums {
+		raw, err := base64.StdEncoding.DecodeString(p)
+		if err != nil || len(raw) != int(width/8) || partSizes[i] < 0 {
+			return "", false
+		}
+		var part uint64
+		if width == 32 {
+			part = uint64(binary.BigEndian.Uint32(raw))
+		} else {
+			part = binary.BigEndian.Uint64(raw)
+		}
+		crc = crcCombine(poly, width, crc, part, partSizes[i])
+	}
+	if width == 32 {
+		return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, uint32(crc))), true
+	}
+	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint64(nil, crc)), true
+}
+
+// crcCombine returns the CRC of A followed by B, given the CRC of each and
+// the length of B: crc(A) * x^(8*lenB) + crc(B) modulo the polynomial. That
+// holds for the CRCs used here, whose initial value and final XOR are both
+// all ones, so the two cancel out.
+func crcCombine(poly uint64, width uint, a, b uint64, lenB int64) uint64 {
+	// Reflected bit order: the top bit is x^0.
+	shift := uint64(1) << (width - 1)
+	for sq := shift >> 8; lenB > 0; lenB >>= 1 { // sq = x^8, x^16, x^32, ...
+		if lenB&1 != 0 {
+			shift = gf2Mul(poly, width, shift, sq)
+		}
+		sq = gf2Mul(poly, width, sq, sq)
+	}
+	return gf2Mul(poly, width, a, shift) ^ b
+}
+
+// gf2Mul multiplies two polynomials over GF(2) modulo poly (reflected).
+func gf2Mul(poly uint64, width uint, a, b uint64) uint64 {
+	var p uint64
+	for m := uint64(1) << (width - 1); m != 0; m >>= 1 {
+		if a&m != 0 {
+			p ^= b
+		}
+		if b&1 != 0 {
+			b = b>>1 ^ poly
+		} else {
+			b >>= 1
+		}
+	}
+	return p
 }
 
 // SameObject reports whether the object checksum a client declared equals
